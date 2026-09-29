@@ -15,6 +15,23 @@ README's "Distributing built tools" section.
   Points lying exactly on the input's maximum-X or minimum-Y edge are now
   counted in the last column or row instead of being dropped. The raster
   code moved to `fusion::lidar::WritePointCountRaster`, with tests.
+- Options written as `--name=value` now work. The argument parser kept
+  one of the two dashes in the option name, so every tool ignored
+  `--output=...`, `--cellsize=...`, and the like, used its defaults, and
+  still reported success. `/name:value` and `-name value` were
+  unaffected.
+- Help text and console messages no longer label heights, cell sizes, and
+  voxel sizes as meters; the tools use the input's own units.
+  `pipeline`'s description names the FUSION2 tools.
+- The PDF manual is now the FUSION2 User Manual (`FUSION2_Manual.pdf`), a
+  Quarto book covering installation, a quick start, the conventions every
+  tool shares, a worked example for each of the 15 tools (commands,
+  options, and figures from one example tile), the option reference with
+  each tool's built-in help, metric definitions, the unit tests, and the
+  automated checks on the example tile. It replaces
+  `FUSION_Documentation.pdf`, which held only the overview page.
+- `build.ps1` stops if compilation or any unit test fails, and saves the
+  unit-test results and each tool's help text for the manual.
 
 ## [0.0.2] - 2026-09-26
 
