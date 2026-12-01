@@ -385,6 +385,72 @@ std::optional<double> GDALRaster::GetCellValue(int col, int row, int bandIdx) co
     return static_cast<double>(val);
 }
 
+const float* GDALRaster::GetCachedBandData(int bandIdx) const {
+    if (!EnsureBandCached(bandIdx)) {
+        return nullptr;
+    }
+    return m_impl->bandCache[static_cast<size_t>(bandIdx - 1)].data();
+}
+
+const double* GDALRaster::GetInverseGeotransform() const {
+    return m_impl ? m_impl->invGeotransform.data() : nullptr;
+}
+
+BilinearSampler::BilinearSampler(const GDALRaster& raster)
+    : m_raster(&raster)
+    , m_values(raster.IsOpen() ? raster.GetCachedBandData(1) : nullptr)
+    , m_inverseGeotransform(raster.GetInverseGeotransform())
+    , m_width(raster.GetInfo().width)
+    , m_height(raster.GetInfo().height)
+    , m_hasNoData(raster.GetInfo().hasNoData)
+    , m_noDataValue(raster.GetInfo().noDataValue) {
+}
+
+std::optional<double> BilinearSampler::Sample(double x, double y) const {
+    // 1. without the in-memory band, use the general lookup
+    if (m_values == nullptr || m_inverseGeotransform == nullptr) {
+        return m_raster->GetElevation(x, y, SampleMethod::Bilinear, 1);
+    }
+
+    // 2. pixel position, same expressions and bounds as GetElevation()
+    const double* inv = m_inverseGeotransform;
+    double colDouble = inv[0] + (x * inv[1]) + (y * inv[2]);
+    double rowDouble = inv[3] + (x * inv[4]) + (y * inv[5]);
+    if (colDouble < -1.0 || colDouble > static_cast<double>(m_width) + 1.0 ||
+        rowDouble < -1.0 || rowDouble > static_cast<double>(m_height) + 1.0) {
+        return std::nullopt;
+    }
+
+    // 3. the four neighboring cells and the weights, as in GetElevation()
+    int col0 = static_cast<int>(std::floor(colDouble - 0.5));
+    int row0 = static_cast<int>(std::floor(rowDouble - 0.5));
+    double tx = std::clamp(colDouble - (col0 + 0.5), 0.0, 1.0);
+    double ty = std::clamp(rowDouble - (row0 + 0.5), 0.0, 1.0);
+    int c0 = std::clamp(col0, 0, m_width - 1);
+    int c1 = std::clamp(col0 + 1, 0, m_width - 1);
+    int r0 = std::clamp(row0, 0, m_height - 1);
+    int r1 = std::clamp(row0 + 1, 0, m_height - 1);
+
+    // 4. read the four values directly; any NoData neighbor goes to GetElevation()'s fallback rules
+    const size_t width = static_cast<size_t>(m_width);
+    float v00 = m_values[static_cast<size_t>(r0) * width + c0];
+    float v10 = m_values[static_cast<size_t>(r0) * width + c1];
+    float v01 = m_values[static_cast<size_t>(r1) * width + c0];
+    float v11 = m_values[static_cast<size_t>(r1) * width + c1];
+    if (m_hasNoData) {
+        bool isAnyNoData = std::abs(v00 - m_noDataValue) < 1e-5 || std::abs(v10 - m_noDataValue) < 1e-5 ||
+                           std::abs(v01 - m_noDataValue) < 1e-5 || std::abs(v11 - m_noDataValue) < 1e-5;
+        if (isAnyNoData) {
+            return m_raster->GetElevation(x, y, SampleMethod::Bilinear, 1);
+        }
+    }
+
+    // 5. bilinear blend, same expressions as GetElevation()
+    double top = (1.0 - tx) * static_cast<double>(v00) + tx * static_cast<double>(v10);
+    double bottom = (1.0 - tx) * static_cast<double>(v01) + tx * static_cast<double>(v11);
+    return (1.0 - ty) * top + ty * bottom;
+}
+
 bool GDALRaster::SetCellValue(int col, int row, double value, int bandIdx) {
     if (!IsOpen() || col < 0 || col >= m_info.width || row < 0 || row >= m_info.height) {
         return false;

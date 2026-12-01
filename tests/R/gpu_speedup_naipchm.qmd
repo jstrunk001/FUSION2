@@ -295,6 +295,10 @@ GPU ratio of total time and of each stage, per tile and over all 12 tiles.
             facet_wrap(~tile, ncol = 4) +
             labs(x = NULL, y = "median seconds of 3 runs", fill = "stage") +
             theme_minimal(base_size = 9)
-        print(p_stage_seconds)
+
+        # draw the plot only in an interactive session; under Rscript, print() would write Rplots.pdf into the working folder
+        if(interactive()){
+            print(p_stage_seconds)
+        }
 
 ```

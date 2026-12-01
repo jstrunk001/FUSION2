@@ -16,6 +16,7 @@ int RunTileCellTests();
 int RunProjectExtentTests();
 int RunPipelineStateTests();
 int RunTilePointSourceTests();
+int RunHeightRoundingTests();
 
 int main() {
     int failures = 0;
@@ -35,6 +36,7 @@ int main() {
     failures += RunProjectExtentTests();
     failures += RunPipelineStateTests();
     failures += RunTilePointSourceTests();
+    failures += RunHeightRoundingTests();
 
     if (failures == 0) {
         std::cout << "\nAll fusion_tests passed.\n";
