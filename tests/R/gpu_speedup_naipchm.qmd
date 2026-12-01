@@ -1,0 +1,300 @@
+---
+title: "FUSION2 gridmetrics /gpu speed-up on NAIP-CHM tiles"
+author: "Jacob Strunk"
+date: today
+---
+
+<!--
+Measures how much faster gridmetrics runs with /gpu than without it on
+NAIP-CHM 2023 canopy height tiles (0.6 m pixels, heights already above
+ground, so no DTM). gpu_vs_cpu_naip_check.qmd confirms the two give the same
+rasters; this script measures time only.
+
+Each tile is read once before timing, then run three times on the CPU and
+three times with /gpu, alternating, so a slow first read from K: or a passing
+load on the computer does not favor either. /profile splits every run into
+its stages (read, assign pixels to cells, metrics, write), which shows where
+the GPU saves time: it sorts each cell's heights, which is part of the
+metrics stage.
+
+Pipeline-style script (r_coding_standards.md Section 19). Not rendered: run
+it chunk by chunk, or extract the code with knitr::purl() and run that.
+Rasters go to %LOCALAPPDATA%\FUSION2_build\gpu_speedup, outside Box Sync; the
+timing tables go to tests/R/output through file_version().
+-->
+
+# Step 1: Set paths and load packages
+
+Sets the CUDA build of the tools, the NAIP-CHM folder, and the output
+folders, and confirms the tools were built with GPU code.
+
+```{r, setup, eval=T}
+
+    # 1. load packages
+
+        library(data.table)
+        library(ggplot2)
+
+    # 2. set the tool, input, and output folders
+
+        # A. the CUDA build made by build.ps1 (outside Box Sync)
+        dir_bin = file.path(Sys.getenv("LOCALAPPDATA"), "FUSION2_build", "bin")
+        path_gridmetrics = file.path(dir_bin, "gridmetrics.exe")
+
+        # B. NAIP-CHM 2023 tiles
+        dir_naipchm = "K:/naipchm/2023"
+
+        # C. rasters outside Box Sync, timing tables inside the repo
+        dir_speedup = file.path(Sys.getenv("LOCALAPPDATA"), "FUSION2_build", "gpu_speedup")
+        dir_summary = file.path("tests", "R", "output")
+        dir.create(dir_speedup, recursive = TRUE, showWarnings = FALSE)
+        dir.create(dir_summary, recursive = TRUE, showWarnings = FALSE)
+
+    # 3. read how the tools were built
+        lines_build_info = readLines(file.path(dir_bin, "build_info.txt"))
+        print(lines_build_info)
+
+    # Validation 3 (STOP). confirm the tools were built with GPU code
+        if(!any(grepl("^Build mode: msvc-cuda", lines_build_info))){
+            stop("The tools in ", dir_bin, " were not built with CUDA -- run build.ps1 on a computer with the CUDA Toolkit.")
+        }
+
+```
+
+# Step 2: Define helper functions
+
+One helper runs gridmetrics once and returns its elapsed time and the
+/profile stage times.
+
+```{r, helpers, eval=T}
+
+    # 1. define the function that reads the /profile stage times from gridmetrics' output
+        fn_parse_profile = function(lines_tool_output){
+
+            # A. the stage lines look like "Read & Decompression   1.868 s   14.3 %"
+            nms_stages = c(
+                read_seconds = "Read & Decompression"
+                , binning_seconds = "Spatial Binning & Ground Lookup"
+                , metrics_seconds = "Metric Computation & Statistics"
+                , write_seconds = "GeoTIFF Raster & Table I/O"
+                , other_seconds = "Setup & Other"
+                , total_seconds = "Total Elapsed Time"
+            )
+
+            # B. pull the seconds from each stage line
+            list_stage_seconds = list()
+            for(stage_i in 1:length(nms_stages)){
+                line_stage = grep(nms_stages[stage_i], lines_tool_output, fixed = TRUE, value = TRUE)
+                seconds_stage = NA_real_
+                if(length(line_stage) == 1){
+                    seconds_stage = as.numeric(sub(".*?([0-9.]+) s.*", "\\1", line_stage))
+                }
+                list_stage_seconds[[names(nms_stages)[stage_i]]] = seconds_stage
+            }
+            data.table::as.data.table(list_stage_seconds)
+        }
+
+    # 2. define the function that runs gridmetrics once on one tile and records its timings
+        fn_run_gridmetrics_timed = function(path_tile, device_name, repeat_i){
+
+            # A. arguments: 30 m cells, /profile, and /gpu for the GPU runs
+            dir_run_out = file.path(dir_speedup, device_name)
+            dir.create(dir_run_out, showWarnings = FALSE)
+            args_run = c(
+                shQuote(path_tile, type = "cmd")
+                , "/cellsize:30"
+                , "/profile"
+                , paste0("/outdir:", shQuote(dir_run_out, type = "cmd"))
+            )
+            if(device_name == "gpu"){
+                args_run = c(args_run, "/gpu")
+            }
+
+            # B. run and time it
+            time_start = proc.time()[["elapsed"]]
+            lines_tool_output = suppressWarnings(system2(path_gridmetrics, args_run, stdout = TRUE, stderr = TRUE))
+            seconds_elapsed = proc.time()[["elapsed"]] - time_start
+
+            # C. one row: the run, its elapsed time, whether the GPU sort ran, and the stage times
+            dt_stage_seconds = fn_parse_profile(lines_tool_output)
+            dt_run_row = data.table::data.table(
+                tile = basename(path_tile)
+                , device = device_name
+                , repeat_i = repeat_i
+                , elapsed_seconds = seconds_elapsed
+                , exit_status = if(is.null(attr(lines_tool_output, "status"))){ 0 } else { attr(lines_tool_output, "status") }
+                , is_gpu_ran = any(grepl("Sorted [0-9]+ heights in [0-9]+ cells on the GPU", lines_tool_output))
+            )
+            cbind(dt_run_row, dt_stage_seconds)
+        }
+
+```
+
+# Step 3: Choose the tiles
+
+Twelve Washington NAIP-CHM tiles (quads starting m_47) spread across the
+range of file sizes, so the result covers small, typical, and large tiles.
+Larger files hold more canopy pixels, which means more heights per cell to
+sort.
+
+```{r, tiles, eval=T}
+
+    # 1. list the Washington-latitude tiles with their sizes
+        paths_wa_tiles = list.files(dir_naipchm, pattern = "^m_47.*_chm\\.tif$", full.names = TRUE)
+        dt_wa_tiles = data.table::data.table(path_tile = paths_wa_tiles, size_mb = file.size(paths_wa_tiles) / 1e6)
+
+    # 2. take one tile at each of 12 evenly spaced size quantiles (2% to 98%)
+        dt_wa_tiles_sorted = dt_wa_tiles[order(size_mb)]
+        idx_quantile_tiles = round(seq(0.02, 0.98, length.out = 12) * (nrow(dt_wa_tiles_sorted) - 1)) + 1
+        dt_bench_tiles = dt_wa_tiles_sorted[idx_quantile_tiles]
+        print(dt_bench_tiles[, .(tile = basename(path_tile), size_mb = round(size_mb, 1))])
+
+    # Validation 2 (STOP). confirm 12 distinct tiles were chosen
+        if(data.table::uniqueN(dt_bench_tiles$path_tile) != 12){
+            stop("Expected 12 distinct NAIP-CHM tiles.")
+        }
+
+    # 3. read every tile once before timing anything, so no run pays for a cold read from K:
+        for(tile_i in 1:nrow(dt_bench_tiles)){
+            bytes_tile = readBin(dt_bench_tiles$path_tile[tile_i], "raw", file.size(dt_bench_tiles$path_tile[tile_i]))
+            rm(bytes_tile)
+        }
+
+```
+
+# Step 4: Time CPU and GPU runs
+
+Runs each tile three times on the CPU and three times with /gpu, alternating
+CPU and GPU within each repeat.
+
+```{r, timed_runs, eval=T}
+
+    # 1. run every tile, repeat, and device
+        list_run_rows = list()
+        for(tile_i in 1:nrow(dt_bench_tiles)){
+            for(repeat_i in 1:3){
+                for(device_name in c("cpu", "gpu")){
+                    dt_run_row = fn_run_gridmetrics_timed(dt_bench_tiles$path_tile[tile_i], device_name, repeat_i)
+                    list_run_rows[[length(list_run_rows) + 1]] = dt_run_row
+                    cat(basename(dt_bench_tiles$path_tile[tile_i]), repeat_i, device_name, round(dt_run_row$elapsed_seconds, 1), "s\n")
+                }
+            }
+        }
+        dt_runs = data.table::rbindlist(list_run_rows, fill = TRUE)
+
+    # Validation 1a (STOP). confirm every run finished and every /gpu run sorted on the GPU
+        dt_failed_runs = dt_runs[exit_status != 0 | (device == "gpu" & !is_gpu_ran)]
+        if(nrow(dt_failed_runs) > 0){
+            print(dt_failed_runs)
+            stop("A gridmetrics run failed or did not sort on the GPU.")
+        }
+
+    # Validation 1b (WARN). confirm /profile stage times were read for every run
+        if(anyNA(dt_runs$metrics_seconds)){
+            warning("Some runs have no /profile stage times.")
+        }
+
+```
+
+# Step 5: Summarize the speed-up
+
+Takes the median of the three repeats per tile and device, then the CPU to
+GPU ratio of total time and of each stage, per tile and over all 12 tiles.
+
+```{r, summary, eval=T}
+
+    # 1. median of the repeats per tile and device
+        dt_tile_device_medians = dt_runs[
+            , .(
+                elapsed_seconds = median(elapsed_seconds)
+                , read_seconds = median(read_seconds)
+                , binning_seconds = median(binning_seconds)
+                , metrics_seconds = median(metrics_seconds)
+                , write_seconds = median(write_seconds)
+            )
+            , by = .(tile, device)
+        ]
+
+    # 2. CPU and GPU side by side per tile, with the speed-up of the whole run and of the metrics stage
+
+        # A. one row per tile
+        dt_tile_speedup = data.table::dcast(
+            dt_tile_device_medians
+            , tile ~ device
+            , value.var = c("elapsed_seconds", "metrics_seconds", "binning_seconds", "read_seconds")
+        )
+
+        # B. the ratios (above 1 means /gpu is faster)
+        dt_tile_speedup[, elapsed_cpu_to_gpu := elapsed_seconds_cpu / elapsed_seconds_gpu]
+        dt_tile_speedup[, metrics_cpu_to_gpu := metrics_seconds_cpu / metrics_seconds_gpu]
+
+        # C. attach tile sizes, smallest first
+        dt_tile_sizes = dt_bench_tiles[, .(tile = basename(path_tile), size_mb)]
+        dt_tile_speedup_sized = merge(dt_tile_sizes, dt_tile_speedup, by = "tile")[order(size_mb)]
+        print(dt_tile_speedup_sized[, .(
+            tile
+            , size_mb = round(size_mb, 1)
+            , cpu_s = round(elapsed_seconds_cpu, 1)
+            , gpu_s = round(elapsed_seconds_gpu, 1)
+            , speedup = round(elapsed_cpu_to_gpu, 2)
+            , metrics_cpu_s = round(metrics_seconds_cpu, 2)
+            , metrics_gpu_s = round(metrics_seconds_gpu, 2)
+            , metrics_speedup = round(metrics_cpu_to_gpu, 2)
+        )])
+
+    # 3. over all tiles: total time and the median ratios
+        dt_overall = dt_tile_speedup_sized[, .(
+            n_tile = .N
+            , total_cpu_seconds = sum(elapsed_seconds_cpu)
+            , total_gpu_seconds = sum(elapsed_seconds_gpu)
+            , overall_speedup = sum(elapsed_seconds_cpu) / sum(elapsed_seconds_gpu)
+            , median_tile_speedup = median(elapsed_cpu_to_gpu)
+            , min_tile_speedup = min(elapsed_cpu_to_gpu)
+            , max_tile_speedup = max(elapsed_cpu_to_gpu)
+            , median_metrics_speedup = median(metrics_cpu_to_gpu)
+        )]
+        print(dt_overall)
+
+    # 4. where the time goes: median stage seconds per device over all tiles
+        dt_stage_medians = dt_tile_device_medians[
+            , .(
+                read = median(read_seconds)
+                , binning = median(binning_seconds)
+                , metrics = median(metrics_seconds)
+                , write = median(write_seconds)
+            )
+            , by = device
+        ]
+        print(dt_stage_medians)
+
+    # 5. save the run table and the per-tile summary
+        note_build = paste(lines_build_info[1:2], collapse = "; ")
+        path_runs = RForInvt::file_version(
+            file.path(dir_summary, "gpu_speedup_naipchm_runs.csv")
+            , increment = TRUE
+            , note = note_build
+        )
+        data.table::fwrite(dt_runs, path_runs)
+        path_tile_summary = RForInvt::file_version(
+            file.path(dir_summary, "gpu_speedup_naipchm_tiles.csv")
+            , increment = TRUE
+            , note = note_build
+        )
+        data.table::fwrite(dt_tile_speedup_sized, path_tile_summary)
+
+    # Validation 5 (INSPECT). confirm the GPU and CPU stage times differ only in the metrics stage
+        dt_stage_long = data.table::melt(
+            dt_tile_device_medians
+            , id.vars = c("tile", "device")
+            , measure.vars = c("read_seconds", "binning_seconds", "metrics_seconds", "write_seconds")
+            , variable.name = "stage"
+            , value.name = "seconds"
+        )
+        p_stage_seconds = ggplot(dt_stage_long, aes(x = device, y = seconds, fill = stage)) +
+            geom_col() +
+            facet_wrap(~tile, ncol = 4) +
+            labs(x = NULL, y = "median seconds of 3 runs", fill = "stage") +
+            theme_minimal(base_size = 9)
+        print(p_stage_seconds)
+
+```
