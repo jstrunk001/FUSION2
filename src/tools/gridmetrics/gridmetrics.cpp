@@ -16,6 +16,7 @@
 #include "fusion/metrics/SurfaceStats.h"
 #include "fusion/metrics/SentinelPolicy.h"
 #include "fusion/metrics/PointCloudStats.h"
+#include "fusion/metrics/HeightRounding.h"
 #include "fusion/metrics/SpectralChannels.h"
 #include "fusion/table/TableWriter.h"
 #include "fusion/cuda/GridMetricsCuda.h"
@@ -283,7 +284,8 @@ static bool ForEachTilePixel(const std::string& rasterPath, const fusion::batch:
 // /rgbstrata values go to /output-table only.
 static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::filesystem::path& inputDir,
                               const std::filesystem::path& outDir, const fusion::lidar::PointFilter& pointFilter,
-                              const std::string& groundPath, bool isRasterInput, bool nodataAsZero) {
+                              const std::string& groundPath, bool isRasterInput, bool nodataAsZero,
+                              const std::string& commandLine) {
     // Raster input (a folder of rasters, or one raster/VRT run with /tilesize):
     // a folder is mosaicked into one VRT file in the output folder, and every
     // tile reads its own window of that raster.
@@ -447,12 +449,28 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
         }
     }
 
+    // Height rounding for the elev_* metrics (see HeightRounding.h): units
+    // from /zunits or the CRS, off with /zexact
+    fusion::metrics::HeightRounding heightRounding;
+    std::string roundingError;
+    if (!fusion::metrics::ResolveHeightRounding(parser.HasFlag("zexact"), parser.GetOption("zunits").value_or(""),
+                                                jobOpts.projectionWKT, heightRounding, roundingError)) {
+        std::cerr << "Error: " << roundingError << "\n";
+        return 1;
+    }
+    if (heightRounding.isEnabled) {
+        std::cout << "[GridMetrics] Rounding heights to 1/" << heightRounding.multiplier << " " << heightRounding.units
+                  << " for the elev_* metrics (units from " << heightRounding.unitsSource << "; /zexact turns this off).\n";
+    } else {
+        std::cout << "[GridMetrics] Heights are not rounded: " << heightRounding.disabledReason << ".\n";
+    }
+
     fusion::batch::StatusMessenger::Instance().SetLogFile(jobOpts.outputDir / "gridmetrics_batch.log");
     fusion::batch::StatusMessenger::Instance().SendStatus("Initializing gridmetrics batch/tiled pipeline...");
 
     fusion::batch::BatchPipeline pipeline(gridSpec, jobOpts);
 
-    auto tileTask = [gridSpec, pointFilter, isRasterInput, rasterInputPath, nodataAsZero](const fusion::batch::TileInfo& tile, const fusion::batch::PipelineJobOptions& opts) -> bool {
+    auto tileTask = [gridSpec, pointFilter, isRasterInput, rasterInputPath, nodataAsZero, heightRounding](const fusion::batch::TileInfo& tile, const fusion::batch::PipelineJobOptions& opts) -> bool {
         std::filesystem::path outTif = opts.outputDir / (tile.name + ".tif");
 
         double res = gridSpec.resolution;
@@ -480,6 +498,10 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
             if (!groundRaster.Open(opts.groundPath)) return false;
             hasGround = true;
         }
+
+        // ground lookups read the ground raster's in-memory band directly
+        // (same values as GetElevation(), see BilinearSampler)
+        fusion::raster::BilinearSampler groundSampler(groundRaster);
 
         fusion::metrics::SpectralChannelSelection spectralSelection;
         if (!opts.rgb.empty()) {
@@ -524,7 +546,7 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
                 // a /nodata-as-zero pixel already is zero height above ground
                 bool isZeroFillPixel = isRasterInput && pt.synthetic;
                 if (hasGround && !isZeroFillPixel) {
-                    auto gz = groundRaster.GetElevation(pt.x, pt.y);
+                    auto gz = groundSampler.Sample(pt.x, pt.y);
                     if (!gz) {
                         return;
                     }
@@ -574,7 +596,7 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
 
                 if (elevation >= opts.minHt) {
                     cell.returnsAboveMinHt++;
-                    cell.elevations.push_back(static_cast<float>(elevation));
+                    cell.elevations.push_back(heightRounding.Round(elevation));
                     if (!opts.noIntensity) {
                         cell.intensities.push_back(static_cast<float>(pt.intensity));
                     }
@@ -638,7 +660,14 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
             if (cell.totalReturns == 0) continue;
 
             if (!cell.elevations.empty()) {
-                fusion::metrics::PointStatBundle bundle = fusion::metrics::ComputePointStatBundle(cell.elevations);
+                // rounded heights are put in order by counting, not by a general sort
+                fusion::metrics::PointStatBundle bundle;
+                if (heightRounding.isEnabled) {
+                    fusion::metrics::SortRoundedHeights(cell.elevations, heightRounding.multiplier);
+                    bundle = fusion::metrics::ComputePointStatBundleFromSorted(cell.elevations);
+                } else {
+                    bundle = fusion::metrics::ComputePointStatBundle(cell.elevations);
+                }
                 std::vector<float> vals = fusion::metrics::PointStatBundleAsVector(bundle);
                 for (size_t k = 0; k < vals.size(); ++k) elevBands[k][i] = vals[k];
                 elevProfileArea[i] = fusion::metrics::ComputeProfileArea(bundle);
@@ -933,6 +962,13 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
     };
 
     bool ok = pipeline.ExecutePipeline(tileTask);
+
+    // describe the height rounding beside the tile rasters
+    std::filesystem::path metaPath = outDir / "gridmetrics_meta.json";
+    if (!fusion::metrics::WriteHeightRoundingMetadata(metaPath, heightRounding, "gridmetrics", commandLine, {outDir})) {
+        std::cerr << "Warning: could not write " << metaPath.string() << ".\n";
+    }
+
     if (ok) {
         fusion::batch::StatusMessenger::Instance().SendStatus("gridmetrics batch/tiled processing completed successfully.");
     } else {
@@ -975,6 +1011,8 @@ int main(int argc, char* argv[]) {
     parser.AddFlag("nodata-as-zero", "Raster input only: count missing-data pixels (NaN or the raster's NoData value) as zero-height returns instead of skipping them -- for canopy height models where missing pixels are bare ground, so cover and density include them");
     parser.AddFlag("profile", "Report high-resolution wall-clock timing breakdown across decompression, binning, metric computation, and I/O");
     parser.AddFlag("gpu", "Sort each cell's heights on an NVIDIA GPU (CUDA builds); results are identical to the CPU path, and runs fall back to the CPU without a GPU");
+    parser.AddFlag("zexact", "Keep heights unrounded for the elev_* metrics. By default heights are rounded to 2 cm (meters) or 1/15 ft (feet) first, which changes no value by more than 1 cm and makes the metrics faster to compute");
+    parser.AddOption("zunits", "Units of the output heights for rounding: m or ft. Default: the linear unit of the input's CRS. Needed when heights are not in that unit (for example NAIP-CHM centimeters converted with /zmult:0.01 are meters)");
 
     // Batch/tiled mode options (used only when the positional input is a directory --
     // see RunBatchTiledMode above). Ignored in single-file mode.
@@ -1003,6 +1041,14 @@ int main(int argc, char* argv[]) {
 
     std::filesystem::path inputPath = posArgs[0];
     std::filesystem::path outDir = parser.GetOption("outdir").value_or(".");
+
+    // the full command line, recorded in the metadata file written with the outputs
+    std::string commandLine;
+    for (int arg_i = 0; arg_i < argc; ++arg_i) {
+        std::string arg = argv[arg_i];
+        bool isQuoted = arg.find(' ') != std::string::npos;
+        commandLine += (arg_i == 0 ? "" : " ") + (isQuoted ? "\"" + arg + "\"" : arg);
+    }
     fusion::lidar::PointFilter pointFilter = fusion::lidar::PointFilter::FromParser(parser);
     fusion::cli::ZTransform zTransform = fusion::cli::ZTransform::FromParser(parser);
     fusion::cli::ZTransform groundTransform = fusion::cli::ZTransform::FromGroundParser(parser);
@@ -1030,11 +1076,11 @@ int main(int argc, char* argv[]) {
                              parser.WasExplicit("tilesize");
     if (isRasterFolder || isRasterFileTiled) {
         std::filesystem::create_directories(outDir);
-        return RunBatchTiledMode(parser, inputPath, outDir, pointFilter, groundPathStr, true, nodataAsZero);
+        return RunBatchTiledMode(parser, inputPath, outDir, pointFilter, groundPathStr, true, nodataAsZero, commandLine);
     }
     if (std::filesystem::is_directory(inputPath)) {
         std::filesystem::create_directories(outDir);
-        return RunBatchTiledMode(parser, inputPath, outDir, pointFilter, groundPathStr, false, false);
+        return RunBatchTiledMode(parser, inputPath, outDir, pointFilter, groundPathStr, false, false, commandLine);
     }
 
     double cellSize = std::stod(parser.GetOption("cellsize").value_or("10.0"));
@@ -1091,6 +1137,10 @@ int main(int argc, char* argv[]) {
         hasGround = true;
         std::cout << "[GridMetrics] Loaded ground surface DEM: " << groundPathStr << "\n";
     }
+
+    // ground lookups read the ground raster's in-memory band directly
+    // (same values as GetElevation(), see BilinearSampler)
+    fusion::raster::BilinearSampler groundSampler(groundRaster);
 
     bool isRasterInput = false;
     fusion::raster::GDALRaster dsmRaster;
@@ -1157,6 +1207,26 @@ int main(int argc, char* argv[]) {
         std::cout << "[GridMetrics] Notice: /gpu requested but CUDA is not available (not compiled into this build, or no NVIDIA device and driver). Sorting on the CPU.\n";
     }
 
+    // Height rounding for the elev_* metrics (see HeightRounding.h): units
+    // from /zunits or the CRS (the input's, else the ground raster's), off
+    // with /zexact
+    std::string roundingWKT = !gridProjectionWKT.empty()
+        ? gridProjectionWKT
+        : (hasGround ? groundRaster.GetInfo().projectionWKT : "");
+    fusion::metrics::HeightRounding heightRounding;
+    std::string roundingError;
+    if (!fusion::metrics::ResolveHeightRounding(parser.HasFlag("zexact"), parser.GetOption("zunits").value_or(""),
+                                                roundingWKT, heightRounding, roundingError)) {
+        std::cerr << "Error: " << roundingError << "\n";
+        return 1;
+    }
+    if (heightRounding.isEnabled) {
+        std::cout << "[GridMetrics] Rounding heights to 1/" << heightRounding.multiplier << " " << heightRounding.units
+                  << " for the elev_* metrics (units from " << heightRounding.unitsSource << "; /zexact turns this off).\n";
+    } else {
+        std::cout << "[GridMetrics] Heights are not rounded: " << heightRounding.disabledReason << ".\n";
+    }
+
     bool enableRgbStrata = parser.HasFlag("rgbstrata");
     if (enableRgbStrata && (strata.empty() || spectralSelection.channels.empty())) {
         std::cerr << "Warning: /rgbstrata requires both /strata and /rgb to be set -- ignored.\n";
@@ -1215,7 +1285,7 @@ int main(int argc, char* argv[]) {
                     if (col >= 0 && col < cols && row >= 0 && row < rows) {
                         double elevation = val;
                         if (hasGround && !isZeroFill) {
-                            auto gz = groundRaster.GetElevation(x, y, fusion::raster::SampleMethod::Bilinear);
+                            auto gz = groundSampler.Sample(x, y);
                             if (!gz) {
                                 continue;
                             }
@@ -1252,7 +1322,7 @@ int main(int argc, char* argv[]) {
 
                         if (elevation >= minHt) {
                             cell.returnsAboveMinHt++;
-                            cell.elevations.push_back(static_cast<float>(elevation));
+                            cell.elevations.push_back(heightRounding.Round(elevation));
                         }
                     }
                 }
@@ -1291,7 +1361,7 @@ int main(int argc, char* argv[]) {
                     if (col >= 0 && col < cols && row >= 0 && row < rows) {
                         double elevation = p.z;
                         if (hasGround) {
-                            auto gz = groundRaster.GetElevation(p.x, p.y);
+                            auto gz = groundSampler.Sample(p.x, p.y);
                             if (!gz) continue;
                             elevation -= groundTransform.Apply(*gz);
                         }
@@ -1331,7 +1401,7 @@ int main(int argc, char* argv[]) {
 
                         if (elevation >= minHt) {
                             cell.returnsAboveMinHt++;
-                            cell.elevations.push_back(static_cast<float>(elevation));
+                            cell.elevations.push_back(heightRounding.Round(elevation));
                             if (!noIntensity) cell.intensities.push_back(static_cast<float>(p.intensity));
                             if (!spectralSelection.channels.empty()) {
                                 auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
@@ -1364,7 +1434,7 @@ int main(int argc, char* argv[]) {
                 if (col >= 0 && col < cols && row >= 0 && row < rows) {
                     double elevation = pt.z;
                     if (hasGround) {
-                        auto gz = groundRaster.GetElevation(pt.x, pt.y);
+                        auto gz = groundSampler.Sample(pt.x, pt.y);
                         if (!gz) {
                             continue;
                         }
@@ -1419,7 +1489,7 @@ int main(int argc, char* argv[]) {
 
                     if (elevation >= minHt) {
                         cell.returnsAboveMinHt++;
-                        cell.elevations.push_back(static_cast<float>(elevation));
+                        cell.elevations.push_back(heightRounding.Round(elevation));
                         if (!noIntensity) {
                             cell.intensities.push_back(static_cast<float>(pt.intensity));
                         }
@@ -1547,9 +1617,17 @@ int main(int argc, char* argv[]) {
         }
 
         if (!cell.elevations.empty()) {
-            fusion::metrics::PointStatBundle bundle = isElevSortedOnGpu
-                ? fusion::metrics::ComputePointStatBundleFromSorted(cell.elevations)
-                : fusion::metrics::ComputePointStatBundle(cell.elevations);
+            // heights sorted on the GPU, or rounded heights put in order by
+            // counting, go straight to the statistics; otherwise sort first
+            fusion::metrics::PointStatBundle bundle;
+            if (isElevSortedOnGpu) {
+                bundle = fusion::metrics::ComputePointStatBundleFromSorted(cell.elevations);
+            } else if (heightRounding.isEnabled) {
+                fusion::metrics::SortRoundedHeights(cell.elevations, heightRounding.multiplier);
+                bundle = fusion::metrics::ComputePointStatBundleFromSorted(cell.elevations);
+            } else {
+                bundle = fusion::metrics::ComputePointStatBundle(cell.elevations);
+            }
             std::vector<float> vals = fusion::metrics::PointStatBundleAsVector(bundle);
             for (size_t k = 0; k < vals.size(); ++k) {
                 elevBands[k][i] = vals[k];
@@ -2004,6 +2082,19 @@ int main(int argc, char* argv[]) {
         }
         }
     }
+    // describe the height rounding beside the outputs
+    std::vector<std::filesystem::path> outputPaths;
+    if (!noRaster) {
+        outputPaths.push_back(outputMode == "singleband" ? outDir / (stem + "_*.tif") : outRasterPath);
+    }
+    if (wantTable) {
+        outputPaths.push_back(*parser.GetOption("output-table"));
+    }
+    std::filesystem::path metaPath = outDir / (stem + "_gridmetrics_meta.json");
+    if (!fusion::metrics::WriteHeightRoundingMetadata(metaPath, heightRounding, "gridmetrics", commandLine, outputPaths)) {
+        std::cerr << "Warning: could not write " << metaPath.string() << ".\n";
+    }
+
     auto tIO1 = std::chrono::steady_clock::now();
     secIO = std::chrono::duration<double>(tIO1 - tIO0).count();
 

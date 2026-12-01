@@ -1,0 +1,391 @@
+---
+title: "FUSION2 gridmetrics speed-up from rounded heights and the faster ground lookup"
+author: "Jacob Strunk"
+date: today
+---
+
+<!--
+Measures two changes to gridmetrics against the current release build:
+
+  1. Heights rounded to 2 cm (meters) or 1/15 ft (feet) before the elev_*
+     metrics, so each cell's heights are put in order by counting rather
+     than sorted (default; /zexact turns it off).
+  2. Ground lookups that read the ground raster's in-memory band directly
+     (BilinearSampler), giving the same values as before.
+
+Five setups run on every input: the release build on the CPU and with /gpu,
+and the new build on the CPU, with /gpu, and with /zexact (which isolates
+change 2). Every input is read once before timing, and the setups alternate
+within each repeat. /profile splits each run into stages.
+
+The checks: /zexact on the new build equals the release build exactly;
+rounded results differ from it by at most half a step in the elev_* bands
+and not at all in cover, density, and counts; and /gpu equals the CPU on
+the new build.
+
+Pipeline-style script (r_coding_standards.md Section 19). Not rendered: run
+it chunk by chunk, or extract the code with knitr::purl() and run that.
+Rasters go to %LOCALAPPDATA%\FUSION2_build\integer_heights_speedup, outside
+Box Sync; the tables go to tests/R/output through file_version().
+-->
+
+# Step 1: Set paths and load packages
+
+Sets the two builds, the input folders, and the output folders.
+
+```{r, setup, eval=T}
+
+    # 1. load packages
+
+        library(data.table)
+        library(terra)
+
+    # 2. set the builds, inputs, and outputs
+
+        # A. the release build (master) and the new build, both outside Box Sync
+        dir_build_root = file.path(Sys.getenv("LOCALAPPDATA"), "FUSION2_build")
+        dir_bin_release = file.path(dir_build_root, "bin")
+        dir_bin_new = file.path(dir_build_root, "bin_integer_heights")
+
+        # B. inputs
+        dir_naipchm = "K:/naipchm/2023"
+        dir_naip3d_dsm = "K:/naip3d/WA/WA_2023/2023_hxip_washington/dsm"
+        path_naip3d_laz = "K:/naip3d/WA/WA_2023/2023_hxip_washington/laz/Point_Cloud_0830000_5150000.laz"
+        dir_wa_dtm = "K:/dtm/wa_img_20240422"
+
+        # C. outputs
+        dir_speedup = file.path(dir_build_root, "integer_heights_speedup")
+        dir_summary = file.path("tests", "R", "output")
+        dir.create(dir_speedup, recursive = TRUE, showWarnings = FALSE)
+        dir.create(dir_summary, recursive = TRUE, showWarnings = FALSE)
+
+    # Validation 2 (STOP). confirm both builds have gridmetrics and the new one has /zexact
+        lines_new_help = system2(file.path(dir_bin_new, "gridmetrics.exe"), "/?", stdout = TRUE, stderr = TRUE)
+        if(!file.exists(file.path(dir_bin_release, "gridmetrics.exe")) || !any(grepl("/zexact", lines_new_help, fixed = TRUE))){
+            stop("Missing the release gridmetrics.exe, or the new build has no /zexact.")
+        }
+
+```
+
+# Step 2: Define helper functions
+
+One helper reads the /profile stage times, one runs gridmetrics once and
+records its timings, and one compares two output rasters band by band.
+
+```{r, helpers, eval=T}
+
+    # 1. define the function that reads the /profile stage times from gridmetrics' output
+        fn_parse_profile = function(lines_tool_output){
+            nms_stages = c(
+                read_seconds = "Read & Decompression"
+                , binning_seconds = "Spatial Binning & Ground Lookup"
+                , metrics_seconds = "Metric Computation & Statistics"
+                , write_seconds = "GeoTIFF Raster & Table I/O"
+                , total_seconds = "Total Elapsed Time"
+            )
+            list_stage_seconds = list()
+            for(stage_i in 1:length(nms_stages)){
+                line_stage = grep(nms_stages[stage_i], lines_tool_output, fixed = TRUE, value = TRUE)
+                seconds_stage = NA_real_
+                if(length(line_stage) == 1){
+                    seconds_stage = as.numeric(sub(".*?([0-9.]+) s.*", "\\1", line_stage))
+                }
+                list_stage_seconds[[names(nms_stages)[stage_i]]] = seconds_stage
+            }
+            data.table::as.data.table(list_stage_seconds)
+        }
+
+    # 2. define the function that runs one setup on one job and records its timings
+        fn_run_setup = function(dt_job_row, dt_setup_row, repeat_i){
+
+            # A. one output folder per job and setup
+            dir_run_out = file.path(dir_speedup, paste0(dt_job_row$job, "_", dt_setup_row$setup))
+            dir.create(dir_run_out, showWarnings = FALSE)
+            args_run = c(
+                shQuote(dt_job_row$path_input, type = "cmd")
+                , dt_job_row$options
+                , dt_setup_row$flags
+                , "/profile"
+                , paste0("/outdir:", shQuote(dir_run_out, type = "cmd"))
+            )
+
+            # B. run and time it
+            path_exe = file.path(dt_setup_row$dir_bin, "gridmetrics.exe")
+            time_start = proc.time()[["elapsed"]]
+            lines_tool_output = suppressWarnings(system2(path_exe, args_run, stdout = TRUE, stderr = TRUE))
+            seconds_elapsed = proc.time()[["elapsed"]] - time_start
+
+            # C. one row with the timings and what the run reported
+            dt_run_row = data.table::data.table(
+                dataset = dt_job_row$dataset
+                , job = dt_job_row$job
+                , setup = dt_setup_row$setup
+                , repeat_i = repeat_i
+                , elapsed_seconds = seconds_elapsed
+                , exit_status = if(is.null(attr(lines_tool_output, "status"))){ 0 } else { attr(lines_tool_output, "status") }
+                , is_gpu_ran = any(grepl("on the GPU\\.", lines_tool_output))
+                , is_rounded = any(grepl("Rounding heights to", lines_tool_output, fixed = TRUE))
+                , dir_out = dir_run_out
+            )
+            cbind(dt_run_row, fn_parse_profile(lines_tool_output))
+        }
+
+    # 3. define the function that compares two gridmetrics rasters band by band
+        fn_compare_bands = function(dir_out_a, dir_out_b){
+            rast_a = terra::rast(list.files(dir_out_a, pattern = "_gridmetrics\\.tif$", full.names = TRUE))
+            rast_b = terra::rast(list.files(dir_out_b, pattern = "_gridmetrics\\.tif$", full.names = TRUE))
+            nms_bands = intersect(names(rast_a), names(rast_b))
+            list_band_rows = list()
+            for(band_i in 1:length(nms_bands)){
+                nm_band = nms_bands[band_i]
+                rast_abs_diff = abs(rast_a[[nm_band]] - rast_b[[nm_band]])
+                rast_na_mismatch = is.na(rast_a[[nm_band]]) != is.na(rast_b[[nm_band]])
+                list_band_rows[[band_i]] = data.table::data.table(
+                    band = nm_band
+                    , max_abs_diff = terra::global(rast_abs_diff, "max", na.rm = TRUE)[1, 1]
+                    , mean_abs_diff = terra::global(rast_abs_diff, "mean", na.rm = TRUE)[1, 1]
+                    , n_na_mismatch = terra::global(rast_na_mismatch, "sum", na.rm = TRUE)[1, 1]
+                )
+            }
+            dt_band_diffs = data.table::rbindlist(list_band_rows)
+            dt_band_diffs[, n_band_a := terra::nlyr(rast_a)]
+            dt_band_diffs[, n_band_b := terra::nlyr(rast_b)]
+            dt_band_diffs
+        }
+
+```
+
+# Step 3: List the jobs and setups
+
+NAIP-CHM: the 12 Washington tiles of the GPU speed-up benchmark, at 30 m
+cells, with /zmult:0.01 so heights (stored in centimeters) and /minht are in
+meters. NAIP3D: two land DSM tiles with the WA DTM tile that covers each, and
+one point cloud tile with the DTM, at 66 ft cells.
+
+```{r, jobs, eval=T}
+
+    # 1. NAIP-CHM tiles: one tile at each of 12 evenly spaced size quantiles
+        paths_wa_tiles = list.files(dir_naipchm, pattern = "^m_47.*_chm\\.tif$", full.names = TRUE)
+        dt_wa_tiles = data.table::data.table(path_input = paths_wa_tiles, size_mb = file.size(paths_wa_tiles) / 1e6)[order(size_mb)]
+        idx_quantile_tiles = round(seq(0.02, 0.98, length.out = 12) * (nrow(dt_wa_tiles) - 1)) + 1
+        dt_jobs_naipchm = dt_wa_tiles[idx_quantile_tiles, .(path_input)]
+        dt_jobs_naipchm[, dataset := "naipchm"]
+        dt_jobs_naipchm[, job := paste0("naipchm_", sprintf("%02d", .I))]
+        dt_jobs_naipchm[, options := "/cellsize:30 /zmult:0.01"]
+        dt_jobs_naipchm[, n_repeat := 3]
+
+    # 2. NAIP3D DSM tiles with the DTM tile that covers each
+        dt_jobs_dsm = data.table::data.table(
+            path_input = file.path(
+                dir_naip3d_dsm
+                , c(
+                    "2023_hxip_wa_dsm_8099.tif"
+                    , "2023_hxip_wa_dsm_5160.tif"
+                )
+            )
+            , path_dtm = file.path(
+                dir_wa_dtm
+                , c(
+                    "tile_216.img"
+                    , "tile_128.img"
+                )
+            )
+        )
+        dt_jobs_dsm[, dataset := "naip3d_dsm"]
+        dt_jobs_dsm[, job := paste0("naip3d_dsm_", .I)]
+        dt_jobs_dsm[, options := paste0("/cellsize:66 /ground:", shQuote(path_dtm, type = "cmd"))]
+        dt_jobs_dsm[, n_repeat := 3]
+
+    # 3. NAIP3D point cloud with the two DTM tiles that cover it, as one VRT
+        path_dtm_vrt = file.path(dir_speedup, "wa_dtm_tiles_215_216.vrt")
+        rast_dtm_vrt = terra::vrt(file.path(dir_wa_dtm, c("tile_215.img", "tile_216.img")), path_dtm_vrt, overwrite = TRUE)
+        dt_jobs_laz = data.table::data.table(
+            path_input = path_naip3d_laz
+            , dataset = "naip3d_laz"
+            , job = "naip3d_laz_1"
+            , options = paste0("/cellsize:66 /ground:", shQuote(path_dtm_vrt, type = "cmd"))
+            , n_repeat = 2
+        )
+
+    # 4. all jobs, and the five setups
+        dt_jobs = rbind(
+            dt_jobs_naipchm
+            , dt_jobs_dsm[, .(path_input, dataset, job, options, n_repeat)]
+            , dt_jobs_laz
+        )
+        dt_setups = data.table::data.table(
+            setup = c("baseline_cpu", "baseline_gpu", "new_cpu", "new_gpu", "new_cpu_zexact")
+            , dir_bin = c(dir_bin_release, dir_bin_release, dir_bin_new, dir_bin_new, dir_bin_new)
+            , flags = c("", "/gpu", "", "/gpu", "/zexact")
+        )
+        print(dt_jobs[, .(job, input = basename(path_input), options, n_repeat)])
+
+    # Validation 4 (STOP). confirm every input exists
+        paths_all_inputs = c(dt_jobs$path_input, dt_jobs_dsm$path_dtm, file.path(dir_wa_dtm, c("tile_215.img", "tile_216.img")))
+        if(!all(file.exists(paths_all_inputs))){
+            stop("Missing inputs: ", paste(paths_all_inputs[!file.exists(paths_all_inputs)], collapse = ", "))
+        }
+
+    # 5. read every input once before timing, so no run pays for a cold read from K:
+        for(input_i in 1:length(paths_all_inputs)){
+            bytes_input = readBin(paths_all_inputs[input_i], "raw", file.size(paths_all_inputs[input_i]))
+            rm(bytes_input)
+        }
+
+```
+
+# Step 4: Time every setup
+
+Runs each job's setups in turn within every repeat, so no setup always runs
+first or last.
+
+```{r, timed_runs, eval=T}
+
+    # 1. run every job, repeat, and setup
+        list_run_rows = list()
+        for(job_i in 1:nrow(dt_jobs)){
+            for(repeat_i in 1:dt_jobs$n_repeat[job_i]){
+                for(setup_i in 1:nrow(dt_setups)){
+                    dt_run_row = fn_run_setup(dt_jobs[job_i], dt_setups[setup_i], repeat_i)
+                    list_run_rows[[length(list_run_rows) + 1]] = dt_run_row
+                    cat(dt_jobs$job[job_i], repeat_i, dt_setups$setup[setup_i], round(dt_run_row$elapsed_seconds, 1), "s\n")
+                }
+            }
+        }
+        dt_runs = data.table::rbindlist(list_run_rows, fill = TRUE)
+
+    # Validation 1a (STOP). confirm every run finished, /gpu runs used the GPU, and only new non-/zexact runs rounded
+        dt_bad_runs = dt_runs[
+            exit_status != 0 |
+            (grepl("gpu", setup) & !is_gpu_ran) |
+            (setup %in% c("new_cpu", "new_gpu") & !is_rounded) |
+            (!setup %in% c("new_cpu", "new_gpu") & is_rounded)
+        ]
+        if(nrow(dt_bad_runs) > 0){
+            print(dt_bad_runs)
+            stop("A run failed, did not use the GPU when asked, or rounded when it should not have.")
+        }
+
+```
+
+# Step 5: Check the outputs
+
+Compares the last repeat's rasters: /zexact against the release build
+(exact), rounded against the release build (bounded), and GPU against CPU
+on the new build (exact).
+
+```{r, output_checks, eval=T}
+
+    # 1. compare the three pairs for every job
+
+        # A. the pairs to compare
+        dt_pairs = data.table::data.table(
+            check = c("zexact_vs_release", "rounded_vs_release", "new_gpu_vs_new_cpu")
+            , setup_a = c("baseline_cpu", "baseline_cpu", "new_cpu")
+            , setup_b = c("new_cpu_zexact", "new_cpu", "new_gpu")
+        )
+
+        # B. band differences for every job and pair
+        list_check_rows = list()
+        for(job_i in 1:nrow(dt_jobs)){
+            for(pair_i in 1:nrow(dt_pairs)){
+                dir_a = file.path(dir_speedup, paste0(dt_jobs$job[job_i], "_", dt_pairs$setup_a[pair_i]))
+                dir_b = file.path(dir_speedup, paste0(dt_jobs$job[job_i], "_", dt_pairs$setup_b[pair_i]))
+                dt_band_diffs = fn_compare_bands(dir_a, dir_b)
+                dt_band_diffs[, job := dt_jobs$job[job_i]]
+                dt_band_diffs[, dataset := dt_jobs$dataset[job_i]]
+                dt_band_diffs[, check := dt_pairs$check[pair_i]]
+                list_check_rows[[length(list_check_rows) + 1]] = dt_band_diffs
+            }
+        }
+        dt_checks = data.table::rbindlist(list_check_rows)
+
+        # C. the step of each dataset's units: 0.02 m for NAIP-CHM, 1/15 ft for NAIP3D
+        dt_checks[, step := data.table::fifelse(dataset == "naipchm", 0.02, 1 / 15)]
+        dt_checks[, is_elev_band := grepl("^elev_", band) | band %in% c("allabovemean", "allabovemode", "afabovemean", "afabovemode")]
+
+    # Validation 1a (STOP). confirm /zexact equals the release build and /gpu equals the CPU exactly
+        dt_exact_fail = dt_checks[check %in% c("zexact_vs_release", "new_gpu_vs_new_cpu") & (max_abs_diff > 0 | n_na_mismatch > 0 | n_band_a != n_band_b)]
+        if(nrow(dt_exact_fail) > 0){
+            print(dt_exact_fail)
+            stop("/zexact differs from the release build, or /gpu differs from the CPU.")
+        }
+
+    # Validation 1b (STOP). confirm rounding leaves cover, density, and counts unchanged
+        dt_unrounded_fail = dt_checks[check == "rounded_vs_release" & !is_elev_band & !band %in% c("elev_profile_area") & (max_abs_diff > 0 | n_na_mismatch > 0)]
+        if(nrow(dt_unrounded_fail) > 0){
+            print(dt_unrounded_fail)
+            stop("Rounding changed a band it should not affect.")
+        }
+
+    # Validation 1c (INSPECT). confirm the elev_* bands moved by at most about half a step
+        dt_rounded_elev = dt_checks[check == "rounded_vs_release" & is_elev_band]
+        print(dt_rounded_elev[, .(
+            max_abs_diff = max(max_abs_diff)
+            , mean_abs_diff = mean(mean_abs_diff)
+            , half_step = unique(step) / 2
+            , n_na_mismatch = sum(n_na_mismatch)
+        ), by = .(dataset, band)][order(dataset, -max_abs_diff)])
+
+    # Validation 1d (INSPECT). confirm a meta file describes the rounding
+        path_meta_example = list.files(file.path(dir_speedup, paste0(dt_jobs$job[1], "_new_cpu")), pattern = "_meta\\.json$", full.names = TRUE)
+        cat(readLines(path_meta_example), sep = "\n")
+
+```
+
+# Step 6: Summarize the speed-up
+
+Takes the median of the repeats per job and setup, then the total time per
+dataset and setup, and the speed-up against the release build on the CPU.
+
+```{r, summary, eval=T}
+
+    # 1. median of the repeats per job and setup
+        dt_job_setup_medians = dt_runs[
+            , .(
+                elapsed_seconds = median(elapsed_seconds)
+                , read_seconds = median(read_seconds)
+                , binning_seconds = median(binning_seconds)
+                , metrics_seconds = median(metrics_seconds)
+                , write_seconds = median(write_seconds)
+            )
+            , by = .(dataset, job, setup)
+        ]
+
+    # 2. totals per dataset and setup, and the speed-up against baseline_cpu
+
+        # A. totals over the jobs of each dataset
+        dt_dataset_totals = dt_job_setup_medians[
+            , .(
+                n_job = .N
+                , elapsed_seconds = sum(elapsed_seconds)
+                , binning_seconds = sum(binning_seconds)
+                , metrics_seconds = sum(metrics_seconds)
+            )
+            , by = .(dataset, setup)
+        ]
+
+        # B. the release build on the CPU as the reference
+        dt_reference = dt_dataset_totals[setup == "baseline_cpu", .(dataset, reference_seconds = elapsed_seconds)]
+        dt_dataset_speedup = merge(dt_dataset_totals, dt_reference, by = "dataset")
+        dt_dataset_speedup[, speedup_vs_baseline_cpu := reference_seconds / elapsed_seconds]
+        print(dt_dataset_speedup[order(dataset, setup), .(
+            dataset
+            , setup
+            , n_job
+            , elapsed_seconds = round(elapsed_seconds, 1)
+            , binning_seconds = round(binning_seconds, 1)
+            , metrics_seconds = round(metrics_seconds, 1)
+            , speedup_vs_baseline_cpu = round(speedup_vs_baseline_cpu, 2)
+        )])
+
+    # 3. save the runs, the band checks, and the summary
+        note_run = "integer-heights branch vs release build"
+        path_runs = RForInvt::file_version(file.path(dir_summary, "integer_heights_speedup_runs.csv"), increment = TRUE, note = note_run)
+        data.table::fwrite(dt_runs, path_runs)
+        path_checks = RForInvt::file_version(file.path(dir_summary, "integer_heights_band_checks.csv"), increment = TRUE, note = note_run)
+        data.table::fwrite(dt_checks, path_checks)
+        path_speedup = RForInvt::file_version(file.path(dir_summary, "integer_heights_speedup_summary.csv"), increment = TRUE, note = note_run)
+        data.table::fwrite(dt_dataset_speedup, path_speedup)
+
+```

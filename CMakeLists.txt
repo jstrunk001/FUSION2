@@ -107,6 +107,7 @@ add_library(fusion_core STATIC
     src/libfusion_core/PolygonFeatureSet.cpp
     src/libfusion_core/SurfaceStats.cpp
     src/libfusion_core/PointCloudStats.cpp
+    src/libfusion_core/HeightRounding.cpp
     src/libfusion_core/SpectralChannels.cpp
     src/libfusion_core/COPCIndex.cpp
     src/libfusion_core/BatchPipeline.cpp
@@ -124,6 +125,14 @@ add_library(fusion_core STATIC
     src/libfusion_core/CanopyModelCuda.cpp
     src/libfusion_core/GridMetricsCuda.cpp
     deps/sqlite3_amalgamation/sqlite3.c
+)
+
+# The project version, recorded in the metadata files the tools write.
+# Set on HeightRounding.cpp only: nvcc under MSBuild cannot pass the quoted
+# value, and the Visual Studio generator ignores language conditions on
+# target-wide definitions.
+set_source_files_properties(src/libfusion_core/HeightRounding.cpp PROPERTIES
+    COMPILE_DEFINITIONS "FUSION2_VERSION=\"${PROJECT_VERSION}\""
 )
 
 option(FUSION_ENABLE_CUDA "Enable CUDA GPU acceleration" ON)
@@ -303,6 +312,7 @@ add_executable(fusion_tests
     tests/cpp/test_tile_cell.cpp
     tests/cpp/test_tile_point_source.cpp
     tests/cpp/test_pipeline_state.cpp
+    tests/cpp/test_height_rounding.cpp
 )
 target_link_libraries(fusion_tests PRIVATE fusion_core)
 add_test(NAME fusion_tests COMMAND fusion_tests)

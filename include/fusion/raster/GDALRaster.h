@@ -96,6 +96,14 @@ public:
 
     std::optional<double> GetElevation(double x, double y, SampleMethod method = SampleMethod::Bilinear, int band = 1) const;
     std::optional<double> GetCellValue(int col, int row, int band = 1) const;
+
+    // The band's in-memory copy (width * height values, row by row), read
+    // from the file on first use; nullptr when the band cannot be read.
+    // Values are as stored: the caller handles the NoData value.
+    const float* GetCachedBandData(int band = 1) const;
+
+    // The inverse of the raster's geotransform (map x, y to column, row)
+    const double* GetInverseGeotransform() const;
     bool SetCellValue(int col, int row, double value, int band = 1);
 
     bool SetBandDescription(int band, const std::string& description);
@@ -142,6 +150,30 @@ private:
     // GDALRaster.cpp for why. Returns false if the band can't be cached
     // (raster not open, band out of range, or the read itself fails).
     bool EnsureBandCached(int bandIdx) const;
+};
+
+// Bilinear sampling of band 1 of a raster, for the many-millions-of-calls
+// case such as subtracting a ground raster from every pixel of a 1 ft DSM.
+// Sample(x, y) returns exactly what GetElevation(x, y, SampleMethod::Bilinear)
+// returns: it computes the same pixel position with the same arithmetic,
+// but reads the four neighboring cells directly from the band's in-memory
+// copy instead of through GetCellValue(), whose per-call checks dominated
+// the time. When a neighbor is NoData, or the band could not be read, it
+// calls GetElevation() itself, so edges and gaps behave as before.
+class BilinearSampler {
+public:
+    explicit BilinearSampler(const GDALRaster& raster);
+
+    std::optional<double> Sample(double x, double y) const;
+
+private:
+    const GDALRaster* m_raster;
+    const float* m_values;
+    const double* m_inverseGeotransform;
+    int m_width;
+    int m_height;
+    bool m_hasNoData;
+    double m_noDataValue;
 };
 
 } // namespace fusion::raster
