@@ -155,14 +155,44 @@ South, US survey feet, with elevations in feet.
             )
         )
 
+    # 4. NAIP3D DSM tiles (1 ft surface rasters, feet), each lying fully inside one WA DTM tile
+        # gridmetrics /gpu runs only on raster input, so NAIP3D reaches its GPU path through
+        # the DSM with /ground; the DSM tile index geometry does not match the files, so these
+        # tiles were picked by reading each raster's own extent
+        dir_naip3d_dsm = "K:/naip3d/WA/WA_2023/2023_hxip_washington/dsm"
+        dt_naip3d_dsm_jobs = data.table::data.table(
+            path_dsm = file.path(
+                dir_naip3d_dsm
+                , c(
+                    "2023_hxip_wa_dsm_8099.tif"
+                    , "2023_hxip_wa_dsm_5160.tif"
+                    , "2023_hxip_wa_dsm_17986.tif"
+                )
+            )
+            , path_dtm = file.path(
+                dir_wa_dtm
+                , c(
+                    "tile_216.img"
+                    , "tile_128.img"
+                    , "tile_81.img"
+                )
+            )
+        )
+
     # Validation 3 (STOP). confirm every input file exists
-        paths_all_inputs = c(path_naip3d_tile, paths_dtm_tiles, paths_naipchm_tiles)
+        paths_all_inputs = c(
+            path_naip3d_tile
+            , paths_dtm_tiles
+            , paths_naipchm_tiles
+            , dt_naip3d_dsm_jobs$path_dsm
+            , dt_naip3d_dsm_jobs$path_dtm
+        )
         is_input_present = file.exists(paths_all_inputs)
         if(!all(is_input_present)){
             stop("Missing inputs: ", paste(paths_all_inputs[!is_input_present], collapse = ", "))
         }
 
-    # 4. read every input once before timing anything
+    # 5. read every input once before timing anything
         # the first read of a file from K: is slow (641 s for one CHM tile, against 11 s once
         # cached), and the CPU run of each pair goes first, so a cold read would be charged
         # to the CPU; reading each file here puts all timed runs on the same footing
@@ -254,53 +284,69 @@ smoothing, once on the CPU and once with /gpu.
 
 ```
 
-# Step 5: gridmetrics on NAIP-CHM rasters, CPU vs GPU
+# Step 5: gridmetrics on NAIP-CHM and NAIP3D DSM rasters, CPU vs GPU
 
-Computes the raster-input metrics at 30 m cells from each NAIP-CHM tile, with
-and without /nodata-as-zero, once on the CPU and once with /gpu. The NAIP-CHM
-heights are already above ground, so no DTM is given.
+Computes the raster-input metrics once on the CPU and once with /gpu:
+
+- NAIP-CHM tiles at 30 m cells, with and without /nodata-as-zero. The heights
+  are already above ground, so no DTM is given.
+- NAIP3D DSM tiles at 66 ft cells, with /ground set to the WA DTM tile that
+  covers each one. This exercises the GPU path's per-pixel DTM step.
+  /nodata-as-zero is not tested here because the GPU path does not support it
+  together with /ground.
 
 ```{r, gridmetrics_runs, eval=T}
 
-    # 1. run each gridmetrics setting on the CPU and on the GPU
+    # 1. list every gridmetrics job: one input raster, its label, and its options
 
-        # A. the settings to test
-        list_gm_settings = list(
-            default = c("/cellsize:30")
-            , nodata_as_zero = c("/cellsize:30", "/nodata-as-zero")
+        # A. NAIP-CHM tiles, two settings each
+        dt_gm_jobs_naipchm = data.table::CJ(tile_i = 1:length(paths_naipchm_tiles), setting = c("default", "nodata_as_zero"))
+        dt_gm_jobs_naipchm[, path_input := paths_naipchm_tiles[tile_i]]
+        dt_gm_jobs_naipchm[, label := paste0("naipchm_tile", tile_i, "_", setting)]
+        dt_gm_jobs_naipchm[, options := data.table::fifelse(setting == "default", "/cellsize:30", "/cellsize:30 /nodata-as-zero")]
+
+        # B. NAIP3D DSM tiles, heights above the DTM
+        dt_gm_jobs_dsm = data.table::copy(dt_naip3d_dsm_jobs)
+        dt_gm_jobs_dsm[, tile_i := .I]
+        dt_gm_jobs_dsm[, setting := "dsm_above_dtm"]
+        dt_gm_jobs_dsm[, path_input := path_dsm]
+        dt_gm_jobs_dsm[, label := paste0("naip3d_dsm_tile", tile_i, "_", setting)]
+        dt_gm_jobs_dsm[, options := paste0("/cellsize:66 /ground:", shQuote(path_dtm, type = "cmd"))]
+
+        # C. one table of all jobs
+        dt_gm_jobs = rbind(
+            dt_gm_jobs_naipchm[, .(path_input, label, setting, options)]
+            , dt_gm_jobs_dsm[, .(path_input, label, setting, options)]
         )
 
-        # B. run every tile and setting with and without /gpu, each in its own output folder
+    # 2. run every job with and without /gpu, each in its own output folder
         list_gm_rows = list()
-        for(tile_i in 1:length(paths_naipchm_tiles)){
-            for(setting_i in 1:length(list_gm_settings)){
-                nm_setting = names(list_gm_settings)[setting_i]
-                for(device_name in c("cpu", "gpu")){
-                    dir_gm_out = file.path(dir_gpu_check, paste0("naipchm_tile", tile_i, "_", nm_setting, "_", device_name))
-                    dir.create(dir_gm_out, showWarnings = FALSE)
-                    args_gm = c(
-                        shQuote(paths_naipchm_tiles[tile_i], type = "cmd")
-                        , list_gm_settings[[setting_i]]
-                        , paste0("/outdir:", shQuote(dir_gm_out, type = "cmd"))
-                    )
-                    if(device_name == "gpu"){
-                        args_gm = c(args_gm, "/gpu")
-                    }
-                    run_gm = fn_run_tool("gridmetrics", args_gm)
-                    paths_gm_tif = list.files(dir_gm_out, pattern = "\\.tif$", full.names = TRUE)
-                    cat(basename(paths_naipchm_tiles[tile_i]), nm_setting, device_name, round(run_gm$seconds, 1), "s\n")
-                    list_gm_rows[[length(list_gm_rows) + 1]] = data.table::data.table(
-                        tool = "gridmetrics"
-                        , input = basename(paths_naipchm_tiles[tile_i])
-                        , setting = nm_setting
-                        , device = device_name
-                        , seconds = run_gm$seconds
-                        , exit_status = run_gm$status
-                        , is_gpu_ran = any(grepl("GPU raster zonal metrics .* computed successfully", run_gm$output))
-                        , path_out = if(length(paths_gm_tif) == 1){ paths_gm_tif } else { NA_character_ }
-                        , output_text = paste(run_gm$output, collapse = "\n")
-                    )
+        for(job_i in 1:nrow(dt_gm_jobs)){
+            for(device_name in c("cpu", "gpu")){
+                dir_gm_out = file.path(dir_gpu_check, paste0(dt_gm_jobs$label[job_i], "_", device_name))
+                dir.create(dir_gm_out, showWarnings = FALSE)
+                args_gm = c(
+                    shQuote(dt_gm_jobs$path_input[job_i], type = "cmd")
+                    , dt_gm_jobs$options[job_i]
+                    , paste0("/outdir:", shQuote(dir_gm_out, type = "cmd"))
+                )
+                if(device_name == "gpu"){
+                    args_gm = c(args_gm, "/gpu")
                 }
+                run_gm = fn_run_tool("gridmetrics", args_gm)
+                paths_gm_tif = list.files(dir_gm_out, pattern = "\\.tif$", full.names = TRUE)
+                cat(dt_gm_jobs$label[job_i], device_name, round(run_gm$seconds, 1), "s\n")
+                list_gm_rows[[length(list_gm_rows) + 1]] = data.table::data.table(
+                    tool = "gridmetrics"
+                    , input = basename(dt_gm_jobs$path_input[job_i])
+                    , setting = dt_gm_jobs$setting[job_i]
+                    , device = device_name
+                    , seconds = run_gm$seconds
+                    , exit_status = run_gm$status
+                    , is_gpu_ran = any(grepl("GPU raster zonal metrics .* computed successfully", run_gm$output))
+                    , path_out = if(length(paths_gm_tif) == 1){ paths_gm_tif } else { NA_character_ }
+                    , output_text = paste(run_gm$output, collapse = "\n")
+                )
             }
         }
         dt_gm_runs = data.table::rbindlist(list_gm_rows)
