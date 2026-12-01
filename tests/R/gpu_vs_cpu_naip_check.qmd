@@ -205,17 +205,21 @@ South, US survey feet, with elevations in feet.
 
 # Step 4: canopymodel on the NAIP3D point cloud, CPU vs GPU
 
-Builds a 3 ft canopy height model above the DTM, without and with 3x3
-smoothing, once on the CPU and once with /gpu.
+Builds a 3 ft grid of the highest point per cell, without and with 3x3
+smoothing, once on the CPU and once with /gpu: heights above the DTM (a
+canopy height model), and elevations with no DTM (a surface model).
 
 ```{r, canopymodel_runs, eval=T}
 
     # 1. run each canopymodel setting on the CPU and on the GPU
 
-        # A. the settings to test
+        # A. the settings to test: heights above the DTM, and elevations with no DTM
+        arg_ground_vrt = paste0("/ground:", shQuote(path_dtm_vrt, type = "cmd"))
         list_chm_settings = list(
-            no_smoothing = c("/cellsize:3")
-            , smooth_3x3 = c("/cellsize:3", "/smooth:3")
+            no_smoothing = c("/cellsize:3", arg_ground_vrt)
+            , smooth_3x3 = c("/cellsize:3", "/smooth:3", arg_ground_vrt)
+            , no_dtm = c("/cellsize:3")
+            , no_dtm_smooth_3x3 = c("/cellsize:3", "/smooth:3")
         )
 
         # B. run every setting with and without /gpu
@@ -227,7 +231,6 @@ smoothing, once on the CPU and once with /gpu.
                 args_chm = c(
                     shQuote(path_naip3d_tile, type = "cmd")
                     , list_chm_settings[[setting_i]]
-                    , paste0("/ground:", shQuote(path_dtm_vrt, type = "cmd"))
                     , paste0("/output:", shQuote(path_chm_out, type = "cmd"))
                 )
                 if(device_name == "gpu"){
@@ -291,9 +294,9 @@ Computes the raster-input metrics once on the CPU and once with /gpu:
 - NAIP-CHM tiles at 30 m cells, with and without /nodata-as-zero. The heights
   are already above ground, so no DTM is given.
 - NAIP3D DSM tiles at 66 ft cells, with /ground set to the WA DTM tile that
-  covers each one. This exercises the GPU path's per-pixel DTM step.
-  /nodata-as-zero is not tested here because the GPU path does not support it
-  together with /ground.
+  covers each one, and again with no DTM (metrics of surface elevations;
+  every pixel then clears /minht, the largest sort per cell).
+- The NAIP3D point cloud at 66 ft cells, with and without the DTM.
 
 ```{r, gridmetrics_runs, eval=T}
 
@@ -313,10 +316,26 @@ Computes the raster-input metrics once on the CPU and once with /gpu:
         dt_gm_jobs_dsm[, label := paste0("naip3d_dsm_tile", tile_i, "_", setting)]
         dt_gm_jobs_dsm[, options := paste0("/cellsize:66 /ground:", shQuote(path_dtm, type = "cmd"))]
 
-        # C. one table of all jobs
+        # C. the same NAIP3D DSM tiles with no DTM: metrics of the surface elevations
+        dt_gm_jobs_dsm_no_dtm = data.table::copy(dt_gm_jobs_dsm)
+        dt_gm_jobs_dsm_no_dtm[, setting := "dsm_no_dtm"]
+        dt_gm_jobs_dsm_no_dtm[, label := paste0("naip3d_dsm_tile", tile_i, "_", setting)]
+        dt_gm_jobs_dsm_no_dtm[, options := "/cellsize:66"]
+
+        # D. the NAIP3D point cloud itself, with and without the DTM
+        dt_gm_jobs_laz = data.table::data.table(
+            path_input = path_naip3d_tile
+            , setting = c("laz_above_dtm", "laz_no_dtm")
+            , options = c(paste0("/cellsize:66 /ground:", shQuote(path_dtm_vrt, type = "cmd")), "/cellsize:66")
+        )
+        dt_gm_jobs_laz[, label := paste0("naip3d_laz_", setting)]
+
+        # E. one table of all jobs
         dt_gm_jobs = rbind(
             dt_gm_jobs_naipchm[, .(path_input, label, setting, options)]
             , dt_gm_jobs_dsm[, .(path_input, label, setting, options)]
+            , dt_gm_jobs_dsm_no_dtm[, .(path_input, label, setting, options)]
+            , dt_gm_jobs_laz[, .(path_input, label, setting, options)]
         )
 
     # 2. run every job with and without /gpu, each in its own output folder
