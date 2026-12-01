@@ -1,0 +1,399 @@
+---
+title: "FUSION2 GPU vs CPU check on NAIP3D point clouds and NAIP-CHM rasters"
+author: "Jacob Strunk"
+date: today
+---
+
+<!--
+Runs the CUDA build of FUSION2 on real data twice per test, once on the CPU
+and once with /gpu, and confirms that (a) the GPU path actually ran rather
+than falling back to the CPU, and (b) the GPU raster matches the CPU raster
+cell for cell. It also records the elapsed time of each run.
+
+Two GPU code paths exist, and each gets its own data:
+  - canopymodel /gpu rasterizes a point cloud into a canopy height model:
+    tested on a NAIP3D Washington 2023 photogrammetric point cloud, with
+    heights taken above the Washington DTM.
+  - gridmetrics /gpu computes zonal metrics from a surface raster: tested
+    on NAIP-CHM 2023 canopy height tiles (heights already above ground, so
+    no DTM is needed).
+
+Pipeline-style script (r_coding_standards.md Section 19). Not rendered: run
+it chunk by chunk, or extract the code with knitr::purl() and run that.
+Large outputs go to %LOCALAPPDATA%\FUSION2_build\gpu_check, outside Box
+Sync; only the summary table is written to tests/R/output via file_version().
+-->
+
+# Step 1: Set paths and load packages
+
+Sets the input data, the CUDA build of the tools, and the output folders, and
+confirms the tools in use were built with GPU code.
+
+```{r, setup, eval=T}
+
+    # 1. load packages
+
+        library(data.table)
+        library(terra)
+
+    # 2. set the tool, input, and output folders
+
+        # A. the CUDA build made by build.ps1 (outside Box Sync)
+        dir_bin = file.path(Sys.getenv("LOCALAPPDATA"), "FUSION2_build", "bin")
+
+        # B. input data: NAIP3D point clouds, the WA DTM tiles, and NAIP-CHM tiles
+        dir_naip3d_laz = "K:/naip3d/WA/WA_2023/2023_hxip_washington/laz"
+        dir_wa_dtm = "K:/dtm/wa_img_20240422"
+        dir_naipchm = "K:/naipchm/2023"
+
+        # C. large outputs outside Box Sync, the summary table inside the repo
+        dir_gpu_check = file.path(Sys.getenv("LOCALAPPDATA"), "FUSION2_build", "gpu_check")
+        dir_summary = file.path("tests", "R", "output")
+        dir.create(dir_gpu_check, recursive = TRUE, showWarnings = FALSE)
+        dir.create(dir_summary, recursive = TRUE, showWarnings = FALSE)
+
+    # 3. read how the tools were built
+        lines_build_info = readLines(file.path(dir_bin, "build_info.txt"))
+        print(lines_build_info)
+
+    # Validation 3 (STOP). confirm the tools were built with GPU code
+        if(!any(grepl("^Build mode: msvc-cuda", lines_build_info))){
+            stop("The tools in ", dir_bin, " were not built with CUDA -- run build.ps1 on a computer with the CUDA Toolkit.")
+        }
+
+```
+
+# Step 2: Define helper functions
+
+One helper runs a tool and times it, and one compares two rasters band by
+band without loading them fully into memory.
+
+```{r, helpers, eval=T}
+
+    # 1. define the function that runs one FUSION2 tool and records its output and elapsed time
+        fn_run_tool = function(tool_name, tool_args){
+
+            # A. run the tool and capture everything it prints
+            path_exe = file.path(dir_bin, paste0(tool_name, ".exe"))
+            time_start = proc.time()[["elapsed"]]
+            lines_tool_output = suppressWarnings(system2(path_exe, tool_args, stdout = TRUE, stderr = TRUE))
+            time_elapsed = proc.time()[["elapsed"]] - time_start
+
+            # B. read the exit status (system2 sets it as an attribute when nonzero)
+            exit_status = attr(lines_tool_output, "status")
+            if(is.null(exit_status)){
+                exit_status = 0
+            }
+
+            list(output = lines_tool_output, seconds = time_elapsed, status = exit_status)
+        }
+
+    # 2. define the function that compares two rasters band by band
+        fn_compare_rasters = function(path_cpu, path_gpu){
+
+            # A. open both rasters and check that their grids match
+            rast_cpu = terra::rast(path_cpu)
+            rast_gpu = terra::rast(path_gpu)
+            is_same_grid = terra::compareGeom(rast_cpu, rast_gpu, stopOnError = FALSE)
+
+            # B. match bands by name: the GPU path of gridmetrics writes fewer bands than the CPU path
+            nms_shared_bands = intersect(names(rast_cpu), names(rast_gpu))
+            nms_cpu_only_bands = setdiff(names(rast_cpu), names(rast_gpu))
+
+            # C. per shared band: largest and mean absolute difference, and cells missing in only one raster
+            list_band_rows = list()
+            for(band_i in 1:length(nms_shared_bands)){
+                nm_band = nms_shared_bands[band_i]
+                rast_abs_diff = abs(rast_cpu[[nm_band]] - rast_gpu[[nm_band]])
+                max_abs_diff = terra::global(rast_abs_diff, "max", na.rm = TRUE)[1, 1]
+                mean_abs_diff = terra::global(rast_abs_diff, "mean", na.rm = TRUE)[1, 1]
+                rast_na_mismatch = is.na(rast_cpu[[nm_band]]) != is.na(rast_gpu[[nm_band]])
+                n_na_mismatch = terra::global(rast_na_mismatch, "sum", na.rm = TRUE)[1, 1]
+                list_band_rows[[band_i]] = data.table::data.table(
+                    band = nm_band
+                    , max_abs_diff = max_abs_diff
+                    , mean_abs_diff = mean_abs_diff
+                    , n_na_mismatch = n_na_mismatch
+                )
+            }
+            dt_band_diffs = data.table::rbindlist(list_band_rows)
+
+            list(
+                is_same_grid = is_same_grid
+                , n_cell = terra::ncell(rast_cpu)
+                , nms_cpu_only_bands = nms_cpu_only_bands
+                , dt_band_diffs = dt_band_diffs
+            )
+        }
+
+```
+
+# Step 3: Choose the test inputs
+
+One NAIP3D tile with about 99 million points, the two DTM tiles that cover it
+(combined into a VRT), and three NAIP-CHM tiles: the two largest Washington
+tiles and one of median size. Both datasets are in Washington State Plane
+South, US survey feet, with elevations in feet.
+
+```{r, inputs, eval=T}
+
+    # 1. the NAIP3D point cloud tile
+        path_naip3d_tile = file.path(dir_naip3d_laz, "Point_Cloud_0830000_5150000.laz")
+
+    # 2. combine the two DTM tiles that cover it into one VRT
+        paths_dtm_tiles = file.path(dir_wa_dtm, c("tile_215.img", "tile_216.img"))
+        path_dtm_vrt = file.path(dir_gpu_check, "wa_dtm_tiles_215_216.vrt")
+        rast_dtm_vrt = terra::vrt(paths_dtm_tiles, path_dtm_vrt, overwrite = TRUE)
+
+    # 3. the NAIP-CHM tiles
+        paths_naipchm_tiles = file.path(
+            dir_naipchm
+            , c(
+                "m_4712057_nw_10_060_20230630_20230912_chm.tif"
+                , "m_4712043_sw_10_060_20230711_20230912_chm.tif"
+                , "m_4711846_sw_11_060_20230701_20230911_chm.tif"
+            )
+        )
+
+    # Validation 3 (STOP). confirm every input file exists
+        paths_all_inputs = c(path_naip3d_tile, paths_dtm_tiles, paths_naipchm_tiles)
+        is_input_present = file.exists(paths_all_inputs)
+        if(!all(is_input_present)){
+            stop("Missing inputs: ", paste(paths_all_inputs[!is_input_present], collapse = ", "))
+        }
+
+    # 4. read every input once before timing anything
+        # the first read of a file from K: is slow (641 s for one CHM tile, against 11 s once
+        # cached), and the CPU run of each pair goes first, so a cold read would be charged
+        # to the CPU; reading each file here puts all timed runs on the same footing
+        for(input_i in 1:length(paths_all_inputs)){
+            bytes_input = readBin(paths_all_inputs[input_i], "raw", file.size(paths_all_inputs[input_i]))
+            rm(bytes_input)
+        }
+
+```
+
+# Step 4: canopymodel on the NAIP3D point cloud, CPU vs GPU
+
+Builds a 3 ft canopy height model above the DTM, without and with 3x3
+smoothing, once on the CPU and once with /gpu.
+
+```{r, canopymodel_runs, eval=T}
+
+    # 1. run each canopymodel setting on the CPU and on the GPU
+
+        # A. the settings to test
+        list_chm_settings = list(
+            no_smoothing = c("/cellsize:3")
+            , smooth_3x3 = c("/cellsize:3", "/smooth:3")
+        )
+
+        # B. run every setting with and without /gpu
+        list_chm_rows = list()
+        for(setting_i in 1:length(list_chm_settings)){
+            nm_setting = names(list_chm_settings)[setting_i]
+            for(device_name in c("cpu", "gpu")){
+                path_chm_out = file.path(dir_gpu_check, paste0("naip3d_chm_", nm_setting, "_", device_name, ".tif"))
+                args_chm = c(
+                    shQuote(path_naip3d_tile, type = "cmd")
+                    , list_chm_settings[[setting_i]]
+                    , paste0("/ground:", shQuote(path_dtm_vrt, type = "cmd"))
+                    , paste0("/output:", shQuote(path_chm_out, type = "cmd"))
+                )
+                if(device_name == "gpu"){
+                    args_chm = c(args_chm, "/gpu")
+                }
+                run_chm = fn_run_tool("canopymodel", args_chm)
+                cat(nm_setting, device_name, round(run_chm$seconds, 1), "s\n")
+                list_chm_rows[[length(list_chm_rows) + 1]] = data.table::data.table(
+                    tool = "canopymodel"
+                    , input = basename(path_naip3d_tile)
+                    , setting = nm_setting
+                    , device = device_name
+                    , seconds = run_chm$seconds
+                    , exit_status = run_chm$status
+                    , is_gpu_ran = any(grepl("GPU CHM rasterization and smoothing completed successfully", run_chm$output))
+                    , path_out = path_chm_out
+                    , output_text = paste(run_chm$output, collapse = "\n")
+                )
+            }
+        }
+        dt_chm_runs = data.table::rbindlist(list_chm_rows)
+
+    # Validation 1a (STOP). confirm every run finished and every /gpu run used the GPU
+        dt_chm_failed = dt_chm_runs[exit_status != 0 | (device == "gpu" & !is_gpu_ran)]
+        if(nrow(dt_chm_failed) > 0){
+            print(dt_chm_failed[, .(setting, device, exit_status, is_gpu_ran, output_text)])
+            stop("A canopymodel run failed or did not use the GPU.")
+        }
+
+    # Validation 1b (WARN). confirm the GPU and CPU canopy height models match cell for cell
+        # a warning here, so the gridmetrics runs still happen; Validation 1 of Step 6
+        # stops the script after the summary table is saved
+        list_chm_compare_rows = list()
+        for(setting_i in 1:length(list_chm_settings)){
+            nm_setting = names(list_chm_settings)[setting_i]
+            compare_chm = fn_compare_rasters(
+                dt_chm_runs[setting == nm_setting & device == "cpu", path_out]
+                , dt_chm_runs[setting == nm_setting & device == "gpu", path_out]
+            )
+            list_chm_compare_rows[[setting_i]] = data.table::data.table(
+                setting = nm_setting
+                , is_same_grid = compare_chm$is_same_grid
+                , n_cell = compare_chm$n_cell
+                , max_abs_diff = max(compare_chm$dt_band_diffs$max_abs_diff)
+                , n_na_mismatch = sum(compare_chm$dt_band_diffs$n_na_mismatch)
+            )
+        }
+        dt_chm_compare = data.table::rbindlist(list_chm_compare_rows)
+        print(dt_chm_compare)
+        dt_chm_compare[, is_match := is_same_grid & max_abs_diff <= 1e-4 & n_na_mismatch == 0]
+        if(!all(dt_chm_compare$is_match)){
+            warning("GPU and CPU canopy height models differ.")
+        }
+
+```
+
+# Step 5: gridmetrics on NAIP-CHM rasters, CPU vs GPU
+
+Computes the raster-input metrics at 30 m cells from each NAIP-CHM tile, with
+and without /nodata-as-zero, once on the CPU and once with /gpu. The NAIP-CHM
+heights are already above ground, so no DTM is given.
+
+```{r, gridmetrics_runs, eval=T}
+
+    # 1. run each gridmetrics setting on the CPU and on the GPU
+
+        # A. the settings to test
+        list_gm_settings = list(
+            default = c("/cellsize:30")
+            , nodata_as_zero = c("/cellsize:30", "/nodata-as-zero")
+        )
+
+        # B. run every tile and setting with and without /gpu, each in its own output folder
+        list_gm_rows = list()
+        for(tile_i in 1:length(paths_naipchm_tiles)){
+            for(setting_i in 1:length(list_gm_settings)){
+                nm_setting = names(list_gm_settings)[setting_i]
+                for(device_name in c("cpu", "gpu")){
+                    dir_gm_out = file.path(dir_gpu_check, paste0("naipchm_tile", tile_i, "_", nm_setting, "_", device_name))
+                    dir.create(dir_gm_out, showWarnings = FALSE)
+                    args_gm = c(
+                        shQuote(paths_naipchm_tiles[tile_i], type = "cmd")
+                        , list_gm_settings[[setting_i]]
+                        , paste0("/outdir:", shQuote(dir_gm_out, type = "cmd"))
+                    )
+                    if(device_name == "gpu"){
+                        args_gm = c(args_gm, "/gpu")
+                    }
+                    run_gm = fn_run_tool("gridmetrics", args_gm)
+                    paths_gm_tif = list.files(dir_gm_out, pattern = "\\.tif$", full.names = TRUE)
+                    cat(basename(paths_naipchm_tiles[tile_i]), nm_setting, device_name, round(run_gm$seconds, 1), "s\n")
+                    list_gm_rows[[length(list_gm_rows) + 1]] = data.table::data.table(
+                        tool = "gridmetrics"
+                        , input = basename(paths_naipchm_tiles[tile_i])
+                        , setting = nm_setting
+                        , device = device_name
+                        , seconds = run_gm$seconds
+                        , exit_status = run_gm$status
+                        , is_gpu_ran = any(grepl("GPU raster zonal metrics .* computed successfully", run_gm$output))
+                        , path_out = if(length(paths_gm_tif) == 1){ paths_gm_tif } else { NA_character_ }
+                        , output_text = paste(run_gm$output, collapse = "\n")
+                    )
+                }
+            }
+        }
+        dt_gm_runs = data.table::rbindlist(list_gm_rows)
+
+    # Validation 1a (STOP). confirm every run finished with one raster and every /gpu run used the GPU
+        dt_gm_failed = dt_gm_runs[exit_status != 0 | is.na(path_out) | (device == "gpu" & !is_gpu_ran)]
+        if(nrow(dt_gm_failed) > 0){
+            print(dt_gm_failed[, .(input, setting, device, exit_status, is_gpu_ran, output_text)])
+            stop("A gridmetrics run failed, wrote no single raster, or did not use the GPU.")
+        }
+
+    # Validation 1b (WARN). confirm the GPU and CPU metric rasters match band by band
+        # bands are matched by name; a warning here, and Validation 1 of Step 6 stops the
+        # script after the summary table is saved
+        dt_gm_pairs = unique(dt_gm_runs[, .(input, setting)])
+        list_gm_compare_rows = list()
+        list_gm_band_rows = list()
+        for(pair_i in 1:nrow(dt_gm_pairs)){
+            input_pair = dt_gm_pairs$input[pair_i]
+            setting_pair = dt_gm_pairs$setting[pair_i]
+            compare_gm = fn_compare_rasters(
+                dt_gm_runs[input == input_pair & setting == setting_pair & device == "cpu", path_out]
+                , dt_gm_runs[input == input_pair & setting == setting_pair & device == "gpu", path_out]
+            )
+            list_gm_compare_rows[[pair_i]] = data.table::data.table(
+                input = input_pair
+                , setting = setting_pair
+                , is_same_grid = compare_gm$is_same_grid
+                , n_cell = compare_gm$n_cell
+                , n_band_shared = nrow(compare_gm$dt_band_diffs)
+                , n_band_cpu_only = length(compare_gm$nms_cpu_only_bands)
+                , n_band_differing = sum(compare_gm$dt_band_diffs$max_abs_diff > 1e-4)
+                , max_abs_diff = max(compare_gm$dt_band_diffs$max_abs_diff, na.rm = TRUE)
+                , n_na_mismatch = sum(compare_gm$dt_band_diffs$n_na_mismatch)
+            )
+            list_gm_band_rows[[pair_i]] = cbind(input = input_pair, setting = setting_pair, compare_gm$dt_band_diffs)
+        }
+        dt_gm_compare = data.table::rbindlist(list_gm_compare_rows)
+        dt_gm_band_diffs = data.table::rbindlist(list_gm_band_rows)
+        print(dt_gm_compare)
+        dt_gm_compare[, is_match := is_same_grid & n_band_differing == 0 & n_na_mismatch == 0]
+        if(!all(dt_gm_compare$is_match)){
+            warning("GPU and CPU gridmetrics rasters differ in at least one shared band.")
+        }
+
+    # Validation 1c (INSPECT). confirm which bands differ, and by how much on average
+        print(dt_gm_band_diffs[max_abs_diff > 1e-4][order(input, setting, -mean_abs_diff)])
+
+```
+
+# Step 6: Summarize timings and save the summary table
+
+Puts the CPU and GPU elapsed time side by side for every test and saves the
+table, with the comparison results, through file_version().
+
+```{r, summary, eval=T}
+
+    # 1. put CPU and GPU times side by side
+
+        # A. combine the runs of both tools
+        dt_all_runs = rbind(dt_chm_runs, dt_gm_runs)
+
+        # B. one row per test, with the CPU and GPU times and the speed-up
+        dt_timing = data.table::dcast(dt_all_runs, tool + input + setting ~ device, value.var = "seconds")
+        dt_timing_speedup = dt_timing[, .(tool, input, setting, cpu_seconds = round(cpu, 1), gpu_seconds = round(gpu, 1), cpu_to_gpu_ratio = round(cpu / gpu, 2))]
+
+        # C. attach the comparison results
+        dt_compare_all = rbind(
+            dt_chm_compare[, .(tool = "canopymodel", input = basename(path_naip3d_tile), setting, n_cell, max_abs_diff, n_na_mismatch, is_match)]
+            , dt_gm_compare[, .(tool = "gridmetrics", input, setting, n_cell, max_abs_diff, n_na_mismatch, is_match)]
+        )
+        dt_summary = merge(dt_timing_speedup, dt_compare_all, by = c("tool", "input", "setting"))
+        print(dt_summary)
+
+    # 2. save the summary table and the per-band differences
+        note_build = paste(lines_build_info[1:2], collapse = "; ")
+        path_summary = RForInvt::file_version(
+            file.path(dir_summary, "gpu_vs_cpu_naip_check.csv")
+            , increment = TRUE
+            , note = note_build
+        )
+        data.table::fwrite(dt_summary, path_summary)
+        path_band_diffs = RForInvt::file_version(
+            file.path(dir_summary, "gpu_vs_cpu_gridmetrics_band_diffs.csv")
+            , increment = TRUE
+            , note = note_build
+        )
+        data.table::fwrite(dt_gm_band_diffs, path_band_diffs)
+
+    # Validation 2 (STOP). confirm every GPU result matches its CPU result
+        if(!all(dt_summary$is_match)){
+            print(dt_summary[is_match == FALSE, .(tool, input, setting, max_abs_diff, n_na_mismatch)])
+            stop("GPU and CPU results differ -- see the rows above and the saved tables.")
+        }
+
+```
