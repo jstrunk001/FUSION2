@@ -4,7 +4,7 @@ Generates Canopy Height Model (CHM) GeoTIFF from point cloud
 
 Options:
   /slope	Normalize heights perpendicular to local terrain slope plane
-  /gpu	Enable CUDA GPU acceleration for CHM rasterization
+  /gpu	Take the per-cell maximum and /smooth on an NVIDIA GPU (CUDA builds); results are identical to the CPU path, and runs fall back to the CPU without a GPU
   /noraster	Skip writing the GeoTIFF raster -- only valid together with /output-table, since a run must produce at least one output
   /output:<value>	Output GeoTIFF CHM file path (default: )
   /cellsize:<value>	Output CHM cell size (default: 1.0)

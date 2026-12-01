@@ -7,6 +7,8 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+## [0.0.5] - 2026-11-27
+
 - The `/nogpu` option is removed from `canopymodel`, `gridmetrics`, and
   `pipeline`. The GPU is used only when `/gpu` is given, so `/nogpu` had
   nothing to turn off.

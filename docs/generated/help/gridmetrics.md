@@ -13,7 +13,7 @@ Options:
   /exp	Compute additional experimental metrics from RSForTools
   /nodata-as-zero	Raster input only: count missing-data pixels (NaN or the raster's NoData value) as zero-height returns instead of skipping them -- for canopy height models where missing pixels are bare ground, so cover and density include them
   /profile	Report high-resolution wall-clock timing breakdown across decompression, binning, metric computation, and I/O
-  /gpu	Enable CUDA GPU acceleration for DSM raster zonal metric calculations
+  /gpu	Sort each cell's heights on an NVIDIA GPU (CUDA builds); results are identical to the CPU path, and runs fall back to the CPU without a GPU
   /vrt	Batch/tiled mode: generate a GDAL Virtual Raster (.vrt) across tile rasters (on by default)
   /merge	Batch/tiled mode: merge the VRT into a single global GeoTIFF file
   /ground:<value>	Path to ground surface DEM raster (GeoTIFF, ENVI, IMG), or a directory of DTM tiles to mosaic on the fly (default: )
