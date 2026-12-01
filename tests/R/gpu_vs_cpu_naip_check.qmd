@@ -242,7 +242,7 @@ smoothing, once on the CPU and once with /gpu.
                     , device = device_name
                     , seconds = run_chm$seconds
                     , exit_status = run_chm$status
-                    , is_gpu_ran = any(grepl("GPU CHM rasterization and smoothing completed successfully", run_chm$output))
+                    , is_gpu_ran = any(grepl("GPU per-cell maximum of [0-9]+ points completed successfully", run_chm$output))
                     , path_out = path_chm_out
                     , output_text = paste(run_chm$output, collapse = "\n")
                 )
@@ -343,7 +343,7 @@ Computes the raster-input metrics once on the CPU and once with /gpu:
                     , device = device_name
                     , seconds = run_gm$seconds
                     , exit_status = run_gm$status
-                    , is_gpu_ran = any(grepl("GPU raster zonal metrics .* computed successfully", run_gm$output))
+                    , is_gpu_ran = any(grepl("Sorted [0-9]+ heights in [0-9]+ cells on the GPU", run_gm$output))
                     , path_out = if(length(paths_gm_tif) == 1){ paths_gm_tif } else { NA_character_ }
                     , output_text = paste(run_gm$output, collapse = "\n")
                 )
