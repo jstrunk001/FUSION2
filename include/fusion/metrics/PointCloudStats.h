@@ -22,6 +22,12 @@ struct PointStatBundle {
 // pre-sort.
 PointStatBundle ComputePointStatBundle(std::vector<float> values);
 
+// Same result as ComputePointStatBundle() for values already sorted in
+// ascending order, without sorting again. gridmetrics /gpu sorts every
+// cell's heights on the GPU in one batch, then calls this, so its metrics
+// come from exactly the same code as the CPU path.
+PointStatBundle ComputePointStatBundleFromSorted(const std::vector<float>& values);
+
 // "elev_" or "int_" (or a spectral-channel prefix like "red_") -> full
 // column-name list, in the same order PointStatBundleAsVector emits values,
 // so the two can't drift out of sync with each other.

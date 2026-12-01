@@ -8,6 +8,8 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+## [0.0.5] - 2026-11-27
+
 - The `/nogpu` option is removed from `canopymodel`, `gridmetrics`, and
   `pipeline`. The GPU is used only when `/gpu` is given, so `/nogpu` had
   nothing to turn off.
@@ -19,6 +21,22 @@ README's "Distributing built tools" section.
   Studio or vcpkg it falls back to the MinGW/Rtools build. `-Toolchain
   msvc|mingw` overrides the choice. Each bundle includes `build_info.txt`,
   which states whether it has GPU code.
+- `gridmetrics /gpu` gives the same results as the CPU path. The GPU now
+  sorts each cell's heights, and the metrics are computed from them by
+  the CPU code, so every band (57 by default) is written with the CPU
+  values, and every input and option works with `/gpu`, point clouds
+  included. Earlier GPU output wrote 33 bands, reported `elev_cv` in
+  percent and excess kurtosis, approximated percentiles and the mode,
+  put pixels on cell edges in the neighboring cell, and, with a ground
+  raster, sampled the ground north of each pixel instead of under it.
+  `/gpu` is not used in batch or tiled mode.
+- `canopymodel /gpu` gives the same canopy height model as the CPU path.
+  Each point's cell and height are computed with the CPU code (ground
+  sampled at the point, `/slope`, `/zmult`), and the GPU keeps the
+  highest height per cell, negative heights included, then smooths with
+  the CPU arithmetic. Earlier GPU output dropped points below the ground,
+  subtracted the ground at the cell center, and used ground 0 where the
+  ground raster had no value. `/slope` now works with `/gpu`.
 - CUDA builds now target many GPU generations: compute capability 7.5
   (Turing) through 12.0 (Blackwell), plus PTX for 12.0 so newer cards can
   still run the code. One release binary then runs on a wide range of

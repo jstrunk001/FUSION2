@@ -1,44 +1,24 @@
 #ifndef FUSION_CUDA_GRIDMETRICS_CUDA_H
 #define FUSION_CUDA_GRIDMETRICS_CUDA_H
 
+#include <cstdint>
 #include <vector>
-#include <string>
 
 namespace fusion::cuda {
 
 // Check whether CUDA device execution is compiled and available at runtime
 bool IsCudaAvailable();
 
-// Options for GPU-accelerated raster zonal metric calculation
-struct CudaGridMetricsOptions {
-    int fineCols = 0;
-    int fineRows = 0;
-    float fineCellSize = 1.0f;
-    float coarseCellSize = 30.0f; // Output zone resolution in project units
-    float minHt = 2.0f;
-    float heightCut = 2.0f;
-    float nodataValue = -9999.0f;
-};
-
-// 33-band metric output container produced by the CUDA raster zonal kernel
-struct CudaRasterMetricsBundle {
-    int outCols = 0;
-    int outRows = 0;
-    std::vector<std::string> bandNames;
-    std::vector<std::vector<float>> bands; // [bandIndex][cellIndex]
-};
-
-// Returns standard 33-band metric names in execution order
-std::vector<std::string> GetCudaRasterMetricBandNames();
-
-// Compute 33-band metrics across zones from high-resolution DSM (and optional DTM) rasters on GPU.
-// Returns true on success, or false if GPU is unavailable or device execution fails.
-bool ComputeRasterGridMetrics(
-    const float* dsmGrid,
-    const float* dtmGrid,
-    const CudaGridMetricsOptions& options,
-    CudaRasterMetricsBundle& outMetrics
-);
+// Sorts every segment of values in ascending order on the GPU, in place.
+// segmentOffsets holds one entry per segment plus a final end entry: segment
+// s is values[segmentOffsets[s] .. segmentOffsets[s + 1]). gridmetrics /gpu
+// packs each grid cell's heights into one segment, sorts them all here, and
+// then computes the metrics with ComputePointStatBundleFromSorted(), the same
+// code the CPU path uses after its own sort, so /gpu changes speed only.
+// Returns false when CUDA is not compiled in, no device is present, or a CUDA
+// call fails; every segment then still holds its own values, possibly
+// unsorted, and the caller sorts on the CPU instead.
+bool SortSegmentsOnGpu(std::vector<float>& values, const std::vector<int64_t>& segmentOffsets);
 
 } // namespace fusion::cuda
 

@@ -120,19 +120,21 @@ predicted from imagery by Meta, with no ground raster.
 | (second input) | `usgs_lidar_dtm.tif` | Ground raster to subtract. Leave it out when the raster already holds heights above ground. |
 | `/cellsize` | `20` | Cell size, 20 m. A whole multiple of the pixel size gives every cell the same number of pixels (400 here). |
 | `/minht` | `2` | Pixels below 2 m are left out of the height statistics. |
-| `/gpu` | | Enable CUDA GPU acceleration for DSM surface raster zonal metric calculations (computes 33-band zonal metrics in device memory, with automatic CPU fallback). |
+| `/gpu` | | Sort each cell's heights on an NVIDIA GPU. The bands and their values are the same as without `/gpu`. |
 | `/profile` | | After the run, print how long each part of it took (@tbl-gridmetrics-profile). |
 
 : Options used in the surface-raster example. {#tbl-options-gridmetrics-surface}
 
 ### GPU Acceleration
 
-When compiled with CUDA support and executed on a system with a compatible NVIDIA GPU, `gridmetrics` supports GPU-accelerated zonal metric calculation for surface raster inputs (a DSM or canopy height model) via the `/gpu` switch:
+A build with CUDA support (see the README's "Toolchains" section) accepts `/gpu` in single-file mode, for a point cloud or a raster:
 
-1. **33-Band Zonal Engine**: Computes standard elevation percentiles, moments (mean, variance, skewness, kurtosis), L-moments, and canopy metrics directly on device memory across cell windows.
-2. **Scanline Window Buffering**: Strips of pixel rows are uploaded to device memory and processed concurrently, keeping device memory footprint predictable regardless of raster width.
-3. **Resilient Fallback**: If CUDA device allocation or initialization fails, `gridmetrics` logs an informational message and automatically falls back to multi-threaded CPU scanline processing. Point cloud inputs run via the multi-threaded CPU point cloud engine.
-4. **Opt-in**: The GPU is used only when `/gpu` is given. Without it, `gridmetrics` runs on the CPU.
+1. **What runs on the GPU**: most of the metric time goes to sorting each cell's heights before the percentiles, mode, and L-moments are computed. With `/gpu`, the heights of all cells are sorted on the GPU in a few large batches.
+2. **Same results as the CPU**: pixels and points are assigned to cells, compared with the ground, and filtered by the same code as without `/gpu`, and the metrics are computed from the sorted heights by the same code as well. Every band is written, with the same values, and every option works as it does without `/gpu`.
+3. **Fallback**: without a CUDA device, or if the GPU sort fails, `gridmetrics` prints a notice and sorts on the CPU.
+4. **Batch mode**: batch and tiled runs (@sec-gridmetrics-batch) do not use the GPU; they already spread tiles across CPU threads.
+
+Reading the input and assigning pixels or points to cells still run on the CPU, so `/gpu` shortens a run by a modest amount. On NAIP-CHM tiles at 30 m cells and NAIP3D DSM tiles with a ground raster at 66 ft cells, runs with `/gpu` took 5 to 38% less time than without it.
 
 Every other single-file option works as it does for points, with three
 differences. A raster has no intensity, so the `int_*` bands are left
@@ -149,8 +151,7 @@ bare ground, and leaving it out makes canopy cover and density too high.
 `/nodata-as-zero` counts each missing pixel as a return of height zero
 instead, so cover and density include it. With a ground raster, a pixel
 counted this way keeps height zero and is not reduced by the ground
-elevation. On the GPU path, a ground raster together with
-`/nodata-as-zero` falls back to the CPU path.
+elevation.
 
 ### Large rasters, folders, and virtual rasters {#sec-gridmetrics-raster-tiled}
 

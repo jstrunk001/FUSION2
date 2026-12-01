@@ -974,7 +974,7 @@ int main(int argc, char* argv[]) {
     parser.AddFlag("noraster", "Skip writing the GeoTIFF raster(s) -- only valid together with /output-table, since a run must produce at least one output");
     parser.AddFlag("nodata-as-zero", "Raster input only: count missing-data pixels (NaN or the raster's NoData value) as zero-height returns instead of skipping them -- for canopy height models where missing pixels are bare ground, so cover and density include them");
     parser.AddFlag("profile", "Report high-resolution wall-clock timing breakdown across decompression, binning, metric computation, and I/O");
-    parser.AddFlag("gpu", "Enable CUDA GPU acceleration for DSM raster zonal metric calculations");
+    parser.AddFlag("gpu", "Sort each cell's heights on an NVIDIA GPU (CUDA builds); results are identical to the CPU path, and runs fall back to the CPU without a GPU");
 
     // Batch/tiled mode options (used only when the positional input is a directory --
     // see RunBatchTiledMode above). Ignored in single-file mode.
@@ -1068,7 +1068,6 @@ int main(int argc, char* argv[]) {
     bool firstOnly = parser.HasFlag("first");
     bool noIntensity = parser.HasFlag("nointensity");
     bool wantGpu = parser.HasFlag("gpu");
-    bool enableGpu = wantGpu;
 
     double outlierMin = -99999.0, outlierMax = 99999.0;
     bool hasOutlier = false;
@@ -1155,10 +1154,7 @@ int main(int argc, char* argv[]) {
     }
 
     if (wantGpu && !fusion::cuda::IsCudaAvailable()) {
-        std::cout << "[GridMetrics] Notice: /gpu requested but CUDA support is not compiled into this build. Falling back to CPU.\n";
-    }
-    if (wantGpu && !isRasterInput) {
-        std::cout << "[GridMetrics] Notice: /gpu is optimized for high-resolution DSM raster zonal metric calculation. Proceeding with CPU point cloud processing.\n";
+        std::cout << "[GridMetrics] Notice: /gpu requested but CUDA is not available (not compiled into this build, or no NVIDIA device and driver). Sorting on the CPU.\n";
     }
 
     bool enableRgbStrata = parser.HasFlag("rgbstrata");
@@ -1175,83 +1171,8 @@ int main(int argc, char* argv[]) {
     size_t numStrataBuckets = strata.empty() ? 0 : strata.size() + 1;
     size_t numIntStrataBuckets = (intStrata.empty() || noIntensity) ? 0 : intStrata.size() + 1;
 
-    bool gpuExecuted = false;
-    fusion::cuda::CudaRasterMetricsBundle cudaBundle;
-
-    if (isRasterInput && enableGpu && nodataAsZero && hasGround) {
-        std::cout << "[GridMetrics] Notice: /nodata-as-zero with a ground raster is not supported on the GPU path. Using CPU.\n";
-        enableGpu = false;
-    }
-    if (isRasterInput && enableGpu && fusion::cuda::IsCudaAvailable()) {
-        const auto& dsmInfo = dsmRaster.GetInfo();
-        std::cout << "[GridMetrics] Ingesting DSM raster for GPU zonal metric calculation...\n";
-        auto tRead0 = std::chrono::steady_clock::now();
-        std::vector<float> dsmFull;
-        if (dsmRaster.ReadBandData(1, dsmFull)) {
-            auto tRead1 = std::chrono::steady_clock::now();
-            secReadDecomp += std::chrono::duration<double>(tRead1 - tRead0).count();
-
-            if (nodataAsZero) {
-                // missing pixels become zero-height returns (no ground raster on this path)
-                const float dsmNoDataF = static_cast<float>(dsmInfo.noDataValue);
-                for (float& dsmValue : dsmFull) {
-                    if (std::isnan(dsmValue) || (dsmInfo.hasNoData && dsmValue == dsmNoDataF)) {
-                        dsmValue = 0.0f;
-                    }
-                }
-            }
-
-            std::vector<float> dtmFull;
-            const float* dtmPtr = nullptr;
-            if (hasGround) {
-                dtmFull.resize(static_cast<size_t>(dsmInfo.width) * dsmInfo.height, 0.0f);
-                for (int r = 0; r < dsmInfo.height; ++r) {
-                    double y = dsmInfo.originY + (r + 0.5) * dsmInfo.pixelHeight;
-                    for (int c = 0; c < dsmInfo.width; ++c) {
-                        double x = dsmInfo.originX + (c + 0.5) * dsmInfo.pixelWidth;
-                        auto gz = groundRaster.GetElevation(x, y, fusion::raster::SampleMethod::Bilinear);
-                        dtmFull[static_cast<size_t>(r) * dsmInfo.width + c] = gz ? static_cast<float>(groundTransform.Apply(*gz)) : 0.0f;
-                    }
-                }
-                dtmPtr = dtmFull.data();
-            }
-
-            if (!zTransform.IsIdentity()) {
-                const float dsmNoDataF = static_cast<float>(dsmInfo.noDataValue);
-                for (size_t i = 0; i < dsmFull.size(); ++i) {
-                    float val = dsmFull[i];
-                    if ((dsmInfo.hasNoData && val == dsmNoDataF) || std::isnan(val)) continue;
-                    double h = static_cast<double>(val) - (dtmPtr ? static_cast<double>(dtmFull[i]) : 0.0);
-                    dsmFull[i] = static_cast<float>(zTransform.Apply(h));
-                }
-                dtmPtr = nullptr;
-            }
-
-            fusion::cuda::CudaGridMetricsOptions cudaOpts;
-            cudaOpts.fineCols = dsmInfo.width;
-            cudaOpts.fineRows = dsmInfo.height;
-            cudaOpts.fineCellSize = static_cast<float>(dsmInfo.pixelWidth);
-            cudaOpts.coarseCellSize = static_cast<float>(cellSize);
-            cudaOpts.minHt = static_cast<float>(minHt);
-            cudaOpts.heightCut = static_cast<float>(heightCut);
-            cudaOpts.nodataValue = rasterNoData.value;
-
-            auto tCuda0 = std::chrono::steady_clock::now();
-            gpuExecuted = fusion::cuda::ComputeRasterGridMetrics(dsmFull.data(), dtmPtr, cudaOpts, cudaBundle);
-            auto tCuda1 = std::chrono::steady_clock::now();
-            if (gpuExecuted) {
-                secMetrics += std::chrono::duration<double>(tCuda1 - tCuda0).count();
-                cols = cudaBundle.outCols;
-                rows = cudaBundle.outRows;
-                std::cout << "[GridMetrics] GPU raster zonal metrics (33 bands) computed successfully.\n";
-            } else {
-                std::cout << "[GridMetrics] Notice: GPU raster zonal computation failed. Falling back to CPU scanlines.\n";
-            }
-        }
-    }
-
     std::vector<CellAccumulator> grid;
-    if (!gpuExecuted) {
+    {
         grid.resize(cols * rows);
         if (isRasterInput) {
         const auto& dsmInfo = dsmRaster.GetInfo();
@@ -1514,10 +1435,6 @@ int main(int argc, char* argv[]) {
         }
         lasReader.Close();
     }
-    } else {
-        if (isRasterInput) {
-            dsmRaster.Close();
-        }
     }
 
     auto tMetrics0 = std::chrono::steady_clock::now();
@@ -1590,7 +1507,37 @@ int main(int argc, char* argv[]) {
     std::vector<std::string> rgbStrataChannelPrefixes;
     std::map<std::string, std::vector<std::vector<float>>> rgbStrataBands;
 
-    if (!gpuExecuted) {
+    // /gpu: sort every cell's heights on the GPU in one batch, then compute
+    // the metrics below with the same code as the CPU path, minus its sort.
+    // A failed GPU sort leaves each cell's own heights in place, and the CPU
+    // path sorts them as usual, so /gpu never changes the results.
+    bool isElevSortedOnGpu = false;
+    if (wantGpu && fusion::cuda::IsCudaAvailable()) {
+        // 1. pack the heights of all cells into one array, one run per cell
+        std::vector<int64_t> cellOffsets(numCells + 1, 0);
+        for (size_t i = 0; i < numCells; ++i) {
+            cellOffsets[i + 1] = cellOffsets[i] + static_cast<int64_t>(grid[i].elevations.size());
+        }
+        std::vector<float> packedElevations(static_cast<size_t>(cellOffsets[numCells]));
+        for (size_t i = 0; i < numCells; ++i) {
+            std::copy(grid[i].elevations.begin(), grid[i].elevations.end(), packedElevations.begin() + cellOffsets[i]);
+        }
+
+        // 2. sort each cell's run on the GPU
+        isElevSortedOnGpu = fusion::cuda::SortSegmentsOnGpu(packedElevations, cellOffsets);
+
+        // 3. copy the sorted heights back into their cells
+        if (isElevSortedOnGpu) {
+            for (size_t i = 0; i < numCells; ++i) {
+                std::copy(packedElevations.begin() + cellOffsets[i], packedElevations.begin() + cellOffsets[i + 1], grid[i].elevations.begin());
+            }
+            std::cout << "[GridMetrics] Sorted " << packedElevations.size() << " heights in " << numCells << " cells on the GPU.\n";
+        } else {
+            std::cout << "[GridMetrics] Notice: GPU sort failed. Sorting on the CPU.\n";
+        }
+    }
+
+    {
     for (size_t i = 0; i < numCells; ++i) {
         auto& cell = grid[i];
         if (cell.totalReturns == 0) {
@@ -1600,7 +1547,9 @@ int main(int argc, char* argv[]) {
         }
 
         if (!cell.elevations.empty()) {
-            fusion::metrics::PointStatBundle bundle = fusion::metrics::ComputePointStatBundle(cell.elevations);
+            fusion::metrics::PointStatBundle bundle = isElevSortedOnGpu
+                ? fusion::metrics::ComputePointStatBundleFromSorted(cell.elevations)
+                : fusion::metrics::ComputePointStatBundle(cell.elevations);
             std::vector<float> vals = fusion::metrics::PointStatBundleAsVector(bundle);
             for (size_t k = 0; k < vals.size(); ++k) {
                 elevBands[k][i] = vals[k];
@@ -1790,11 +1739,7 @@ int main(int argc, char* argv[]) {
     };
 
     std::vector<BandDef> bandDefs;
-    if (gpuExecuted) {
-        for (size_t b = 0; b < cudaBundle.bandNames.size(); ++b) {
-            bandDefs.push_back({cudaBundle.bandNames[b], cudaBundle.bands[b]});
-        }
-    } else {
+    {
         for (size_t k = 0; k < elevColNames.size(); ++k) {
             bandDefs.push_back({elevColNames[k], elevBands[k]});
         }
@@ -1895,39 +1840,7 @@ int main(int argc, char* argv[]) {
         constexpr double kNA = std::numeric_limits<double>::quiet_NaN();
         std::filesystem::path tablePath = *parser.GetOption("output-table");
 
-        if (gpuExecuted) {
-            std::vector<std::string> columnNames = {"Col", "Row", "X", "Y"};
-            for (const auto& name : cudaBundle.bandNames) {
-                columnNames.push_back(name);
-            }
-            fusion::table::RowTableWriter tableWriter;
-            if (!tableWriter.Open(tablePath, columnNames)) {
-                std::cerr << "Error: failed to open table output '" << tablePath.string() << "'.\n";
-            } else {
-                std::cout << "[GridMetrics] Exporting per-cell metrics table to: " << tablePath.string() << "...\n";
-
-                for (int r = 0; r < rows; ++r) {
-                    for (int c = 0; c < cols; ++c) {
-                        size_t idx = static_cast<size_t>(r) * cols + c;
-                        double x = gridMinX + (c + 0.5) * cellSize;
-                        double y = gridMaxY - (r + 0.5) * cellSize;
-
-                        std::vector<double> row;
-                        row.push_back(c);
-                        row.push_back(r);
-                        row.push_back(x);
-                        row.push_back(y);
-
-                        for (size_t b = 0; b < cudaBundle.bands.size(); ++b) {
-                            float val = cudaBundle.bands[b][idx];
-                            row.push_back((val == rasterNoData.value) ? kNA : static_cast<double>(val));
-                        }
-                        tableWriter.WriteRow(row);
-                    }
-                }
-                tableWriter.Close();
-            }
-        } else {
+        {
             std::vector<std::string> columnNames = {"Col", "Row", "X", "Y", "TotalReturns", "FirstReturns"};
         for (const auto& name : elevColNames) columnNames.push_back(name);
         columnNames.push_back("elev_profile_area");

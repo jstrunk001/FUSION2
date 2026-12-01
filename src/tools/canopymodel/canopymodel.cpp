@@ -25,7 +25,7 @@ int main(int argc, char* argv[]) {
     parser.AddOption("output", "Output GeoTIFF CHM file path");
     parser.AddFlag("slope", "Normalize heights perpendicular to local terrain slope plane");
     parser.AddOption("smooth", "Spatial smoothing window size (e.g. 3 for 3x3 filter)", "");
-    parser.AddFlag("gpu", "Enable CUDA GPU acceleration for CHM rasterization");
+    parser.AddFlag("gpu", "Take the per-cell maximum and /smooth on an NVIDIA GPU (CUDA builds); results are identical to the CPU path, and runs fall back to the CPU without a GPU");
     fusion::lidar::PointFilter::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterGroundOptions(parser);
@@ -105,97 +105,120 @@ int main(int argc, char* argv[]) {
     fusion::cli::ZTransform zTransform = fusion::cli::ZTransform::FromParser(parser);
     fusion::cli::ZTransform groundTransform = fusion::cli::ZTransform::FromGroundParser(parser);
 
-    bool wantGpu = parser.HasFlag("gpu");
-    bool gpuReady = (wantGpu && !useSlope && fusion::cuda::IsCudaAvailable());
+    // Computes one point's grid cell and canopy height. Both the CPU and the
+    // GPU path call this, so /gpu changes only where the per-cell maximum and
+    // the smoothing run, never which points count or what height they get.
+    // Returns false when the point falls outside the grid or has no ground
+    // value under it.
+    auto computePointCell = [&](const fusion::lidar::PointRecord& pt, size_t& cellIdx, float& cellHeight) -> bool {
+        int col = static_cast<int>((pt.x - header.minX) / cellSize);
+        int row = static_cast<int>((header.maxY - pt.y) / cellSize);
+        if (col == cols && pt.x == header.maxX) col = cols - 1;
+        if (row == rows && pt.y == header.minY) row = rows - 1;
+        if (col < 0 || col >= cols || row < 0 || row >= rows) {
+            return false;
+        }
 
-    if (wantGpu && !fusion::cuda::IsCudaAvailable()) {
-        std::cout << "[CanopyModel] Notice: /gpu requested but CUDA support is not compiled into this build. Falling back to CPU.\n";
+        double chmZ = pt.z;
+        if (hasGround) {
+            auto gz = groundRaster.GetElevation(pt.x, pt.y);
+            if (!gz) {
+                return false;
+            }
+            double gzVal = groundTransform.Apply(*gz);
+            double normHt = pt.z - gzVal;
+            if (useSlope) {
+                double gzE = groundTransform.Apply(groundRaster.GetElevation(pt.x + groundPixelSize, pt.y).value_or(*gz));
+                double gzW = groundTransform.Apply(groundRaster.GetElevation(pt.x - groundPixelSize, pt.y).value_or(*gz));
+                double gzN = groundTransform.Apply(groundRaster.GetElevation(pt.x, pt.y + groundPixelSize).value_or(*gz));
+                double gzS = groundTransform.Apply(groundRaster.GetElevation(pt.x, pt.y - groundPixelSize).value_or(*gz));
+                double dzdx = (gzE - gzW) / (2.0 * groundPixelSize);
+                double dzdy = (gzN - gzS) / (2.0 * groundPixelSize);
+                double slopeFactor = std::sqrt(1.0 + dzdx * dzdx + dzdy * dzdy);
+                normHt /= slopeFactor;
+            }
+            chmZ = normHt;
+        }
+        chmZ = zTransform.Apply(chmZ);
+
+        cellIdx = static_cast<size_t>(row) * cols + col;
+        cellHeight = static_cast<float>(chmZ);
+        return true;
+    };
+
+    constexpr float kChmNodata = -9999.0f;
+    bool wantGpu = parser.HasFlag("gpu");
+    bool isGpuAvailable = wantGpu && fusion::cuda::IsCudaAvailable();
+    if (wantGpu && !isGpuAvailable) {
+        std::cout << "[CanopyModel] Notice: /gpu requested but CUDA is not available (not compiled into this build, or no NVIDIA device and driver). Using the CPU.\n";
     }
 
+    // GPU path: cells and heights on the CPU, per-cell maximum and smoothing on the GPU
     bool gpuExecuted = false;
-    if (gpuReady) {
-        std::cout << "[CanopyModel] Ingesting point coordinates with tile-origin normalization for GPU rasterization...\n";
-        std::vector<float> xRel;
-        std::vector<float> yRel;
-        std::vector<float> zPts;
+    if (isGpuAvailable) {
+        fusion::cuda::GpuChmBuilder gpuBuilder;
+        bool isGpuOk = gpuBuilder.Begin(cols, rows);
 
+        // 1. send points to the GPU in batches; only heights the CPU path
+        //    would store (above the nodata value, not NaN) are sent
+        constexpr size_t kGpuBatchPoints = size_t{1} << 23;
+        std::vector<uint32_t> batchCells;
+        std::vector<float> batchHeights;
+        batchCells.reserve(kGpuBatchPoints);
+        batchHeights.reserve(kGpuBatchPoints);
+        size_t numPointsSent = 0;
         fusion::lidar::PointRecord pt;
-        while (reader.ReadNextPoint(pt)) {
+        while (isGpuOk && reader.ReadNextPoint(pt)) {
             if (!pointFilter.Keep(pt)) continue;
-            xRel.push_back(static_cast<float>(pt.x - header.minX));
-            yRel.push_back(static_cast<float>(header.maxY - pt.y));
-            zPts.push_back(static_cast<float>(pt.z));
+            size_t cellIdx = 0;
+            float cellHeight = 0.0f;
+            if (!computePointCell(pt, cellIdx, cellHeight)) continue;
+            if (!(cellHeight > kChmNodata)) continue;
+            batchCells.push_back(static_cast<uint32_t>(cellIdx));
+            batchHeights.push_back(cellHeight);
+            if (batchHeights.size() == kGpuBatchPoints) {
+                isGpuOk = gpuBuilder.AddPoints(batchCells, batchHeights);
+                numPointsSent += batchHeights.size();
+                batchCells.clear();
+                batchHeights.clear();
+            }
+        }
+        if (isGpuOk && !batchHeights.empty()) {
+            isGpuOk = gpuBuilder.AddPoints(batchCells, batchHeights);
+            numPointsSent += batchHeights.size();
         }
         reader.Close();
 
-        std::vector<float> dtmGrid;
-        if (hasGround) {
-            dtmGrid.resize(static_cast<size_t>(cols) * rows, 0.0f);
-            for (int r = 0; r < rows; ++r) {
-                for (int c = 0; c < cols; ++c) {
-                    double cellX = header.minX + (c + 0.5) * cellSize;
-                    double cellY = header.maxY - (r + 0.5) * cellSize;
-                    auto gz = groundRaster.GetElevation(cellX, cellY);
-                    dtmGrid[r * cols + c] = gz ? static_cast<float>(groundTransform.Apply(*gz)) : 0.0f;
-                }
+        // 2. per-cell maximum to heights, with smoothing when requested
+        if (isGpuOk) {
+            if (smoothWidth >= 3) {
+                if (smoothWidth % 2 == 0) smoothWidth += 1; // Ensure odd window size
+                std::cout << "[CanopyModel] Applying " << smoothWidth << "x" << smoothWidth << " spatial smoothing filter on the GPU...\n";
             }
+            isGpuOk = gpuBuilder.Finish(kChmNodata, smoothWidth, maxElevGrid);
         }
 
-        fusion::cuda::CudaChmRasterizationOptions gpuOpts;
-        gpuOpts.cellSize = static_cast<float>(cellSize);
-        gpuOpts.cols = cols;
-        gpuOpts.rows = rows;
-        gpuOpts.nodataValue = -9999.0f;
-        gpuOpts.smoothWidth = smoothWidth;
-
-        std::cout << "[CanopyModel] Launching CUDA atomicMax CHM kernel (" << xRel.size() << " points)...\n";
-        gpuExecuted = fusion::cuda::RasterizeChmPoints(xRel, yRel, zPts, dtmGrid, gpuOpts, maxElevGrid);
-        if (gpuExecuted) {
-            zTransform.ApplyToRaster(maxElevGrid, -9999.0);
-            std::cout << "[CanopyModel] GPU CHM rasterization and smoothing completed successfully.\n";
+        // 3. on any GPU failure, reopen the input for the CPU path below
+        if (isGpuOk) {
+            gpuExecuted = true;
+            std::cout << "[CanopyModel] GPU per-cell maximum of " << numPointsSent << " points completed successfully.\n";
         } else {
-            std::cerr << "[CanopyModel] Warning: CUDA kernel execution failed -- falling back to CPU.\n";
-            // Re-open reader for CPU fallback pass
+            std::cerr << "[CanopyModel] Warning: GPU processing failed -- falling back to CPU.\n";
+            std::fill(maxElevGrid.begin(), maxElevGrid.end(), kChmNodata);
             reader.Open(inputFiles);
         }
     }
 
+    // CPU path
     if (!gpuExecuted) {
         fusion::lidar::PointRecord pt;
         while (reader.ReadNextPoint(pt)) {
             if (!pointFilter.Keep(pt)) continue;
-            int col = static_cast<int>((pt.x - header.minX) / cellSize);
-            int row = static_cast<int>((header.maxY - pt.y) / cellSize);
-            if (col == cols && pt.x == header.maxX) col = cols - 1;
-            if (row == rows && pt.y == header.minY) row = rows - 1;
-
-            if (col >= 0 && col < cols && row >= 0 && row < rows) {
-                double chmZ = pt.z;
-                if (hasGround) {
-                    auto gz = groundRaster.GetElevation(pt.x, pt.y);
-                    if (!gz) {
-                        continue;
-                    }
-                    double gzVal = groundTransform.Apply(*gz);
-                    double normHt = pt.z - gzVal;
-                    if (useSlope) {
-                        double gzE = groundTransform.Apply(groundRaster.GetElevation(pt.x + groundPixelSize, pt.y).value_or(*gz));
-                        double gzW = groundTransform.Apply(groundRaster.GetElevation(pt.x - groundPixelSize, pt.y).value_or(*gz));
-                        double gzN = groundTransform.Apply(groundRaster.GetElevation(pt.x, pt.y + groundPixelSize).value_or(*gz));
-                        double gzS = groundTransform.Apply(groundRaster.GetElevation(pt.x, pt.y - groundPixelSize).value_or(*gz));
-                        double dzdx = (gzE - gzW) / (2.0 * groundPixelSize);
-                        double dzdy = (gzN - gzS) / (2.0 * groundPixelSize);
-                        double slopeFactor = std::sqrt(1.0 + dzdx * dzdx + dzdy * dzdy);
-                        normHt /= slopeFactor;
-                    }
-                    chmZ = normHt;
-                }
-                chmZ = zTransform.Apply(chmZ);
-
-                size_t idx = row * cols + col;
-                if (static_cast<float>(chmZ) > maxElevGrid[idx]) {
-                    maxElevGrid[idx] = static_cast<float>(chmZ);
-                }
+            size_t cellIdx = 0;
+            float cellHeight = 0.0f;
+            if (!computePointCell(pt, cellIdx, cellHeight)) continue;
+            if (cellHeight > maxElevGrid[cellIdx]) {
+                maxElevGrid[cellIdx] = cellHeight;
             }
         }
         reader.Close();
@@ -205,7 +228,7 @@ int main(int argc, char* argv[]) {
         if (smoothWidth >= 3) {
             if (smoothWidth % 2 == 0) smoothWidth += 1; // Ensure odd window size
             std::cout << "[CanopyModel] Applying " << smoothWidth << "x" << smoothWidth << " spatial smoothing filter...\n";
-            maxElevGrid = fusion::raster::SmoothNodataAwareBox(maxElevGrid, cols, rows, smoothWidth, -9999.0f);
+            maxElevGrid = fusion::raster::SmoothNodataAwareBox(maxElevGrid, cols, rows, smoothWidth, kChmNodata);
         }
     }
 
