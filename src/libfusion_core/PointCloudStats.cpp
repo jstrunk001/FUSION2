@@ -95,8 +95,12 @@ LMoments ComputeLMoments(const std::vector<float>& sortedData) {
 } // namespace
 
 PointStatBundle ComputePointStatBundle(std::vector<float> values) {
-    PointStatBundle b;
     std::sort(values.begin(), values.end());
+    return ComputePointStatBundleFromSorted(values);
+}
+
+PointStatBundle ComputePointStatBundleFromSorted(const std::vector<float>& values) {
+    PointStatBundle b;
 
     const size_t n = values.size();
     double minV = values.front();

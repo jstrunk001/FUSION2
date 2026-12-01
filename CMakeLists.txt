@@ -157,8 +157,15 @@ if(FUSION_ENABLE_CUDA)
         )
         target_sources(fusion_core PRIVATE
             src/cuda/canopymodel_cuda.cu
-            src/cuda/gridmetrics_raster_cuda.cu
+            src/cuda/gridmetrics_cell_sort_cuda.cu
         )
+        # CUB (the CUDA sorting library gridmetrics /gpu uses) requires MSVC's
+        # standard-conforming preprocessor when MSVC is nvcc's host compiler
+        if(MSVC)
+            target_compile_options(fusion_core PRIVATE
+                $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>
+            )
+        endif()
         message(STATUS "CUDA compiler found (${CMAKE_CUDA_COMPILER}) -- GPU acceleration enabled")
     else()
         message(STATUS "CUDA compiler (nvcc) not found -- building with CPU fallbacks")

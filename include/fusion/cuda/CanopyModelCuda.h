@@ -1,36 +1,44 @@
 #ifndef FUSION_CUDA_CANOPYMODEL_CUDA_H
 #define FUSION_CUDA_CANOPYMODEL_CUDA_H
 
+#include <cstdint>
 #include <vector>
-#include <cstddef>
 
 namespace fusion::cuda {
 
 // Check whether CUDA device execution is compiled and available at runtime
 bool IsCudaAvailable();
 
-// Configuration parameters for GPU CHM rasterization
-struct CudaChmRasterizationOptions {
-    float cellSize = 1.0f;
-    int cols = 0;
-    int rows = 0;
-    float nodataValue = -9999.0f;
-    int smoothWidth = 0; // If >= 3, executes separable GPU box smoothing
-};
+// Builds a canopy height model on the GPU from (cell, height) pairs.
+// The caller computes each point's cell index (row * cols + col) and height
+// with the same code as the CPU path, and keeps only heights the CPU path
+// would store (greater than the nodata value, not NaN). The GPU keeps the
+// largest height per cell, negative heights included, and with smoothWidth
+// >= 3 applies the same nodata-aware box mean as
+// fusion::raster::SmoothNodataAwareBox(), so the grid equals the CPU path's.
+// Every call returns false when CUDA is not compiled in, no device is
+// present, or a CUDA call fails; the caller then builds the grid on the CPU.
+class GpuChmBuilder {
+public:
+    GpuChmBuilder() = default;
+    ~GpuChmBuilder();
+    GpuChmBuilder(const GpuChmBuilder&) = delete;
+    GpuChmBuilder& operator=(const GpuChmBuilder&) = delete;
 
-// Rasterize points into a 2.5D Canopy Height Model (CHM) on GPU.
-// Points are provided in tile-origin normalized coordinates (xRel, yRel, z)
-// to maintain single-precision floating-point accuracy.
-// If dtmGrid is non-empty (size cols * rows), it is subtracted per cell.
-// Returns true on successful GPU rasterization, or false if GPU failed/unavailable.
-bool RasterizeChmPoints(
-    const std::vector<float>& xRel,
-    const std::vector<float>& yRel,
-    const std::vector<float>& z,
-    const std::vector<float>& dtmGrid,
-    const CudaChmRasterizationOptions& options,
-    std::vector<float>& outChmGrid
-);
+    // Starts a grid of cols x rows cells, all nodata
+    bool Begin(int cols, int rows);
+
+    // Adds one batch of points; cellIndices and heights have the same length
+    bool AddPoints(const std::vector<uint32_t>& cellIndices, const std::vector<float>& heights);
+
+    // Finishes the grid (smoothing when smoothWidth >= 3) and copies it to outGrid
+    bool Finish(float nodataValue, int smoothWidth, std::vector<float>& outGrid);
+
+private:
+    void* m_handle = nullptr;
+    int m_cols = 0;
+    int m_rows = 0;
+};
 
 } // namespace fusion::cuda
 
