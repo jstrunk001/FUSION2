@@ -1,0 +1,12 @@
+tool,input,setting,cpu_seconds,gpu_seconds,cpu_to_gpu_ratio,n_cell,max_abs_diff,n_na_mismatch,is_match
+canopymodel,Point_Cloud_0830000_5150000.laz,no_smoothing,79.5,68.4,1.16,126900225,0,0,TRUE
+canopymodel,Point_Cloud_0830000_5150000.laz,smooth_3x3,87,72.8,1.2,126900225,0,0,TRUE
+gridmetrics,2023_hxip_wa_dsm_17986.tif,dsm_above_dtm,8.7,7.9,1.11,24336,0,0,TRUE
+gridmetrics,2023_hxip_wa_dsm_5160.tif,dsm_above_dtm,22.1,17,1.3,24336,0,0,TRUE
+gridmetrics,2023_hxip_wa_dsm_8099.tif,dsm_above_dtm,10.4,9.6,1.08,24336,0,0,TRUE
+gridmetrics,m_4711846_sw_11_060_20230701_20230911_chm.tif,default,7.7,7.3,1.05,40080,0,0,TRUE
+gridmetrics,m_4711846_sw_11_060_20230701_20230911_chm.tif,nodata_as_zero,9.1,7.4,1.23,40080,0,0,TRUE
+gridmetrics,m_4712043_sw_10_060_20230711_20230912_chm.tif,default,13.9,10.2,1.35,41140,0,0,TRUE
+gridmetrics,m_4712043_sw_10_060_20230711_20230912_chm.tif,nodata_as_zero,14.7,10.7,1.37,41140,0,0,TRUE
+gridmetrics,m_4712057_nw_10_060_20230630_20230912_chm.tif,default,14,8.7,1.61,40970,0,0,TRUE
+gridmetrics,m_4712057_nw_10_060_20230630_20230912_chm.tif,nodata_as_zero,12.7,34.3,0.37,40970,0,0,TRUE
