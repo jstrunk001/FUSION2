@@ -379,7 +379,7 @@ dataset and setup, and the speed-up against the release build on the CPU.
             , speedup_vs_baseline_cpu = round(speedup_vs_baseline_cpu, 2)
         )])
 
-    # 3. save the runs, the band checks, and the summary
+    # 3. save the runs, the band checks, and the summary (Step 7 adds the cell-level characterization)
         note_run = "integer-heights branch vs release build"
         path_runs = RForInvt::file_version(file.path(dir_summary, "integer_heights_speedup_runs.csv"), increment = TRUE, note = note_run)
         data.table::fwrite(dt_runs, path_runs)
@@ -387,5 +387,91 @@ dataset and setup, and the speed-up against the release build on the CPU.
         data.table::fwrite(dt_checks, path_checks)
         path_speedup = RForInvt::file_version(file.path(dir_summary, "integer_heights_speedup_summary.csv"), increment = TRUE, note = note_run)
         data.table::fwrite(dt_dataset_speedup, path_speedup)
+
+```
+
+# Step 7: Characterize how rounding changes the outputs
+
+Compares the release build with the new build's rounded output cell by cell,
+for every band and dataset: how many cells changed, by how much (mean, 99th
+percentile, largest), how large that is next to the band's own spread across
+cells, and how closely the two agree. Runs on the rasters Step 4 left on
+disk, so it can be run on its own after the timed runs.
+
+```{r, output_characterization, eval=T}
+
+    # 1. define the function that compares one band of two rasters cell by cell
+        fn_characterize_band = function(vals_release, vals_rounded){
+
+            # A. cells with a value in both
+            is_both = !is.na(vals_release) & !is.na(vals_rounded)
+            vals_release_both = vals_release[is_both]
+            vals_rounded_both = vals_rounded[is_both]
+            abs_change = abs(vals_rounded_both - vals_release_both)
+
+            # B. the summary row
+            sd_release = stats::sd(vals_release_both)
+            data.table::data.table(
+                n_cell = sum(is_both)
+                , pct_cells_changed = 100 * mean(abs_change > 0)
+                , mean_abs_change = mean(abs_change)
+                , p99_abs_change = as.numeric(stats::quantile(abs_change, 0.99))
+                , max_abs_change = max(abs_change)
+                , band_sd = sd_release
+                , mean_change_pct_of_sd = if(sd_release > 0){ 100 * mean(abs_change) / sd_release } else { NA_real_ }
+                , correlation = if(sd_release > 0){ stats::cor(vals_release_both, vals_rounded_both) } else { NA_real_ }
+            )
+        }
+
+    # 2. compare every band of every job
+
+        # A. pool the cells of all jobs of a dataset, band by band
+        list_char_rows = list()
+        for(dataset_name in unique(dt_jobs$dataset)){
+            jobs_dataset = dt_jobs[dataset == dataset_name, job]
+            list_vals_release = list()
+            list_vals_rounded = list()
+            for(job_i in 1:length(jobs_dataset)){
+                path_release = list.files(file.path(dir_speedup, paste0(jobs_dataset[job_i], "_baseline_cpu")), pattern = "_gridmetrics\\.tif$", full.names = TRUE)
+                path_rounded = list.files(file.path(dir_speedup, paste0(jobs_dataset[job_i], "_new_cpu")), pattern = "_gridmetrics\\.tif$", full.names = TRUE)
+                list_vals_release[[job_i]] = terra::values(terra::rast(path_release))
+                list_vals_rounded[[job_i]] = terra::values(terra::rast(path_rounded))
+            }
+            mat_release = do.call(rbind, list_vals_release)
+            mat_rounded = do.call(rbind, list_vals_rounded)
+
+            # B. one row per band
+            for(nm_band in intersect(colnames(mat_release), colnames(mat_rounded))){
+                dt_band_row = fn_characterize_band(mat_release[, nm_band], mat_rounded[, nm_band])
+                dt_band_row[, dataset := dataset_name]
+                dt_band_row[, band := nm_band]
+                list_char_rows[[length(list_char_rows) + 1]] = dt_band_row
+            }
+        }
+        dt_characterization = data.table::rbindlist(list_char_rows)
+
+    # 3. print the bands that changed, largest relative change first
+        dt_char_changed = dt_characterization[pct_cells_changed > 0][order(dataset, -mean_change_pct_of_sd)]
+        print(dt_char_changed[, .(
+            dataset
+            , band
+            , pct_cells_changed = round(pct_cells_changed, 1)
+            , mean_abs_change = signif(mean_abs_change, 3)
+            , p99_abs_change = signif(p99_abs_change, 3)
+            , max_abs_change = signif(max_abs_change, 3)
+            , mean_change_pct_of_sd = round(mean_change_pct_of_sd, 3)
+            , correlation = round(correlation, 6)
+        )], nrows = 200)
+
+    # 4. list the bands that did not change at all
+        print(dt_characterization[pct_cells_changed == 0, .(unchanged_bands = paste(band, collapse = ", ")), by = dataset])
+
+    # 5. save the characterization
+        path_characterization = RForInvt::file_version(
+            file.path(dir_summary, "integer_heights_output_changes.csv")
+            , increment = TRUE
+            , note = "rounded new build vs release build, cell by cell"
+        )
+        data.table::fwrite(dt_characterization, path_characterization)
 
 ```
