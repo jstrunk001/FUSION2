@@ -7,7 +7,7 @@ date: today
 <!--
 Measures two changes to gridmetrics against the current release build:
 
-  1. Heights rounded to 2 cm (meters) or 1/15 ft (feet) before the elev_*
+  1. Heights set to the middle of their 2 cm (meters) or 1/16 ft (feet) step before the elev_*
      metrics, so each cell's heights are put in order by counting rather
      than sorted (default; /zexact turns it off).
   2. Ground lookups that read the ground raster's in-memory band directly
@@ -301,8 +301,8 @@ on the new build (exact).
         }
         dt_checks = data.table::rbindlist(list_check_rows)
 
-        # C. the step of each dataset's units: 0.02 m for NAIP-CHM, 1/15 ft for NAIP3D
-        dt_checks[, step := data.table::fifelse(dataset == "naipchm", 0.02, 1 / 15)]
+        # C. the step of each dataset's units: 0.02 m for NAIP-CHM, 1/16 ft for NAIP3D
+        dt_checks[, step := data.table::fifelse(dataset == "naipchm", 0.02, 1 / 16)]
         dt_checks[, is_elev_band := grepl("^elev_", band) | band %in% c("allabovemean", "allabovemode", "afabovemean", "afabovemode")]
 
     # Validation 1a (STOP). confirm /zexact equals the release build and /gpu equals the CPU exactly

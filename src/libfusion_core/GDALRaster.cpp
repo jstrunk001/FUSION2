@@ -451,6 +451,90 @@ std::optional<double> BilinearSampler::Sample(double x, double y) const {
     return (1.0 - ty) * top + ty * bottom;
 }
 
+GridBilinearSampler::AxisTerms GridBilinearSampler::TermsFor(double position, int size) {
+    // same bounds, neighbors, and weight as GetElevation() derives from colDouble (or rowDouble)
+    AxisTerms terms;
+    terms.isInRange = !(position < -1.0 || position > static_cast<double>(size) + 1.0);
+    int index0 = static_cast<int>(std::floor(position - 0.5));
+    terms.weight = std::clamp(position - (index0 + 0.5), 0.0, 1.0);
+    terms.index0 = std::clamp(index0, 0, size - 1);
+    terms.index1 = std::clamp(index0 + 1, 0, size - 1);
+    return terms;
+}
+
+GridBilinearSampler::GridBilinearSampler(const GDALRaster& source, const RasterInfo& targetInfo)
+    : m_source(&source)
+    , m_fallback(source)
+    , m_values(source.IsOpen() ? source.GetCachedBandData(1) : nullptr)
+    , m_width(source.GetInfo().width)
+    , m_height(source.GetInfo().height)
+    , m_hasNoData(source.GetInfo().hasNoData)
+    , m_noDataValue(source.GetInfo().noDataValue)
+    , m_isSeparable(false)
+    , m_targetInfo(targetInfo) {
+    // 1. separable only for an unrotated source raster with its band in memory
+    const double* inv = source.GetInverseGeotransform();
+    m_isSeparable = m_values != nullptr && inv != nullptr && inv[2] == 0.0 && inv[4] == 0.0;
+
+    // 2. the x of every target column, and its source column terms; with
+    //    inv[2] == 0 the y term of GetElevation()'s colDouble is zero
+    m_targetX.resize(static_cast<size_t>(targetInfo.width));
+    m_colTerms.resize(static_cast<size_t>(targetInfo.width));
+    for (int col = 0; col < targetInfo.width; ++col) {
+        double x = PixelCentreX(targetInfo, col);
+        m_targetX[static_cast<size_t>(col)] = x;
+        if (m_isSeparable) {
+            double colDouble = inv[0] + (x * inv[1]);
+            m_colTerms[static_cast<size_t>(col)] = TermsFor(colDouble, m_width);
+        }
+    }
+}
+
+void GridBilinearSampler::SetRow(int targetRow) {
+    // the y of the row, and its source row terms; with inv[4] == 0 the x term of rowDouble is zero
+    m_targetY = PixelCentreY(m_targetInfo, targetRow);
+    if (m_isSeparable) {
+        const double* inv = m_source->GetInverseGeotransform();
+        double rowDouble = inv[3] + (m_targetY * inv[5]);
+        m_rowTerms = TermsFor(rowDouble, m_height);
+    }
+}
+
+std::optional<double> GridBilinearSampler::Sample(int targetCol) const {
+    // 1. rotated or unread source: the per-point sampler
+    double x = m_targetX[static_cast<size_t>(targetCol)];
+    if (!m_isSeparable) {
+        return m_fallback.Sample(x, m_targetY);
+    }
+
+    // 2. outside the source raster (beyond its one-cell margin)
+    const AxisTerms& colTerms = m_colTerms[static_cast<size_t>(targetCol)];
+    if (!colTerms.isInRange || !m_rowTerms.isInRange) {
+        return std::nullopt;
+    }
+
+    // 3. the four neighbors; any NoData neighbor goes to GetElevation()'s fallback rules
+    const size_t width = static_cast<size_t>(m_width);
+    float v00 = m_values[static_cast<size_t>(m_rowTerms.index0) * width + colTerms.index0];
+    float v10 = m_values[static_cast<size_t>(m_rowTerms.index0) * width + colTerms.index1];
+    float v01 = m_values[static_cast<size_t>(m_rowTerms.index1) * width + colTerms.index0];
+    float v11 = m_values[static_cast<size_t>(m_rowTerms.index1) * width + colTerms.index1];
+    if (m_hasNoData) {
+        bool isAnyNoData = std::abs(v00 - m_noDataValue) < 1e-5 || std::abs(v10 - m_noDataValue) < 1e-5 ||
+                           std::abs(v01 - m_noDataValue) < 1e-5 || std::abs(v11 - m_noDataValue) < 1e-5;
+        if (isAnyNoData) {
+            return m_source->GetElevation(x, m_targetY, SampleMethod::Bilinear, 1);
+        }
+    }
+
+    // 4. bilinear blend, same expressions as GetElevation()
+    double tx = colTerms.weight;
+    double ty = m_rowTerms.weight;
+    double top = (1.0 - tx) * static_cast<double>(v00) + tx * static_cast<double>(v10);
+    double bottom = (1.0 - tx) * static_cast<double>(v01) + tx * static_cast<double>(v11);
+    return (1.0 - ty) * top + ty * bottom;
+}
+
 bool GDALRaster::SetCellValue(int col, int row, double value, int bandIdx) {
     if (!IsOpen() || col < 0 || col >= m_info.width || row < 0 || row >= m_info.height) {
         return false;

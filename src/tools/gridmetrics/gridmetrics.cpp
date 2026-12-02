@@ -1011,7 +1011,7 @@ int main(int argc, char* argv[]) {
     parser.AddFlag("nodata-as-zero", "Raster input only: count missing-data pixels (NaN or the raster's NoData value) as zero-height returns instead of skipping them -- for canopy height models where missing pixels are bare ground, so cover and density include them");
     parser.AddFlag("profile", "Report high-resolution wall-clock timing breakdown across decompression, binning, metric computation, and I/O");
     parser.AddFlag("gpu", "Sort each cell's heights on an NVIDIA GPU (CUDA builds); results are identical to the CPU path, and runs fall back to the CPU without a GPU");
-    parser.AddFlag("zexact", "Keep heights unrounded for the elev_* metrics. By default heights are rounded to 2 cm (meters) or 1/15 ft (feet) first, which changes no value by more than 1 cm and makes the metrics faster to compute");
+    parser.AddFlag("zexact", "Keep heights unrounded for the elev_* metrics. By default each height is set to the middle of its 2 cm (meters) or 1/16 ft (feet) step first, which moves no height by more than 1 cm, leaves elev_mode unchanged, and makes the metrics faster to compute");
     parser.AddOption("zunits", "Units of the output heights for rounding: m or ft. Default: the linear unit of the input's CRS. Needed when heights are not in that unit (for example NAIP-CHM centimeters converted with /zmult:0.01 are meters)");
 
     // Batch/tiled mode options (used only when the positional input is a directory --
@@ -1241,13 +1241,221 @@ int main(int argc, char* argv[]) {
     size_t numStrataBuckets = strata.empty() ? 0 : strata.size() + 1;
     size_t numIntStrataBuckets = (intStrata.empty() || noIntensity) ? 0 : intStrata.size() + 1;
 
+    // Prepare metric output arrays. Every band defaults to the resolved
+    // /nodata value -- a cell that never enters any of the branches below
+    // (cell.totalReturns == 0) simply keeps this default, satisfying the
+    // "zero total points -> nodata everywhere, including counts and
+    // density" rule without extra code at each band.
+    size_t numCells = cols * rows;
+    float ND = sentinel.nodata.value;
+    std::vector<float> bandCover(numCells, ND), bandDensity(numCells, ND);
+
+    // item 8: per-return-number counts (r1count..r9count) and cover-variant
+    // bands, all computed directly from the unfiltered return set -- so
+    // they follow the /nodata-when-cell-empty rule only, never /noheight.
+    std::vector<std::vector<float>> returnNumberBands(9, std::vector<float>(numCells, ND));
+    std::vector<float> bandAllCover(numCells, ND), bandAfCover(numCells, ND);
+    std::vector<float> bandAllAboveMean(numCells, ND), bandAllAboveMode(numCells, ND);
+    std::vector<float> bandAfAboveMean(numCells, ND), bandAfAboveMode(numCells, ND);
+
+    // Full elevation/intensity statistic bundle (item 5) -- one band per
+    // PointStatBundle column, keyed by the same column-name list used for
+    // both the raster bandDefs and the CSV header so they can't drift out
+    // of sync. elevProfileArea is the one legacy column PointStatBundle
+    // doesn't cover (it needs the full percentile curve, not a single
+    // value-vector reduction).
+    std::vector<std::string> elevColNames = fusion::metrics::PointStatBundleColumnNames("elev_");
+    std::vector<std::string> intColNames = fusion::metrics::PointStatBundleColumnNames("int_");
+    std::vector<std::vector<float>> elevBands(elevColNames.size(), std::vector<float>(numCells, ND));
+    std::vector<std::vector<float>> intBands(intColNames.size(), std::vector<float>(numCells, ND));
+    std::vector<float> elevProfileArea(numCells, ND);
+
+    // Raw (pre-sentinel-substitution) top-of-cell elevation, used only to
+    // feed /surfstats -- kept separate from the elev_max/elev_mean bands
+    // above so ComputeSurfaceStatsGrid's single-noData-value contract isn't
+    // confused by two different sentinel values (nodata for an empty cell,
+    // noheight for a below-cutoff one) both possibly appearing in the same
+    // array. kSurfNoValue is a private, reliably `==`-comparable marker
+    // (unlike NaN, which policy.nodata.value may well be) never exposed in
+    // final output.
+    constexpr float kSurfNoValue = -3.0e38f;
+    std::vector<float> surfSourceMax(enableSurfStats ? numCells : 0, kSurfNoValue);
+    std::vector<float> surfSourceMean(enableSurfStats ? numCells : 0, kSurfNoValue);
+
+    // /rgb: (item 7) -- same call shape as elev_/int_ above, looped over
+    // the selected channel list instead of called once. Keyed by prefix
+    // ("red","green","blue","nir") since a run may select any subset.
+    std::vector<std::string> spectralChannelPrefixes;
+    std::map<std::string, std::vector<std::string>> spectralColNames;
+    std::map<std::string, std::vector<std::vector<float>>> spectralBands;
+    for (const auto& spec : spectralSelection.channels) {
+        spectralChannelPrefixes.push_back(spec.prefix);
+        auto colNames = fusion::metrics::PointStatBundleColumnNames(spec.prefix + "_");
+        spectralBands[spec.prefix] = std::vector<std::vector<float>>(colNames.size(), std::vector<float>(numCells, ND));
+        spectralColNames[spec.prefix] = std::move(colNames);
+    }
+
+    // Experimental metrics bands setup
+    std::vector<std::string> expNames;
+    std::map<std::string, std::vector<float>> expBands;
+    if (enableExp) {
+        expNames = fusion::metrics::GetExperimentalMetricsNames();
+        for (const auto& name : expNames) {
+            expBands[name] = std::vector<float>(numCells, ND);
+        }
+    }
+    std::vector<float> surfStatsAreaRatio, surfStatsRoughness;
+    StrataRasterBands strataRasterBands;
+    std::vector<std::string> rgbStrataChannelPrefixes;
+    std::map<std::string, std::vector<std::vector<float>>> rgbStrataBands;
+
+    // per-cell accumulators of the returns that land in each cell
     std::vector<CellAccumulator> grid;
+
+    // Computes every band of one cell from its accumulated returns, then
+    // frees the cell's per-height lists. Raster input calls this for each row
+    // of cells as soon as the DSM has been read past it (banded metrics), so
+    // only about one row of cells' heights is held at a time; every other
+    // cell is computed in the final pass after binning.
+    bool isElevSortedOnGpu = false;
+    std::vector<char> isCellMetricsDone(static_cast<size_t>(cols) * rows, 0);
+    auto computeCellMetrics = [&](size_t i) {
+        auto& cell = grid[i];
+        if (cell.totalReturns == 0) {
+            // Nothing landed in this cell at all -- every band above
+            // already defaults to /nodata, so there's nothing further to do.
+            return;
+        }
+
+        if (!cell.elevations.empty()) {
+            // heights sorted on the GPU, or rounded heights put in order by
+            // counting, go straight to the statistics; otherwise sort first
+            fusion::metrics::PointStatBundle bundle;
+            if (isElevSortedOnGpu) {
+                bundle = fusion::metrics::ComputePointStatBundleFromSorted(cell.elevations);
+            } else if (heightRounding.isEnabled) {
+                fusion::metrics::SortRoundedHeights(cell.elevations, heightRounding.multiplier);
+                bundle = fusion::metrics::ComputePointStatBundleFromSorted(cell.elevations);
+            } else {
+                bundle = fusion::metrics::ComputePointStatBundle(cell.elevations);
+            }
+            std::vector<float> vals = fusion::metrics::PointStatBundleAsVector(bundle);
+            for (size_t k = 0; k < vals.size(); ++k) {
+                elevBands[k][i] = vals[k];
+            }
+            elevProfileArea[i] = fusion::metrics::ComputeProfileArea(bundle);
+
+            if (enableSurfStats) {
+                surfSourceMax[i] = bundle.max;
+                surfSourceMean[i] = bundle.mean;
+            }
+
+            // item 8 cover-variant support: how many of this cell's
+            // height-filtered elevations (the only per-point elevations
+            // retained) clear the cell's own mean/mode.
+            for (float v : cell.elevations) {
+                if (v > bundle.mean) cell.returnsAboveMean++;
+                if (v > bundle.mode) cell.returnsAboveMode++;
+            }
+        } else {
+            // Points landed in this cell, but none cleared /minht -- every
+            // elev_* band is a real "no canopy height data" answer, not a
+            // "nothing here" one, so it gets /noheight rather than /nodata.
+            float NH = sentinel.noheight.value;
+            for (auto& band : elevBands) {
+                band[i] = NH;
+            }
+            elevProfileArea[i] = NH;
+        }
+
+        int denom = firstOnly ? cell.firstReturns : cell.totalReturns;
+        if (denom > 0) {
+            bandCover[i] = static_cast<float>(100.0 * cell.returnsAboveHeightCut / denom);
+        }
+        bandDensity[i] = static_cast<float>(cell.totalReturns / (cellSize * cellSize));
+
+        for (size_t rn = 0; rn < returnNumberBands.size(); ++rn) {
+            returnNumberBands[rn][i] = static_cast<float>(cell.returnNumberCounts[rn]);
+        }
+        bandAllCover[i] = static_cast<float>(100.0 * cell.returnsAboveHeightCut / cell.totalReturns);
+        if (cell.firstReturns > 0) {
+            bandAfCover[i] = static_cast<float>(100.0 * cell.returnsAboveHeightCut / cell.firstReturns);
+        }
+        bandAllAboveMean[i] = static_cast<float>(100.0 * cell.returnsAboveMean / cell.totalReturns);
+        bandAllAboveMode[i] = static_cast<float>(100.0 * cell.returnsAboveMode / cell.totalReturns);
+        if (cell.firstReturns > 0) {
+            bandAfAboveMean[i] = static_cast<float>(100.0 * cell.returnsAboveMean / cell.firstReturns);
+            bandAfAboveMode[i] = static_cast<float>(100.0 * cell.returnsAboveMode / cell.firstReturns);
+        }
+
+        if (!noIntensity) {
+            if (!cell.intensities.empty()) {
+                fusion::metrics::PointStatBundle intBundle = fusion::metrics::ComputePointStatBundle(cell.intensities);
+                std::vector<float> intVals = fusion::metrics::PointStatBundleAsVector(intBundle);
+                for (size_t k = 0; k < intVals.size(); ++k) {
+                    intBands[k][i] = intVals[k];
+                }
+            } else {
+                float NH = sentinel.noheight.value;
+                for (auto& band : intBands) {
+                    band[i] = NH;
+                }
+            }
+        }
+
+        for (const auto& prefix : spectralChannelPrefixes) {
+            const std::vector<float>* vals_ptr = SpectralValueBucket(cell, prefix);
+            auto& bands = spectralBands[prefix];
+            if (vals_ptr && !vals_ptr->empty()) {
+                fusion::metrics::PointStatBundle bundle = fusion::metrics::ComputePointStatBundle(*vals_ptr);
+                std::vector<float> vals = fusion::metrics::PointStatBundleAsVector(bundle);
+                for (size_t k = 0; k < vals.size(); ++k) {
+                    bands[k][i] = vals[k];
+                }
+            } else {
+                float NH = sentinel.noheight.value;
+                for (auto& band : bands) {
+                    band[i] = NH;
+                }
+            }
+        }
+
+        if (enableExp && !cell.cellPoints.empty()) {
+            fusion::metrics::ExperimentalMetricsOptions opts;
+            opts.minHt = minHt;
+            opts.cellSize = cellSize;
+            opts.voxelSize = voxelSize;
+            auto expRes = fusion::metrics::ComputeExperimentalMetrics(cell.cellPoints, opts);
+            auto expMap = fusion::metrics::GetExperimentalMetricsAsMap(expRes);
+            for (const auto& name : expNames) {
+                expBands[name][i] = static_cast<float>(expMap[name]);
+            }
+        }
+
+        // free this cell's per-height lists now that its metrics are computed
+        std::vector<float>().swap(cell.elevations);
+        std::vector<float>().swap(cell.intensities);
+        decltype(cell.cellPoints)().swap(cell.cellPoints);
+        isCellMetricsDone[i] = 1;
+    };
+
     {
         grid.resize(cols * rows);
         if (isRasterInput) {
         const auto& dsmInfo = dsmRaster.GetInfo();
         int blockSizeRows = 512;
         std::vector<float> dsmBlock;
+
+        // ground lookups at every DSM pixel center, with the column terms
+        // computed once per DSM column and the row terms once per DSM row
+        fusion::raster::GridBilinearSampler gridGroundSampler(groundRaster, dsmInfo);
+
+        // banded metrics: each row of cells is computed as soon as the DSM
+        // has been read past it, and its heights are freed (not with /gpu,
+        // which sorts all cells' heights in one batch after binning)
+        bool isBandedMetrics = !(wantGpu && fusion::cuda::IsCudaAvailable());
+        int nextCellRowToCompute = 0;
+
         for (int rowStart = 0; rowStart < dsmInfo.height; rowStart += blockSizeRows) {
             int currentBlockRows = std::min(blockSizeRows, dsmInfo.height - rowStart);
             auto tRead0 = std::chrono::steady_clock::now();
@@ -1259,10 +1467,12 @@ int main(int argc, char* argv[]) {
             secReadDecomp += std::chrono::duration<double>(tRead1 - tRead0).count();
 
             auto tBin0 = std::chrono::steady_clock::now();
+            double secBandMetricsBlock = 0.0;
 
             for (int br = 0; br < currentBlockRows; ++br) {
                 int rGlobal = rowStart + br;
                 double y = fusion::raster::PixelCentreY(dsmInfo, rGlobal);
+                gridGroundSampler.SetRow(rGlobal);
                 for (int cGlobal = 0; cGlobal < dsmInfo.width; ++cGlobal) {
                     double x = fusion::raster::PixelCentreX(dsmInfo, cGlobal);
                     float val = dsmBlock[br * dsmInfo.width + cGlobal];
@@ -1285,7 +1495,7 @@ int main(int argc, char* argv[]) {
                     if (col >= 0 && col < cols && row >= 0 && row < rows) {
                         double elevation = val;
                         if (hasGround && !isZeroFill) {
-                            auto gz = groundSampler.Sample(x, y);
+                            auto gz = gridGroundSampler.Sample(cGlobal);
                             if (!gz) {
                                 continue;
                             }
@@ -1326,9 +1536,29 @@ int main(int argc, char* argv[]) {
                         }
                     }
                 }
+
+                // compute every row of cells the DSM has now been read past,
+                // and free their heights (cell rows only grow downward)
+                if (isBandedMetrics) {
+                    int numCompletedCellRows = rows;
+                    if (rGlobal + 1 < dsmInfo.height) {
+                        double yNext = fusion::raster::PixelCentreY(dsmInfo, rGlobal + 1);
+                        double cellRowsAbove = (gridMaxY - yNext) / cellSize;
+                        numCompletedCellRows = cellRowsAbove > 0.0 ? std::min(rows, static_cast<int>(cellRowsAbove)) : 0;
+                    }
+                    auto tBandMetrics0 = std::chrono::steady_clock::now();
+                    for (; nextCellRowToCompute < numCompletedCellRows; ++nextCellRowToCompute) {
+                        for (int cellCol = 0; cellCol < cols; ++cellCol) {
+                            computeCellMetrics(static_cast<size_t>(nextCellRowToCompute) * cols + cellCol);
+                        }
+                    }
+                    auto tBandMetrics1 = std::chrono::steady_clock::now();
+                    secBandMetricsBlock += std::chrono::duration<double>(tBandMetrics1 - tBandMetrics0).count();
+                }
             }
             auto tBin1 = std::chrono::steady_clock::now();
-            secBinning += std::chrono::duration<double>(tBin1 - tBin0).count();
+            secBinning += std::chrono::duration<double>(tBin1 - tBin0).count() - secBandMetricsBlock;
+            secMetrics += secBandMetricsBlock;
         }
         dsmRaster.Close();
     } else {
@@ -1509,79 +1739,11 @@ int main(int argc, char* argv[]) {
 
     auto tMetrics0 = std::chrono::steady_clock::now();
 
-    // Prepare metric output arrays. Every band defaults to the resolved
-    // /nodata value -- a cell that never enters any of the branches below
-    // (cell.totalReturns == 0) simply keeps this default, satisfying the
-    // "zero total points -> nodata everywhere, including counts and
-    // density" rule without extra code at each band.
-    size_t numCells = cols * rows;
-    float ND = sentinel.nodata.value;
-    std::vector<float> bandCover(numCells, ND), bandDensity(numCells, ND);
-
-    // item 8: per-return-number counts (r1count..r9count) and cover-variant
-    // bands, all computed directly from the unfiltered return set -- so
-    // they follow the /nodata-when-cell-empty rule only, never /noheight.
-    std::vector<std::vector<float>> returnNumberBands(9, std::vector<float>(numCells, ND));
-    std::vector<float> bandAllCover(numCells, ND), bandAfCover(numCells, ND);
-    std::vector<float> bandAllAboveMean(numCells, ND), bandAllAboveMode(numCells, ND);
-    std::vector<float> bandAfAboveMean(numCells, ND), bandAfAboveMode(numCells, ND);
-
-    // Full elevation/intensity statistic bundle (item 5) -- one band per
-    // PointStatBundle column, keyed by the same column-name list used for
-    // both the raster bandDefs and the CSV header so they can't drift out
-    // of sync. elevProfileArea is the one legacy column PointStatBundle
-    // doesn't cover (it needs the full percentile curve, not a single
-    // value-vector reduction).
-    std::vector<std::string> elevColNames = fusion::metrics::PointStatBundleColumnNames("elev_");
-    std::vector<std::string> intColNames = fusion::metrics::PointStatBundleColumnNames("int_");
-    std::vector<std::vector<float>> elevBands(elevColNames.size(), std::vector<float>(numCells, ND));
-    std::vector<std::vector<float>> intBands(intColNames.size(), std::vector<float>(numCells, ND));
-    std::vector<float> elevProfileArea(numCells, ND);
-
-    // Raw (pre-sentinel-substitution) top-of-cell elevation, used only to
-    // feed /surfstats -- kept separate from the elev_max/elev_mean bands
-    // above so ComputeSurfaceStatsGrid's single-noData-value contract isn't
-    // confused by two different sentinel values (nodata for an empty cell,
-    // noheight for a below-cutoff one) both possibly appearing in the same
-    // array. kSurfNoValue is a private, reliably `==`-comparable marker
-    // (unlike NaN, which policy.nodata.value may well be) never exposed in
-    // final output.
-    constexpr float kSurfNoValue = -3.0e38f;
-    std::vector<float> surfSourceMax(enableSurfStats ? numCells : 0, kSurfNoValue);
-    std::vector<float> surfSourceMean(enableSurfStats ? numCells : 0, kSurfNoValue);
-
-    // /rgb: (item 7) -- same call shape as elev_/int_ above, looped over
-    // the selected channel list instead of called once. Keyed by prefix
-    // ("red","green","blue","nir") since a run may select any subset.
-    std::vector<std::string> spectralChannelPrefixes;
-    std::map<std::string, std::vector<std::string>> spectralColNames;
-    std::map<std::string, std::vector<std::vector<float>>> spectralBands;
-    for (const auto& spec : spectralSelection.channels) {
-        spectralChannelPrefixes.push_back(spec.prefix);
-        auto colNames = fusion::metrics::PointStatBundleColumnNames(spec.prefix + "_");
-        spectralBands[spec.prefix] = std::vector<std::vector<float>>(colNames.size(), std::vector<float>(numCells, ND));
-        spectralColNames[spec.prefix] = std::move(colNames);
-    }
-
-    // Experimental metrics bands setup
-    std::vector<std::string> expNames;
-    std::map<std::string, std::vector<float>> expBands;
-    if (enableExp) {
-        expNames = fusion::metrics::GetExperimentalMetricsNames();
-        for (const auto& name : expNames) {
-            expBands[name] = std::vector<float>(numCells, ND);
-        }
-    }
-    std::vector<float> surfStatsAreaRatio, surfStatsRoughness;
-    StrataRasterBands strataRasterBands;
-    std::vector<std::string> rgbStrataChannelPrefixes;
-    std::map<std::string, std::vector<std::vector<float>>> rgbStrataBands;
-
     // /gpu: sort every cell's heights on the GPU in one batch, then compute
     // the metrics below with the same code as the CPU path, minus its sort.
     // A failed GPU sort leaves each cell's own heights in place, and the CPU
     // path sorts them as usual, so /gpu never changes the results.
-    bool isElevSortedOnGpu = false;
+    isElevSortedOnGpu = false;
     if (wantGpu && fusion::cuda::IsCudaAvailable()) {
         // 1. pack the heights of all cells into one array, one run per cell
         std::vector<int64_t> cellOffsets(numCells + 1, 0);
@@ -1609,116 +1771,8 @@ int main(int argc, char* argv[]) {
 
     {
     for (size_t i = 0; i < numCells; ++i) {
-        auto& cell = grid[i];
-        if (cell.totalReturns == 0) {
-            // Nothing landed in this cell at all -- every band above
-            // already defaults to /nodata, so there's nothing further to do.
-            continue;
-        }
-
-        if (!cell.elevations.empty()) {
-            // heights sorted on the GPU, or rounded heights put in order by
-            // counting, go straight to the statistics; otherwise sort first
-            fusion::metrics::PointStatBundle bundle;
-            if (isElevSortedOnGpu) {
-                bundle = fusion::metrics::ComputePointStatBundleFromSorted(cell.elevations);
-            } else if (heightRounding.isEnabled) {
-                fusion::metrics::SortRoundedHeights(cell.elevations, heightRounding.multiplier);
-                bundle = fusion::metrics::ComputePointStatBundleFromSorted(cell.elevations);
-            } else {
-                bundle = fusion::metrics::ComputePointStatBundle(cell.elevations);
-            }
-            std::vector<float> vals = fusion::metrics::PointStatBundleAsVector(bundle);
-            for (size_t k = 0; k < vals.size(); ++k) {
-                elevBands[k][i] = vals[k];
-            }
-            elevProfileArea[i] = fusion::metrics::ComputeProfileArea(bundle);
-
-            if (enableSurfStats) {
-                surfSourceMax[i] = bundle.max;
-                surfSourceMean[i] = bundle.mean;
-            }
-
-            // item 8 cover-variant support: how many of this cell's
-            // height-filtered elevations (the only per-point elevations
-            // retained) clear the cell's own mean/mode.
-            for (float v : cell.elevations) {
-                if (v > bundle.mean) cell.returnsAboveMean++;
-                if (v > bundle.mode) cell.returnsAboveMode++;
-            }
-        } else {
-            // Points landed in this cell, but none cleared /minht -- every
-            // elev_* band is a real "no canopy height data" answer, not a
-            // "nothing here" one, so it gets /noheight rather than /nodata.
-            float NH = sentinel.noheight.value;
-            for (auto& band : elevBands) {
-                band[i] = NH;
-            }
-            elevProfileArea[i] = NH;
-        }
-
-        int denom = firstOnly ? cell.firstReturns : cell.totalReturns;
-        if (denom > 0) {
-            bandCover[i] = static_cast<float>(100.0 * cell.returnsAboveHeightCut / denom);
-        }
-        bandDensity[i] = static_cast<float>(cell.totalReturns / (cellSize * cellSize));
-
-        for (size_t rn = 0; rn < returnNumberBands.size(); ++rn) {
-            returnNumberBands[rn][i] = static_cast<float>(cell.returnNumberCounts[rn]);
-        }
-        bandAllCover[i] = static_cast<float>(100.0 * cell.returnsAboveHeightCut / cell.totalReturns);
-        if (cell.firstReturns > 0) {
-            bandAfCover[i] = static_cast<float>(100.0 * cell.returnsAboveHeightCut / cell.firstReturns);
-        }
-        bandAllAboveMean[i] = static_cast<float>(100.0 * cell.returnsAboveMean / cell.totalReturns);
-        bandAllAboveMode[i] = static_cast<float>(100.0 * cell.returnsAboveMode / cell.totalReturns);
-        if (cell.firstReturns > 0) {
-            bandAfAboveMean[i] = static_cast<float>(100.0 * cell.returnsAboveMean / cell.firstReturns);
-            bandAfAboveMode[i] = static_cast<float>(100.0 * cell.returnsAboveMode / cell.firstReturns);
-        }
-
-        if (!noIntensity) {
-            if (!cell.intensities.empty()) {
-                fusion::metrics::PointStatBundle intBundle = fusion::metrics::ComputePointStatBundle(cell.intensities);
-                std::vector<float> intVals = fusion::metrics::PointStatBundleAsVector(intBundle);
-                for (size_t k = 0; k < intVals.size(); ++k) {
-                    intBands[k][i] = intVals[k];
-                }
-            } else {
-                float NH = sentinel.noheight.value;
-                for (auto& band : intBands) {
-                    band[i] = NH;
-                }
-            }
-        }
-
-        for (const auto& prefix : spectralChannelPrefixes) {
-            const std::vector<float>* vals_ptr = SpectralValueBucket(cell, prefix);
-            auto& bands = spectralBands[prefix];
-            if (vals_ptr && !vals_ptr->empty()) {
-                fusion::metrics::PointStatBundle bundle = fusion::metrics::ComputePointStatBundle(*vals_ptr);
-                std::vector<float> vals = fusion::metrics::PointStatBundleAsVector(bundle);
-                for (size_t k = 0; k < vals.size(); ++k) {
-                    bands[k][i] = vals[k];
-                }
-            } else {
-                float NH = sentinel.noheight.value;
-                for (auto& band : bands) {
-                    band[i] = NH;
-                }
-            }
-        }
-
-        if (enableExp && !cell.cellPoints.empty()) {
-            fusion::metrics::ExperimentalMetricsOptions opts;
-            opts.minHt = minHt;
-            opts.cellSize = cellSize;
-            opts.voxelSize = voxelSize;
-            auto expRes = fusion::metrics::ComputeExperimentalMetrics(cell.cellPoints, opts);
-            auto expMap = fusion::metrics::GetExperimentalMetricsAsMap(expRes);
-            for (const auto& name : expNames) {
-                expBands[name][i] = static_cast<float>(expMap[name]);
-            }
+        if (!isCellMetricsDone[i]) {
+            computeCellMetrics(i);
         }
     }
 
@@ -1732,7 +1786,6 @@ int main(int argc, char* argv[]) {
     // in the final output; kSurfNoValue exists only so
     // ComputeSurfaceStatsGrid's single-noData contract isn't confused by
     // /nodata potentially being NaN (not reliably `==`-comparable to itself).
-    std::vector<float> surfStatsAreaRatio, surfStatsRoughness;
     if (enableSurfStats) {
         const std::vector<float>& sourceElev = (surfStatsSource == "mean") ? surfSourceMean : surfSourceMax;
         fusion::metrics::SurfaceStatsGrid surfGrid = fusion::metrics::ComputeSurfaceStatsGrid(
@@ -1747,7 +1800,6 @@ int main(int argc, char* argv[]) {
 
     // /strataraster: per-stratum bands, built the same way as in batch mode
     // (see BuildStrataRasterBands). Only built when /strataraster is set.
-    StrataRasterBands strataRasterBands;
     if (enableStrataRaster) {
         strataRasterBands = BuildStrataRasterBands(grid, numStrataBuckets, numIntStrataBuckets, cellSize,
                                                    ND, sentinel.noheight.value);
@@ -1755,8 +1807,6 @@ int main(int argc, char* argv[]) {
 
     // /rgbstrata: mean/stddev/min/max per selected spectral channel within
     // each height-stratum bucket -- [channel][bucket][statIdx][cell].
-    std::vector<std::string> rgbStrataChannelPrefixes;
-    std::map<std::string, std::vector<std::vector<float>>> rgbStrataBands; // [prefix][bucket*4 + statIdx][cell]
     if (enableRgbStrata) {
         size_t numStrataBuckets = strata.size() + 1;
         for (const auto& spec : spectralSelection.channels) {

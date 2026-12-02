@@ -176,6 +176,51 @@ private:
     double m_noDataValue;
 };
 
+// Bilinear sampling of band 1 of a source raster (such as a 15 ft DTM) at
+// every pixel center of a target grid (such as a 1 ft DSM), row by row.
+// When neither raster is rotated, a pixel's source column position depends
+// only on its target column, and its source row position only on its target
+// row, so the column terms are computed once per target column and the row
+// terms once per row (SetRow), leaving four reads and a blend per pixel.
+// Sample(col) returns exactly what GetElevation(PixelCentreX(target, col),
+// PixelCentreY(target, row), SampleMethod::Bilinear) returns, NoData
+// neighbors and edges included. For rotated rasters it uses BilinearSampler.
+class GridBilinearSampler {
+public:
+    GridBilinearSampler(const GDALRaster& source, const RasterInfo& targetInfo);
+
+    // Prepares the row terms for one target row; call before Sample()
+    void SetRow(int targetRow);
+
+    std::optional<double> Sample(int targetCol) const;
+
+private:
+    // where one target column (or row) falls in the source raster
+    struct AxisTerms {
+        bool isInRange = false;   // within one cell of the source raster
+        int index0 = 0;           // first neighbor, clamped to the raster
+        int index1 = 0;           // second neighbor, clamped to the raster
+        double weight = 0.0;      // weight of the second neighbor
+    };
+
+    // the terms GetElevation() derives from one position (column or row)
+    static AxisTerms TermsFor(double position, int size);
+
+    const GDALRaster* m_source;
+    BilinearSampler m_fallback;
+    const float* m_values;
+    int m_width;
+    int m_height;
+    bool m_hasNoData;
+    double m_noDataValue;
+    bool m_isSeparable;
+    RasterInfo m_targetInfo;
+    std::vector<double> m_targetX;
+    std::vector<AxisTerms> m_colTerms;
+    AxisTerms m_rowTerms;
+    double m_targetY = 0.0;
+};
+
 } // namespace fusion::raster
 
 #endif // FUSION_RASTER_GDALRASTER_H
