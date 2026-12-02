@@ -37,13 +37,12 @@ on each.
 | `/cellsize` | `3` | Passed on to every stage that accepts it. |
 | `/minht` | `2` | Passed on to every stage that accepts it. |
 | `/merge` | | Also merge each raster stage's tiles into one GeoTIFF, besides the virtual raster (`.vrt`). |
-| `/gpu` | | Forwarded to stages supporting GPU acceleration (`canopymodel`, `gridmetrics`). Worker threads serialize execution during GPU stages to prevent device memory contention, while CPU stages run in full multi-threaded concurrency across `/threads`. |
 
 : Options used in the `pipeline` example. {#tbl-options-pipeline}
 
 Options that belong to individual tools (`/cellsize`, `/minht`, `/class`,
-`/strata`, `/zmult`, `/zshift`, `/zmult_ground`, `/zshift_ground`, `/gpu`,
-and others) are forwarded to whichever stages accept them. When `/zmult` or
+`/strata`, `/zmult`, `/zshift`, `/zmult_ground`, `/zshift_ground`, and
+others) are forwarded to whichever stages accept them. When `/zmult` or
 `/zshift` is supplied, `pipeline` prevents double-scaling across chained
 stages: raster-input stages (`canopymaxima`, `topometrics`, `treeseg`) do
 not re-scale rasters produced earlier in the chain, point-cloud outputs
