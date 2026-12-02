@@ -20,7 +20,7 @@ namespace fusion::metrics {
 namespace {
 
 constexpr int kMultiplierMeters = 50;  // 2 cm step
-constexpr int kMultiplierFeet = 15;    // 1/15 ft step
+constexpr int kMultiplierFeet = 16;    // 1/16 ft step (8 steps per 0.5 ft mode bin)
 
 // Lowercases a string for case-insensitive comparison
 std::string ToLower(std::string text) {
@@ -129,13 +129,14 @@ void SortRoundedHeights(std::vector<float>& heights, int multiplier) {
         return;
     }
 
-    // 1. each height's step number, and the lowest and highest
+    // 1. each height's step number, and the lowest and highest; a rounded
+    //    height sits in the middle of its step, so floor() finds the step
     thread_local std::vector<int64_t> stepNumbers;
     stepNumbers.resize(numHeights);
     int64_t stepMin = INT64_MAX;
     int64_t stepMax = INT64_MIN;
     for (size_t i = 0; i < numHeights; ++i) {
-        int64_t step = std::llround(static_cast<double>(heights[i]) * multiplier);
+        int64_t step = static_cast<int64_t>(std::floor(static_cast<double>(heights[i]) * multiplier));
         stepNumbers[i] = step;
         stepMin = std::min(stepMin, step);
         stepMax = std::max(stepMax, step);
@@ -160,8 +161,8 @@ void SortRoundedHeights(std::vector<float>& heights, int multiplier) {
             if (count == 0) {
                 continue;
             }
-            double steps = static_cast<double>(stepMin + static_cast<int64_t>(k));
-            float height = static_cast<float>(steps / multiplier);
+            double stepNumber = static_cast<double>(stepMin + static_cast<int64_t>(k));
+            float height = static_cast<float>((stepNumber + 0.5) / multiplier);
             std::fill(heights.begin() + writeIdx, heights.begin() + writeIdx + count, height);
             writeIdx += count;
         }
@@ -169,7 +170,7 @@ void SortRoundedHeights(std::vector<float>& heights, int multiplier) {
         // C. sort the step numbers and write the heights back in that order
         std::sort(stepNumbers.begin(), stepNumbers.end());
         for (size_t i = 0; i < numHeights; ++i) {
-            heights[i] = static_cast<float>(static_cast<double>(stepNumbers[i]) / multiplier);
+            heights[i] = static_cast<float>((static_cast<double>(stepNumbers[i]) + 0.5) / multiplier);
         }
     }
 }
@@ -204,9 +205,10 @@ bool WriteHeightRoundingMetadata(const std::filesystem::path& metaPath, const He
         metaFile << "    \"units_source\": \"" << JsonEscape(rounding.unitsSource) << "\",\n";
         metaFile << "    \"multiplier\": " << rounding.multiplier << ",\n";
         metaFile << "    \"step\": " << stepText.str() << ",\n";
-        metaFile << "    \"rule\": \"height = round(height * " << rounding.multiplier << ") / " << rounding.multiplier
-                 << ", in output units, after /ground, /zmult, and /zshift\",\n";
+        metaFile << "    \"rule\": \"height = (floor(height * " << rounding.multiplier << ") + 0.5) / " << rounding.multiplier
+                 << ", the middle of the step the height falls in, in output units, after /ground, /zmult, and /zshift\",\n";
         metaFile << "    \"max_change_per_height\": \"half a step (" << rounding.Step() / 2.0 << " " << rounding.units << ")\",\n";
+        metaFile << "    \"mode_bins\": \"each 0.5-unit elev_mode bin is a whole number of steps, so no height changes bin and elev_mode is the same as unrounded\",\n";
         metaFile << "    \"affects\": \"the height-distribution metrics: elev_* bands and columns, elev_profile_area, allabovemean, allabovemode, afabovemean, afabovemode\",\n";
         metaFile << "    \"not_affected\": \"/minht, /heightcut, /strata, and /outlier compare unrounded heights, so canopy_cover, point_density, return counts, and stratum counts are unchanged; intensity and spectral bands are not rounded\",\n";
         metaFile << "    \"opt_out\": \"/zexact\"\n";

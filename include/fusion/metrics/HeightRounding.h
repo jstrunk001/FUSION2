@@ -9,15 +9,24 @@
 namespace fusion::metrics {
 
 // Rounds heights to a fixed step before the height-distribution metrics
-// (elev_* bands) are computed. A height h becomes round(h * multiplier) /
-// multiplier, in the output vertical units (after /ground, /zmult, and
-// /zshift):
+// (elev_* bands) are computed. A height h becomes the middle of the step it
+// falls in, (floor(h * multiplier) + 0.5) / multiplier, in the output
+// vertical units (after /ground, /zmult, and /zshift):
 //   meters: multiplier 50, a 2 cm step
-//   feet:   multiplier 15, a 1/15 ft step (about 2 cm)
-// Each height moves by at most half a step (1 cm). Rounded heights are whole
-// numbers of steps, so each cell's heights can be put in order by counting
-// how many fall on each step instead of a general sort, which is the
-// slowest part of the metric computation. /zexact turns rounding off.
+//   feet:   multiplier 16, a 1/16 ft step (about 1.9 cm)
+// Each height moves by at most half a step (1 cm). Rounded heights fall on
+// a fixed set of values, one per step, so each cell's heights can be put in
+// order by counting how many fall in each step instead of a general sort,
+// which is the slowest part of the metric computation. /zexact turns
+// rounding off.
+//
+// Why the middle of the step: elev_mode is the most common 0.5-unit bin.
+// A 0.5 m bin is exactly 25 steps of 2 cm, and a 0.5 ft bin exactly 8 steps
+// of 1/16 ft, so a step never straddles a bin edge, and moving a height to
+// the middle of its own step never moves it to another bin. The mode is
+// therefore the same as without rounding. Rounding to the nearest step
+// instead would move heights just below a bin edge onto the edge, into the
+// next bin, and could change which of two nearly tied bins is the mode.
 struct HeightRounding {
     bool isEnabled = false;
     int multiplier = 1;            // steps per output unit
@@ -25,16 +34,20 @@ struct HeightRounding {
     std::string unitsSource;       // where the units came from: "/zunits" or the CRS
     std::string disabledReason;    // why rounding is off, when it is
 
-    // The rounded height, or the height itself when rounding is off
+    // The rounded height, or the height itself when rounding is off. The
+    // step is found from the height as a float, the same value the
+    // unrounded path stores, so both put a height in the same mode bin;
+    // a float times 50 or 16 is exact in double precision.
     float Round(double height) const {
+        float heightFloat = static_cast<float>(height);
         if (!isEnabled) {
-            return static_cast<float>(height);
+            return heightFloat;
         }
-        double steps = std::llround(height * multiplier);
-        return static_cast<float>(steps / multiplier);
+        double stepNumber = std::floor(static_cast<double>(heightFloat) * multiplier);
+        return static_cast<float>((stepNumber + 0.5) / multiplier);
     }
 
-    // The step in output units (0.02 m or 1/15 ft)
+    // The step in output units (0.02 m or 1/16 ft)
     double Step() const {
         return 1.0 / multiplier;
     }
