@@ -19,7 +19,6 @@
 #include "fusion/metrics/HeightRounding.h"
 #include "fusion/metrics/SpectralChannels.h"
 #include "fusion/table/TableWriter.h"
-#include "fusion/cuda/GridMetricsCuda.h"
 
 #include <iostream>
 #include <fstream>
@@ -1010,7 +1009,6 @@ int main(int argc, char* argv[]) {
     parser.AddFlag("noraster", "Skip writing the GeoTIFF raster(s) -- only valid together with /output-table, since a run must produce at least one output");
     parser.AddFlag("nodata-as-zero", "Raster input only: count missing-data pixels (NaN or the raster's NoData value) as zero-height returns instead of skipping them -- for canopy height models where missing pixels are bare ground, so cover and density include them");
     parser.AddFlag("profile", "Report high-resolution wall-clock timing breakdown across decompression, binning, metric computation, and I/O");
-    parser.AddFlag("gpu", "Sort each cell's heights on an NVIDIA GPU (CUDA builds); results are identical to the CPU path, and runs fall back to the CPU without a GPU");
     parser.AddFlag("zexact", "Keep heights unrounded for the elev_* metrics. By default each height is set to the middle of its 2 cm (meters) or 1/16 ft (feet) step first, which moves no height by more than 1 cm, leaves elev_mode unchanged, and makes the metrics faster to compute");
     parser.AddOption("zunits", "Units of the output heights for rounding: m or ft. Default: the linear unit of the input's CRS. Needed when heights are not in that unit (for example NAIP-CHM centimeters converted with /zmult:0.01 are meters)");
 
@@ -1113,7 +1111,6 @@ int main(int argc, char* argv[]) {
     std::string outputMode = parser.GetOption("output-mode").value_or("multiband");
     bool firstOnly = parser.HasFlag("first");
     bool noIntensity = parser.HasFlag("nointensity");
-    bool wantGpu = parser.HasFlag("gpu");
 
     double outlierMin = -99999.0, outlierMax = 99999.0;
     bool hasOutlier = false;
@@ -1201,10 +1198,6 @@ int main(int argc, char* argv[]) {
                           << static_cast<int>(header.pointFormat) << " -- skipped.\n";
             }
         }
-    }
-
-    if (wantGpu && !fusion::cuda::IsCudaAvailable()) {
-        std::cout << "[GridMetrics] Notice: /gpu requested but CUDA is not available (not compiled into this build, or no NVIDIA device and driver). Sorting on the CPU.\n";
     }
 
     // Height rounding for the elev_* metrics (see HeightRounding.h): units
@@ -1317,7 +1310,6 @@ int main(int argc, char* argv[]) {
     // of cells as soon as the DSM has been read past it (banded metrics), so
     // only about one row of cells' heights is held at a time; every other
     // cell is computed in the final pass after binning.
-    bool isElevSortedOnGpu = false;
     std::vector<char> isCellMetricsDone(static_cast<size_t>(cols) * rows, 0);
     auto computeCellMetrics = [&](size_t i) {
         auto& cell = grid[i];
@@ -1328,12 +1320,10 @@ int main(int argc, char* argv[]) {
         }
 
         if (!cell.elevations.empty()) {
-            // heights sorted on the GPU, or rounded heights put in order by
-            // counting, go straight to the statistics; otherwise sort first
+            // rounded heights are put in order by counting and go straight to
+            // the statistics; unrounded heights are sorted first
             fusion::metrics::PointStatBundle bundle;
-            if (isElevSortedOnGpu) {
-                bundle = fusion::metrics::ComputePointStatBundleFromSorted(cell.elevations);
-            } else if (heightRounding.isEnabled) {
+            if (heightRounding.isEnabled) {
                 fusion::metrics::SortRoundedHeights(cell.elevations, heightRounding.multiplier);
                 bundle = fusion::metrics::ComputePointStatBundleFromSorted(cell.elevations);
             } else {
@@ -1451,9 +1441,8 @@ int main(int argc, char* argv[]) {
         fusion::raster::GridBilinearSampler gridGroundSampler(groundRaster, dsmInfo);
 
         // banded metrics: each row of cells is computed as soon as the DSM
-        // has been read past it, and its heights are freed (not with /gpu,
-        // which sorts all cells' heights in one batch after binning)
-        bool isBandedMetrics = !(wantGpu && fusion::cuda::IsCudaAvailable());
+        // has been read past it, and its heights are freed
+        bool isBandedMetrics = true;
         int nextCellRowToCompute = 0;
 
         for (int rowStart = 0; rowStart < dsmInfo.height; rowStart += blockSizeRows) {
@@ -1738,36 +1727,6 @@ int main(int argc, char* argv[]) {
     }
 
     auto tMetrics0 = std::chrono::steady_clock::now();
-
-    // /gpu: sort every cell's heights on the GPU in one batch, then compute
-    // the metrics below with the same code as the CPU path, minus its sort.
-    // A failed GPU sort leaves each cell's own heights in place, and the CPU
-    // path sorts them as usual, so /gpu never changes the results.
-    isElevSortedOnGpu = false;
-    if (wantGpu && fusion::cuda::IsCudaAvailable()) {
-        // 1. pack the heights of all cells into one array, one run per cell
-        std::vector<int64_t> cellOffsets(numCells + 1, 0);
-        for (size_t i = 0; i < numCells; ++i) {
-            cellOffsets[i + 1] = cellOffsets[i] + static_cast<int64_t>(grid[i].elevations.size());
-        }
-        std::vector<float> packedElevations(static_cast<size_t>(cellOffsets[numCells]));
-        for (size_t i = 0; i < numCells; ++i) {
-            std::copy(grid[i].elevations.begin(), grid[i].elevations.end(), packedElevations.begin() + cellOffsets[i]);
-        }
-
-        // 2. sort each cell's run on the GPU
-        isElevSortedOnGpu = fusion::cuda::SortSegmentsOnGpu(packedElevations, cellOffsets);
-
-        // 3. copy the sorted heights back into their cells
-        if (isElevSortedOnGpu) {
-            for (size_t i = 0; i < numCells; ++i) {
-                std::copy(packedElevations.begin() + cellOffsets[i], packedElevations.begin() + cellOffsets[i + 1], grid[i].elevations.begin());
-            }
-            std::cout << "[GridMetrics] Sorted " << packedElevations.size() << " heights in " << numCells << " cells on the GPU.\n";
-        } else {
-            std::cout << "[GridMetrics] Notice: GPU sort failed. Sorting on the CPU.\n";
-        }
-    }
 
     {
     for (size_t i = 0; i < numCells; ++i) {
