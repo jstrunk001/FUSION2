@@ -1042,7 +1042,8 @@ matters most. ZSTD level 1 with a predictor does well on both for NAIP-CHM.
   so the comparison with the GPU is unchanged.
 - The compression test used two tiles per dataset. Decode times are from
   QGIS's GDAL 3.8.3, not FUSION2's GDAL 3.12.4; on the types both can read,
-  the read times agree within about 10%.
+  `gridmetrics`' read stage was 7 to 18% faster than QGIS's GDAL decode of
+  the same file.
 
 # Tests behind this report
 

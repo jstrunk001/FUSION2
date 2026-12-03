@@ -4217,7 +4217,7 @@ Figure 8: File size against one-thread decode time for each compression type, b
 <li>The GPU tests used one card (Quadro RTX 5000, PCIe 3.0). A newer card would run the metric step faster but would not change the conclusion after rounding, since that step is now cheap on the CPU.</li>
 <li>The rounding characterization covers 12 NAIP-CHM tiles, 2 DSM tiles, and 1 point cloud, all from 2023.</li>
 <li><a href="#tbl-gpu-after" class="quarto-xref">Table 4</a> was measured with the first version of rounding (to the nearest step); the current mid-step version uses the same counting method, so the comparison with the GPU is unchanged.</li>
-<li>The compression test used two tiles per dataset. Decode times are from QGIS’s GDAL 3.8.3, not FUSION2’s GDAL 3.12.4; on the types both can read, the read times agree within about 10%.</li>
+<li>The compression test used two tiles per dataset. Decode times are from QGIS’s GDAL 3.8.3, not FUSION2’s GDAL 3.12.4; on the types both can read, <code>gridmetrics</code>’ read stage was 7 to 18% faster than QGIS’s GDAL decode of the same file.</li>
 </ul>
 </section>
 <section id="tests-behind-this-report" class="level1" data-number="9">
