@@ -1,0 +1,2 @@
+"file","version","base_name","version_suffix","exist","id","date","npad","pad","markerVS","markerDT","sep","note"
+"tests/R/output/integer_heights_banding_summary.csv","tests/R/output/integer_heights_banding_summary.csv/integer_heights_banding_summary_VS001_20261202235533.csv","integer_heights_banding_summary.csv","/_VS001_20261202235533",FALSE,1,"20261202235533",3,"0","VS","","_","banded metrics and row-column ground lookups vs rounded and release builds"

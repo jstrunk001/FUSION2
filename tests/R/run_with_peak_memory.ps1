@@ -19,6 +19,10 @@ $argumentText = ($ToolArguments | ForEach-Object { if ($_ -match '\s') { '"' + $
 $process = Start-Process -FilePath $ExePath -ArgumentList $argumentText -NoNewWindow -PassThru `
     -RedirectStandardOutput $OutputLogPath -RedirectStandardError "$OutputLogPath.err"
 
+#    - open the process handle now: without it, Windows PowerShell 5.1 loses
+#      the exit code of a process started with -PassThru, and ExitCode is blank
+$processHandle = $process.Handle
+
 # 2. sample the peak working set until the program exits
 $peakBytes = 0
 while (-not $process.HasExited) {

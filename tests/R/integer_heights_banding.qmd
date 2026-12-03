@@ -249,7 +249,12 @@ Three repeats per job, the four setups in turn within each repeat.
         dt_runs = data.table::rbindlist(list_run_rows, fill = TRUE)
 
     # Validation 1 (STOP). confirm every run finished and reported its peak memory and stage times
-        dt_bad_runs = dt_runs[exit_status != 0 | is.na(peak_mb) | is.na(total_seconds)]
+        dt_bad_runs = dt_runs[
+            is.na(exit_status) |
+            exit_status != 0 |
+            is.na(peak_mb) |
+            is.na(total_seconds)
+        ]
         if(nrow(dt_bad_runs) > 0){
             print(dt_bad_runs)
             stop("A run failed, or its peak memory or stage times were not read.")
