@@ -56,8 +56,7 @@ Sets the build, the inputs, and the outputs.
         dir.create(dir_dtm_vrt, recursive = TRUE, showWarnings = FALSE)
 
         # D. how many processes run at once in each batch
-        #    (64 failed: a worker R session could not load terra.dll with 64 R sessions plus 64
-        #    gridmetrics processes open, so 48 is the largest batch tested)
+        #    (48 at most, to stay well inside the Windows session's process resources)
         n_workers_tested = c(1, 4, 8, 16, 24, 32, 48)
 
         # E. each cached batch repeats the tile list until there are at least this many tiles per process,
@@ -74,8 +73,9 @@ Sets the build, the inputs, and the outputs.
 
 # Step 2: Define helper functions
 
-One helper reads the /profile stage times, one runs gridmetrics on one tile,
-and one runs a whole list of tiles with a given number of processes at once.
+One helper reads the /profile stage times, one starts gridmetrics on one
+tile, and one runs a whole list of tiles with a given number of processes at
+once, starting a new tile whenever one finishes.
 
 ```{r, helpers, eval=T}
 
@@ -100,10 +100,13 @@ and one runs a whole list of tiles with a given number of processes at once.
             data.table::as.data.table(list_stage_seconds)
         }
 
-    # 2. define the function that runs gridmetrics on one tile and returns its exit status and stage times
-        fn_run_tile = function(
-            path_exe
-            , path_input
+    # 2. define the function that starts gridmetrics on one tile without waiting for it
+    #    (this R session starts every tool process itself, so a batch of n processes
+    #    is n gridmetrics processes and nothing else; an earlier version used one R
+    #    worker session per process, and 64 R sessions plus 64 tool processes ran
+    #    the Windows session out of process resources)
+        fn_start_tile = function(
+            path_input
             , options_tool
             , dir_run_out
         ){
@@ -112,24 +115,19 @@ and one runs a whole list of tiles with a given number of processes at once.
             dir.create(dir_run_out, recursive = TRUE, showWarnings = FALSE)
             path_log = file.path(dir_run_out, "run_log.txt")
             args_tool = c(
-                shQuote(path_input, type = "cmd")
+                path_input
                 , strsplit(options_tool, " ")[[1]]
                 , "/profile"
-                , shQuote(paste0("/outdir:", dir_run_out), type = "cmd")
+                , paste0("/outdir:", dir_run_out)
             )
 
-            # B. run it, with its console output going to the log
-            exit_status = system2(
-                path_exe
+            # B. start the process with its console output going to the log
+            processx::process$new(
+                path_gridmetrics
                 , args_tool
                 , stdout = path_log
                 , stderr = paste0(path_log, ".err")
             )
-
-            # C. the exit status and the stage times
-            lines_tool_output = readLines(path_log, warn = FALSE)
-            dt_status_row = data.table::data.table(exit_status = exit_status)
-            cbind(dt_status_row, fn_parse_profile(lines_tool_output))
         }
 
     # 3. define the function that runs a list of tiles with n processes at once and times the whole batch
@@ -140,33 +138,53 @@ and one runs a whole list of tiles with a given number of processes at once.
             , label_batch
         ){
 
-            # A. start the worker sessions before the clock starts
-            future::plan(future::multisession, workers = n_workers)
+            # A. one slot per running process, and a record of each tile's exit status
+            n_jobs = nrow(dt_batch_jobs)
+            list_running = list()
+            exit_status_jobs = rep(NA_integer_, n_jobs)
+            next_job_i = 1
 
-            # B. run every tile; each tile is its own task, so a free worker takes the next tile
+            # B. keep n processes running until every tile is done; a free slot takes the next tile
             time_start = proc.time()[["elapsed"]]
-            list_tile_rows = furrr::future_map(
-                1:nrow(dt_batch_jobs)
-                , function(job_i){
-                    dt_job_row = dt_batch_jobs[job_i]
-                    dir_run_out = file.path(dir_throughput, label_batch, dt_job_row$job)
-                    dt_tile_row = fn_run_tile(
-                        path_gridmetrics
-                        , dt_job_row$path_input
-                        , dt_job_row$options
+            while(next_job_i <= n_jobs || length(list_running) > 0){
+
+                # start tiles while there are free slots
+                while(next_job_i <= n_jobs && length(list_running) < n_workers){
+                    dir_run_out = file.path(dir_throughput, label_batch, dt_batch_jobs$job[next_job_i])
+                    process_tile = fn_start_tile(
+                        dt_batch_jobs$path_input[next_job_i]
+                        , dt_batch_jobs$options[next_job_i]
                         , dir_run_out
                     )
-                    cbind(dt_job_row[, .(dataset, job, n_pixels)], dt_tile_row)
+                    list_running[[as.character(next_job_i)]] = process_tile
+                    next_job_i = next_job_i + 1
                 }
-                , .options = furrr::furrr_options(
-                    scheduling = Inf
-                    , packages = "data.table"
-                )
-            )
+
+                # record and remove the processes that have finished
+                for(running_key in names(list_running)){
+                    process_tile = list_running[[running_key]]
+                    if(!process_tile$is_alive()){
+                        exit_status_jobs[as.integer(running_key)] = process_tile$get_exit_status()
+                        list_running[[running_key]] = NULL
+                    }
+                }
+                Sys.sleep(0.05)
+            }
             seconds_batch = proc.time()[["elapsed"]] - time_start
 
-            # C. close the worker sessions
-            future::plan(future::sequential)
+            # C. each tile's stage times from its log
+            list_tile_rows = list()
+            for(job_i in 1:n_jobs){
+                path_log = file.path(dir_throughput, label_batch, dt_batch_jobs$job[job_i], "run_log.txt")
+                lines_tool_output = readLines(path_log, warn = FALSE)
+                dt_tile_row = data.table::data.table(
+                    dataset = dt_batch_jobs$dataset[job_i]
+                    , job = dt_batch_jobs$job[job_i]
+                    , n_pixels = dt_batch_jobs$n_pixels[job_i]
+                    , exit_status = exit_status_jobs[job_i]
+                )
+                list_tile_rows[[job_i]] = cbind(dt_tile_row, fn_parse_profile(lines_tool_output))
+            }
 
             # D. one row per tile, with the batch's elapsed time
             dt_tile_rows = data.table::rbindlist(list_tile_rows)
