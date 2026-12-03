@@ -1,0 +1,697 @@
+---
+title: "gridmetrics speed: height rounding, banded metrics, and the GPU"
+subtitle: "FUSION2 branch integer-heights"
+author: "Jacob Strunk"
+date: 2026-12-03
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-location: left
+    toc-depth: 2
+    number-sections: true
+    embed-resources: true
+    fig-dpi: 150
+    include-after-body: list_of_figures_pane.html
+    include-in-header:
+      text: |
+        <style>
+          body { font-size: 1.02rem; line-height: 1.6; }
+          h1.title { font-weight: 600; letter-spacing: -0.01em; }
+          h2 { margin-top: 2.2rem; padding-bottom: 0.3rem; border-bottom: 1px solid #e3e3e3; }
+          .table { font-size: 0.92rem; }
+          .callout { font-size: 0.97rem; }
+          figcaption, .figure-caption, caption { color: #555; font-size: 0.92rem; }
+        </style>
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r, setup, eval=T}
+
+    # 1. load packages
+
+        library(data.table)
+        library(ggplot2)
+
+    # 2. set the result folder, the labels, and the colors
+
+        # A. benchmark tables written by tests/R/*.qmd through RForInvt::file_version()
+        dir_results = file.path("..", "..", "tests", "R", "output")
+
+        # B. display names of the builds and datasets
+        labels_build = c(
+            release_cpu = "release"
+            , rounded_cpu = "rounded"
+            , banded_cpu = "banded"
+            , banded_cpu_zexact = "banded, /zexact"
+        )
+        labels_dataset = c(
+            naipchm = "NAIP-CHM"
+            , naip3d_dsm = "NAIP3D DSM"
+            , naip3d_laz = "NAIP3D point cloud"
+        )
+
+        # C. one fixed color per build, used in every figure
+        colors_build = c(
+            "release" = "#257de0"
+            , "rounded" = "#f47230"
+            , "banded" = "#00b894"
+            , "banded, /zexact" = "#f2a600"
+        )
+
+```
+
+```{r, helpers, eval=T}
+
+    # 1. define the function that reads the latest version of a result table
+    #    (the highest _VSnnn file in the table's folder; read directly rather than
+    #    through RForInvt::file_version(), which rewrites the folder's _tracking.csv)
+        fn_read_latest = function(name_table){
+
+            # A. every version of the table, newest last
+            paths_versions = sort(list.files(file.path(dir_results, name_table), pattern = "_VS[0-9]+_.*\\.csv$", full.names = TRUE))
+
+            # B. read the newest
+            path_latest = paths_versions[length(paths_versions)]
+            data.table::fread(path_latest)
+        }
+
+    # 2. define the plot theme shared by every figure: light grid, no minor lines
+        fn_theme_report = function(){
+            theme_minimal(base_size = 12) +
+                theme(
+                    panel.grid.minor = element_blank()
+                    , panel.grid.major.y = element_blank()
+                    , strip.text = element_text(face = "bold", hjust = 0)
+                    , legend.position = "top"
+                    , legend.justification = "left"
+                    , plot.margin = margin(5, 15, 5, 5)
+                )
+        }
+
+    # 3. define the function that formats seconds for labels
+        fn_format_seconds = function(seconds){
+            paste0(formatC(seconds, format = "f", digits = 1), " s")
+        }
+
+```
+
+```{r, data_banding, eval=T}
+
+    # 1. read the banding benchmark runs and take the median of the repeats per tile and build
+
+        # A. runs
+        dt_banding_runs = fn_read_latest("integer_heights_banding_runs.csv")
+
+        # B. median per tile and build
+        dt_tile_medians = dt_banding_runs[
+            , .(
+                total_seconds = median(total_seconds)
+                , read_seconds = median(read_seconds)
+                , binning_seconds = median(binning_seconds)
+                , metrics_seconds = median(metrics_seconds)
+                , write_seconds = median(write_seconds)
+                , peak_mb = median(peak_mb)
+            )
+            , by = .(dataset, job, setup)
+        ]
+
+    # 2. sum the tiles of each dataset and compute the speed-up against the release build
+
+        # A. totals per dataset and build
+        dt_build_totals = dt_tile_medians[
+            , .(
+                n_tile = .N
+                , total_seconds = sum(total_seconds)
+                , read_seconds = sum(read_seconds)
+                , binning_seconds = sum(binning_seconds)
+                , metrics_seconds = sum(metrics_seconds)
+                , write_seconds = sum(write_seconds)
+                , median_peak_mb = median(peak_mb)
+                , max_peak_mb = max(peak_mb)
+            )
+            , by = .(dataset, setup)
+        ]
+
+        # B. the release build's time as the reference
+        dt_release_seconds = dt_build_totals[setup == "release_cpu", .(dataset, release_seconds = total_seconds)]
+        dt_build_speedup = merge(dt_build_totals, dt_release_seconds, by = "dataset")
+        dt_build_speedup[, speedup := release_seconds / total_seconds]
+
+        # C. display names in a fixed order
+        dt_build_speedup[, build := factor(labels_build[setup], levels = labels_build)]
+        dt_build_speedup[, dataset_name := factor(labels_dataset[dataset], levels = labels_dataset)]
+        dt_tile_medians[, build := factor(labels_build[setup], levels = labels_build)]
+        dt_tile_medians[, dataset_name := factor(labels_dataset[dataset], levels = labels_dataset)]
+
+    # Validation 2 (STOP). confirm every dataset has all four builds
+        if(nrow(dt_build_speedup) != 4 * length(unique(dt_build_speedup$dataset))){
+            stop("A dataset is missing a build in the banding benchmark.")
+        }
+
+```
+
+::: {.callout-note appearance="simple"}
+**Setup.** Builds compared: *release* (`master`), *rounded* (height rounding
+only), and *banded* (height rounding plus banded metrics, the current
+branch), the last also run with `/zexact`. Machine: two Intel Xeon Gold 6252
+processors (96 logical processors) and one NVIDIA Quadro RTX 5000 (16 GB,
+PCIe 3.0 x16). Times are the program's own stage timings, the median of 3
+repeats per tile, one process at a time.
+:::
+
+# Summary
+
+- `gridmetrics` on the current branch is 1.37 times faster than the release
+  build on 12 NAIP-CHM tiles and 2.48 times faster on 2 NAIP3D DSM tiles
+  (@fig-build-times, @tbl-build-summary). On large NAIP-CHM tiles it needs
+  283 MB of memory at most, against 729 MB for the release build
+  (@fig-peak-memory).
+- Two separate changes produce this. **Height rounding** changes the heights
+  the metrics are computed from, by at most 1 cm, and makes the metrics much
+  cheaper to compute. **Banded metrics** change only the order of the work
+  and produce output identical to the bit; they cut memory and save a
+  little more time.
+- The CUDA (GPU) versions of `gridmetrics` and `canopymodel` produced output
+  identical to the CPU, and before rounding they ran the metric step of
+  large NAIP-CHM tiles 2.2 to 2.9 times faster (@fig-gpu-ratio). Height
+  rounding removed the step the GPU was accelerating, after which the GPU
+  build was no faster than the CPU build (@tbl-gpu-after). The GPU code was
+  removed from the main build and kept on the `gpu-cuda` branch.
+- Decompressing the NAIP-CHM tiles (DEFLATE) takes about 1.0 s of a 5.05 s
+  run on a large tile, 20% (@fig-deflate). GPU decompression could remove
+  at most that part on its own. A GPU is more likely to pay off only if
+  decompression, binning, and metrics all run on it together, for many
+  tiles processed at once, and only if the disk can deliver the data fast
+  enough. That has not been measured yet.
+
+# Rounding and banding: what each one does
+
+The two changes are independent. Rounding changes *what* is computed;
+banding changes *when* it is computed and how long the data are kept.
+
+## Height rounding (default; `/zexact` turns it off)
+
+Every height is moved to the middle of its 2 cm step (coordinate systems in
+meters) or 1/16 ft step (in feet) before metrics are computed. A height of
+12.347 m becomes 12.35 m; any height from 12.34 m up to, but not including,
+12.36 m becomes 12.35 m. No height moves by more than 1 cm.
+
+**Why this is faster.** To compute percentiles, the median, and the
+L-moments, each cell's heights have to be put in order. In general that
+means a comparison sort, whose cost grows faster than the number of heights.
+Once the heights are whole numbers of steps, the program can instead count
+how many heights fall on each step and read the order straight off the
+counts (a counting sort), like sorting coins by dropping each into the slot
+for its value instead of comparing coins with one another. On NAIP-CHM this
+cut the metric step from 20.3 s to 7.4 s over 12 tiles (@fig-stage-times).
+
+**What changes in the output.** The height statistics move by less than
+half a step, and the shape statistics (skewness, kurtosis, L-moment ratios)
+change slightly (@tbl-rounding-changes). The mode, cover, density, and
+count bands do not change. Rounding to the *middle* of a step, rather than
+to the nearest step, is what keeps `elev_mode` unchanged: its 0.5 unit bins
+are a whole number of steps wide, so every height stays in its original
+bin. A `<name>_gridmetrics_meta.json` file beside each output records the
+rule, the step, and how to turn it off.
+
+## Banded metrics (always on; output unchanged)
+
+`gridmetrics` reads a raster from top to bottom and drops each pixel's
+height into the list of the output cell it falls in. In the release build,
+every cell's list was kept until the whole tile had been read, and only
+then were the metrics computed: for a large NAIP-CHM tile, about 107
+million heights held at once.
+
+With banding, as soon as the reading has moved past the last raster row of
+a row of output cells, those cells cannot receive any more heights, so
+their metrics are computed right away and their lists freed. At any moment
+only about one row of output cells is held in memory. The heights and the
+arithmetic are the same, so the output is identical to the bit: all 1,596
+band comparisons in the benchmark matched exactly, with and without
+`/zexact`.
+
+Peak memory on large NAIP-CHM tiles fell from 729 MB to 283 MB, and on the
+larger DSM tile from 1,237 MB to 806 MB (@fig-peak-memory). Binning also
+became faster, about 18% on the large NAIP-CHM tiles, most likely because a
+smaller working set stays in the processor's cache. On small tiles peak
+memory rose by about 8 MB, the cost of tracking which rows are complete.
+For many tiles run in parallel, memory per process sets how many processes
+fit on the machine: 96 processes at 729 MB need about 70 GB, at 283 MB
+about 27 GB.
+
+## The two together
+
+```{r, fig-build-times, eval=T, fig.cap="Summed time over the tiles of each dataset, by build. Labels give the time and the speed-up against the release build.", fig.width=8, fig.height=4.6}
+
+    # 1. bars of total time per build, one panel per dataset, labelled with time and speed-up
+
+        # A. label text
+        dt_build_speedup[, label_time := paste0(fn_format_seconds(total_seconds), "  (", formatC(speedup, format = "f", digits = 2), "x)")]
+
+        # B. the plot
+        plot_build_times = ggplot(dt_build_speedup, aes(x = total_seconds, y = build, fill = build)) +
+            geom_col(width = 0.62) +
+            geom_text(aes(label = label_time), hjust = -0.08, size = 3.4, color = "#333333") +
+            facet_wrap(~dataset_name, ncol = 1, scales = "free") +
+            scale_fill_manual(values = colors_build, guide = "none") +
+            scale_x_continuous(expand = expansion(mult = c(0, 0.32))) +
+            scale_y_discrete(limits = rev) +
+            labs(x = "Time summed over tiles (s)", y = NULL) +
+            fn_theme_report()
+        plot_build_times
+
+```
+
+```{r, tbl-build-summary, eval=T, `tbl-cap`="Time and peak memory by dataset and build. Time is summed over the tiles of each dataset; peak memory is per process."}
+
+    # 1. table of time, speed-up, and peak memory
+        dt_build_table = dt_build_speedup[order(dataset_name, build)]
+        dt_build_table_print = dt_build_table[
+            , .(
+                Dataset = as.character(dataset_name)
+                , Tiles = n_tile
+                , Build = as.character(build)
+                , `Time (s)` = round(total_seconds, 1)
+                , `Speed-up` = round(speedup, 2)
+                , `Median peak (MB)` = round(median_peak_mb)
+                , `Largest peak (MB)` = round(max_peak_mb)
+            )
+        ]
+        knitr::kable(dt_build_table_print, format.args = list(big.mark = ","))
+
+```
+
+```{r, fig-stage-times, eval=T, fig.cap="Where the time goes on NAIP-CHM: each stage summed over the 12 tiles, by build. Rounding shrinks the metric step; banding shortens binning.", fig.width=8, fig.height=4.2}
+
+    # 1. stage times of the NAIP-CHM builds, side by side per stage
+
+        # A. long table of the four stages
+        dt_naipchm_stages = data.table::melt(
+            dt_build_speedup[dataset == "naipchm"]
+            , id.vars = "build"
+            , measure.vars = c("read_seconds", "binning_seconds", "metrics_seconds", "write_seconds")
+            , variable.name = "stage"
+            , value.name = "seconds"
+        )
+        labels_stage = c(
+            read_seconds = "Read and decompress"
+            , binning_seconds = "Binning"
+            , metrics_seconds = "Metrics"
+            , write_seconds = "Write"
+        )
+        dt_naipchm_stages[, stage_name := factor(labels_stage[as.character(stage)], levels = labels_stage)]
+
+        # B. the plot
+        plot_stage_times = ggplot(dt_naipchm_stages, aes(x = stage_name, y = seconds, fill = build)) +
+            geom_col(position = position_dodge(width = 0.8), width = 0.74, color = "white", linewidth = 0.6) +
+            geom_text(
+                aes(label = formatC(seconds, format = "f", digits = 1))
+                , position = position_dodge(width = 0.8)
+                , vjust = -0.5
+                , size = 3
+                , color = "#333333"
+            ) +
+            scale_fill_manual(values = colors_build, name = NULL) +
+            scale_y_continuous(expand = expansion(mult = c(0, 0.1))) +
+            labs(x = NULL, y = "Seconds, summed over 12 tiles") +
+            fn_theme_report() +
+            theme(panel.grid.major.x = element_blank(), panel.grid.major.y = element_line(color = "#ececec"))
+        plot_stage_times
+
+```
+
+```{r, fig-peak-memory, eval=T, fig.cap="Peak memory of each tile, release build against banded build. Tiles are ordered by the release build's peak.", fig.width=8, fig.height=4.4}
+
+    # 1. peak memory per tile for the release and banded builds
+
+        # A. the two builds, tiles ordered by the release peak
+        dt_peak_tiles = dt_tile_medians[setup %in% c("release_cpu", "banded_cpu")]
+        dt_release_order = dt_peak_tiles[setup == "release_cpu"][order(dataset, peak_mb)]
+        dt_peak_tiles[, tile := factor(job, levels = dt_release_order$job)]
+        dt_peak_tiles[, build := droplevels(build)]
+
+        # B. the plot
+        plot_peak_memory = ggplot(dt_peak_tiles, aes(x = tile, y = peak_mb, color = build, group = build)) +
+            geom_line(linewidth = 0.7, alpha = 0.6) +
+            geom_point(size = 2.8) +
+            facet_grid(~dataset_name, scales = "free_x", space = "free_x") +
+            scale_color_manual(values = colors_build, name = NULL) +
+            scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.06))) +
+            labs(x = "Tile", y = "Peak memory (MB)") +
+            fn_theme_report() +
+            theme(
+                axis.text.x = element_text(angle = 45, hjust = 1, size = 8)
+                , panel.grid.major.y = element_line(color = "#ececec")
+                , panel.grid.major.x = element_blank()
+            )
+        plot_peak_memory
+
+```
+
+The DSM speed-up is larger because those runs also look up a ground height
+for every pixel. The branch replaced the general lookup with one that works
+out the interpolation weights once per raster row and once per column,
+which is why the DSM runs stay 1.65 times faster under `/zexact`.
+
+```{r, tbl-rounding-changes, eval=T, `tbl-cap`="The three bands most changed by rounding in each dataset, compared cell by cell with unrounded output (12 NAIP-CHM tiles, 2 NAIP3D DSM tiles, 1 NAIP3D point cloud). Change as % of spread is the mean absolute change divided by the band's standard deviation across cells."}
+
+    # 1. the three most changed bands per dataset
+
+        # A. characterization table
+        dt_rounding_changes = fn_read_latest("integer_heights_output_changes.csv")
+
+        # B. top three per dataset by change relative to spread
+        dt_top_changes = dt_rounding_changes[pct_cells_changed > 0][order(dataset, -mean_change_pct_of_sd)][, head(.SD, 3), by = dataset]
+        dt_top_changes[, dataset_name := factor(labels_dataset[dataset], levels = labels_dataset)]
+
+        # C. printed table
+        dt_top_changes_print = dt_top_changes[
+            order(dataset_name)
+            , .(
+                Dataset = as.character(dataset_name)
+                , Band = paste0("`", band, "`")
+                , `Cells changed (%)` = round(pct_cells_changed, 1)
+                , `Change as % of spread` = round(mean_change_pct_of_sd, 2)
+                , Correlation = round(correlation, 4)
+            )
+        ]
+        knitr::kable(dt_top_changes_print)
+
+```
+
+In all three datasets, `elev_mode`, the cover bands, `point_density`, and
+the return counts are unchanged in every cell. The full table is in
+`tests/R/output/integer_heights_output_changes.csv/`.
+
+# GPU findings
+
+## What was built and tested
+
+- A static CUDA 13.5 build targeting the Quadro RTX 5000.
+- `gridmetrics /gpu` sorted every cell's heights on the GPU, the step that
+  dominated the metric time before rounding. `canopymodel /gpu` found the
+  highest point in each cell and applied the smoothing filter on the GPU.
+- Testing found and fixed several GPU bugs: a sign error in the ground
+  lookup, an incorrect floating-point comparison in the highest-point
+  search, and a different summation order in smoothing. After the fixes the
+  GPU output matched the CPU exactly in all 18 comparisons
+  (@tbl-gpu-before), including a 126.9 million cell canopy model.
+
+## Speed before rounding
+
+```{r, fig-gpu-ratio, eval=T, fig.cap="GPU speed-up on 12 NAIP-CHM tiles before height rounding (CPU time divided by GPU time; above 1 means the GPU was faster), for the whole run and for the metric step alone.", fig.width=8, fig.height=4.2}
+
+    # 1. GPU speed-up against tile size
+
+        # A. tile table, long form with one row per measure
+        dt_gpu_tiles = fn_read_latest("gpu_speedup_naipchm_tiles.csv")
+        dt_gpu_ratios = data.table::melt(
+            dt_gpu_tiles
+            , id.vars = "size_mb"
+            , measure.vars = c("elapsed_cpu_to_gpu", "metrics_cpu_to_gpu")
+            , variable.name = "measure"
+            , value.name = "ratio"
+        )
+        labels_measure = c(
+            elapsed_cpu_to_gpu = "whole run"
+            , metrics_cpu_to_gpu = "metric step"
+        )
+        dt_gpu_ratios[, measure_name := factor(labels_measure[as.character(measure)], levels = labels_measure)]
+
+        # B. the plot
+        plot_gpu_ratio = ggplot(dt_gpu_ratios, aes(x = size_mb, y = ratio, color = measure_name)) +
+            geom_hline(yintercept = 1, color = "#888888", linewidth = 0.5, linetype = "dashed") +
+            geom_line(linewidth = 0.7) +
+            geom_point(size = 2.8) +
+            annotate(
+                "text"
+                , x = max(dt_gpu_ratios$size_mb)
+                , y = 0.9
+                , label = "below this line the GPU was slower"
+                , hjust = 1
+                , size = 3.2
+                , color = "#666666"
+            ) +
+            scale_color_manual(values = c("whole run" = "#257de0", "metric step" = "#f47230"), name = NULL) +
+            scale_x_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.04))) +
+            scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.06))) +
+            labs(x = "Tile file size (MB)", y = "CPU time / GPU time") +
+            fn_theme_report() +
+            theme(panel.grid.major.y = element_line(color = "#ececec"))
+        plot_gpu_ratio
+
+```
+
+- The GPU was slower on 4 of the 7 tiles up to 80 MB. Starting the GPU and
+  moving data to it costs a fixed amount of time per run, which a small
+  tile cannot win back.
+- On the 5 tiles of 120 MB and more, the whole run was 1.40 to 1.63 times
+  faster and the metric step 2.2 to 2.9 times faster. Reading and binning,
+  which stayed on the CPU, were unchanged.
+- Across the other inputs (@tbl-gpu-before) the GPU ranged from 0.82 to
+  1.96 times the CPU's speed. For `canopymodel` on the point cloud it was
+  1.08 to 1.32 times faster: most of its 65 to 95 s is reading and
+  decompressing the LAZ file, which the GPU did not touch.
+
+```{r, tbl-gpu-before, eval=T, `tbl-cap`="GPU against CPU before height rounding, release build with the GPU fixes, one process at a time. Every comparison matched the CPU output exactly."}
+
+    # 1. the GPU-versus-CPU check table
+        dt_gpu_check = fn_read_latest("gpu_vs_cpu_naip_check.csv")
+        dt_gpu_check_print = dt_gpu_check[
+            , .(
+                Tool = tool
+                , Input = sub("\\.(tif|laz)$", "", input)
+                , Setting = gsub("_", " ", setting)
+                , `CPU (s)` = cpu_seconds
+                , `GPU (s)` = gpu_seconds
+                , Ratio = cpu_to_gpu_ratio
+                , Identical = data.table::fifelse(is_match & max_abs_diff == 0, "yes", "no")
+            )
+        ]
+        knitr::kable(dt_gpu_check_print)
+
+```
+
+## After height rounding
+
+Rounding replaced the comparison sort with counting, which the CPU does in
+about the time the GPU took to sort. After that, every part of the run the
+GPU sped up was already cheap on the CPU (@tbl-gpu-after).
+
+```{r, tbl-gpu-after, eval=T, `tbl-cap`="Summed time with and without /gpu, before and after height rounding (12 NAIP-CHM tiles, 2 NAIP3D DSM tiles, 1 NAIP3D point cloud; elapsed time, median of repeats)."}
+
+    # 1. the four CPU and GPU setups of the integer-heights benchmark
+
+        # A. summary table
+        dt_speedup_summary = fn_read_latest("integer_heights_speedup_summary.csv")
+        labels_gpu_setup = c(
+            baseline_cpu = "release, CPU"
+            , baseline_gpu = "release, /gpu"
+            , new_cpu = "rounded, CPU"
+            , new_gpu = "rounded, /gpu"
+        )
+        dt_gpu_after = dt_speedup_summary[setup %in% names(labels_gpu_setup)]
+
+        # B. one column per setup
+        dt_gpu_after[, setup_name := factor(labels_gpu_setup[setup], levels = labels_gpu_setup)]
+        dt_gpu_after[, dataset_name := factor(labels_dataset[dataset], levels = labels_dataset)]
+        dt_gpu_after_wide = data.table::dcast(dt_gpu_after, dataset_name ~ setup_name, value.var = "elapsed_seconds")
+        cols_seconds = as.character(labels_gpu_setup)
+        dt_gpu_after_wide[, (cols_seconds) := lapply(.SD, round, 1), .SDcols = cols_seconds]
+        data.table::setnames(dt_gpu_after_wide, "dataset_name", "Dataset")
+        knitr::kable(dt_gpu_after_wide)
+
+```
+
+## Decision
+
+The GPU build added a CUDA installation, a larger and more complex build,
+and a lock in `pipeline` that let only one GPU stage run at a time, for no
+gain. The CUDA code, the `/gpu` options, the CMake CUDA section, and the
+CUDA detection in `build.ps1` were removed from the main build, which is
+now MSVC with vcpkg static libraries, CPU only. Everything is kept on the
+`gpu-cuda` branch (commit `77bbc82`, the release build with all GPU fixes).
+
+## Comparison with the Julia GPU investigation
+
+The Julia investigation reported a 119 times GPU speed-up, measured against
+R and `terra` at about 2 million pixels per second. Its GPU production path
+ran at 24.4 million pixels per second. The current `gridmetrics` processes
+the large NAIP-CHM tile of @fig-deflate (107.5 million pixels) in 5.05 s on
+one processor thread, including reading and decompression: 21 million
+pixels per second, or about 27 million without decompression. Most of the
+Julia speed-up came from a slow starting point; against a fast CPU program
+there was little left for the GPU to remove.
+
+# Where the time goes now
+
+```{r, data_deflate, eval=T}
+
+    # 1. stage times of the banded build on tile m_4709002_se_15 (107.5 million pixels), stored DEFLATE
+    #    against an uncompressed copy; three gridmetrics /profile runs each, 2026-12-03, file in the
+    #    operating system's cache
+        dt_deflate_runs = data.table::data.table(
+            storage = rep(c("DEFLATE (as stored)", "uncompressed copy"), each = 3)
+            , read_seconds = c(1.199, 1.197, 1.162, 0.203, 0.194, 0.196)
+            , binning_seconds = c(1.851, 1.832, 1.790, 1.862, 1.802, 1.799)
+            , metrics_seconds = c(1.782, 1.764, 1.751, 1.789, 1.739, 1.773)
+            , total_seconds = c(5.107, 5.070, 4.975, 4.127, 4.013, 4.040)
+        )
+
+    # 2. median per storage and stage
+        dt_deflate_medians = dt_deflate_runs[, lapply(.SD, median), by = storage]
+        dt_deflate_medians[, other_seconds := total_seconds - read_seconds - binning_seconds - metrics_seconds]
+
+```
+
+```{r, fig-deflate, eval=T, fig.cap="Stage times of one large NAIP-CHM tile (107.5 million pixels), as stored with DEFLATE and as an uncompressed copy (median of 3 runs). Decompression is the difference in the read stage.", fig.width=8, fig.height=3.6}
+
+    # 1. stage times side by side for the two storage forms
+
+        # A. long table
+        dt_deflate_long = data.table::melt(
+            dt_deflate_medians
+            , id.vars = "storage"
+            , measure.vars = c("read_seconds", "binning_seconds", "metrics_seconds", "other_seconds")
+            , variable.name = "stage"
+            , value.name = "seconds"
+        )
+        labels_deflate_stage = c(
+            read_seconds = "Read and decompress"
+            , binning_seconds = "Binning"
+            , metrics_seconds = "Metrics"
+            , other_seconds = "Write and other"
+        )
+        dt_deflate_long[, stage_name := factor(labels_deflate_stage[as.character(stage)], levels = labels_deflate_stage)]
+
+        # B. the plot
+        plot_deflate = ggplot(dt_deflate_long, aes(x = seconds, y = stage_name, fill = storage)) +
+            geom_col(position = position_dodge(width = 0.78), width = 0.72, color = "white", linewidth = 0.6) +
+            geom_text(
+                aes(label = fn_format_seconds(seconds))
+                , position = position_dodge(width = 0.78)
+                , hjust = -0.12
+                , size = 3.2
+                , color = "#333333"
+            ) +
+            scale_fill_manual(values = c("DEFLATE (as stored)" = "#6a4ce2", "uncompressed copy" = "#a9a9a9"), name = NULL) +
+            scale_x_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.15))) +
+            scale_y_discrete(limits = rev) +
+            labs(x = "Seconds", y = NULL) +
+            fn_theme_report() +
+            theme(panel.grid.major.x = element_line(color = "#ececec"))
+        plot_deflate
+
+```
+
+- Decompression costs about 1.0 s, 20% of the run; reading the uncompressed
+  copy takes 0.2 s. Binning and metrics are the same either way.
+- These tiles barely compress: 215 MB of 16-bit heights are stored in
+  197 MB, because DEFLATE without a predictor finds little to remove in
+  noisy centimeter heights. Most of the decompression work buys almost no
+  saving on disk.
+- The NAIP3D DSM tiles are stored uncompressed, so there is nothing to
+  decompress there.
+- For point clouds, reading and decompressing LAZ is about 45 s of the 52 s
+  `gridmetrics` run, and rounding, banding, and the GPU all leave it
+  untouched.
+
+# Implications of banding for a GPU
+
+1. **Constant, small GPU memory per process.** The old GPU path needed the
+   whole tile's heights on the GPU at once, hundreds of MB per process,
+   which is why `pipeline` let only one process use the GPU at a time. With
+   banding, one band of rows at a time is enough, so many processes could
+   use the GPU together within its 16 GB.
+2. **A natural unit for overlapping work.** While the CPU bins band k, the
+   GPU could compute the metrics of band k - 1, hiding the metric time
+   (about a third of a run). The CPU could do the same overlap with a
+   second thread, however, so this only shortens one file's run, not the
+   number of files per hour once every processor is busy.
+3. **Rounding matters more than banding.** Rounded heights are small whole
+   numbers, so each cell's metrics come from a count per step. Counting
+   with many threads is the kind of work GPUs do well, and 16-bit steps
+   halve the data sent to the GPU. A GPU path built around counts would be
+   simpler than the sort-based one that was removed.
+4. **Banding also makes the CPU path cheaper to run in parallel**, which
+   raises the bar for a GPU: at about 280 MB per process, all 96 processors
+   can run `gridmetrics` at once within about 27 GB.
+
+# Would GPU decompression help?
+
+On its own, not much. Even if decompression were free and instant, the
+large tile would drop from 5.05 s to about 4.05 s, 1.25 times faster, and
+the GPU would still have to receive the compressed data and return the
+heights. Two cheaper CPU options target the same 1.0 s:
+
+- **Build GDAL with libdeflate.** The vcpkg GDAL used by FUSION2
+  decompresses with plain zlib (no libdeflate, no zstd in
+  `x64-windows-static`). libdeflate is generally reported to decode DEFLATE
+  considerably faster than zlib; it needs a test here before any number is
+  claimed.
+- **Store the rasters differently** if the same tiles are processed
+  repeatedly: uncompressed, or zstd, or DEFLATE with a predictor. This is
+  outside FUSION2's control for data from others.
+
+A GPU becomes worth testing again only as a **full raster path**: compressed
+tiles are sent to the GPU, decompressed there (NVIDIA's nvCOMP library
+decodes DEFLATE), binned, counted per step, and turned into metrics, with
+only the small output grid returned. The CPU would then do little more than
+read files. That only helps if many tiles are processed at once and the
+processors, not the disk, limit the number of tiles per hour. A rough
+check: 48 processes each reading a 197 MB tile every 5 s already need about
+1.9 GB/s from disk; making each tile four times faster would need about
+7.6 GB/s.
+
+# Recommended next steps
+
+1. **Measure throughput with many tiles at once, before any more GPU
+   work.** Run `pipeline` over a few hundred NAIP-CHM tiles with 12, 24,
+   48, and 96 workers, and record tiles per hour, disk read rate, and
+   processor use. Every timing in this report is for one file at a time,
+   while the production workload is hundreds to thousands of files at once.
+   This test shows whether the processors or the disk set the limit.
+2. **Test GDAL with libdeflate**, a build change only, and measure the read
+   stage on the tile of @fig-deflate.
+3. **Only if step 1 shows the processors are the limit**, prototype the
+   full raster path on the `gpu-cuda` branch, feeding one GPU from many
+   workers, and compare tiles per hour rather than seconds per tile.
+4. **Point clouds:** LAZ decompression dominates, and neither rounding nor
+   a GPU changes it.
+
+# Study limitations
+
+- All timings are for one process at a time on a machine also running
+  other work. Medians of 3 repeats reduce that noise but do not remove it;
+  individual runs varied by up to 3 s from delays in starting and ending
+  processes, which is why the figures use the program's own stage timings
+  rather than elapsed time measured from outside. @tbl-gpu-after is the
+  exception and uses elapsed time.
+- The read comparison of @fig-deflate used a file already in the operating
+  system's cache. Reading from the K: drive without the cache takes longer,
+  which would make decompression a smaller part of the total.
+- The GPU tests used one card (Quadro RTX 5000, PCIe 3.0). A newer card
+  would run the metric step faster, but would not change the conclusion
+  after rounding, since the step it accelerated is now cheap on the CPU.
+- The rounding characterization covers 12 NAIP-CHM tiles, 2 DSM tiles, and
+  1 point cloud, all from 2023: NAIP-CHM tiles near 47 degrees north
+  (Washington to Minnesota) and NAIP3D tiles from Washington.
+- @tbl-gpu-after was measured with the first version of rounding (to the
+  nearest step); the current mid-step version uses the same counting
+  method, so the comparison with the GPU is unchanged.
+- The libdeflate and GPU decompression gains are estimates, not
+  measurements.
+
+# Sources
+
+- Benchmarks: `tests/R/integer_heights_banding.qmd`,
+  `tests/R/integer_heights_speedup.qmd`, `tests/R/gpu_speedup_naipchm.qmd`,
+  and `tests/R/gpu_vs_cpu_naip_check.qmd`.
+- Result tables: `tests/R/output/`, the `integer_heights_*` and `gpu_*`
+  folders, each managed by `RForInvt::file_version()`; this report reads
+  the newest version of each.
+- GPU code: branch `gpu-cuda`.
