@@ -1,0 +1,424 @@
+---
+title: "FUSION2 gridmetrics throughput with many processes at once"
+author: "Jacob Strunk"
+date: today
+---
+
+<!--
+Measures how many raster tiles per second gridmetrics finishes when several
+copies run at the same time, one tile per process, on the CPU only.
+
+The Julia GPU investigation (2026_RasterMetrics) reported its speed as
+throughput over many tiles: 0.42 s per NAIP3D DSM tile in its 25-tile pilot,
+with 8 CPU threads feeding one GPU, and 24.4 million pixels per second in its
+statewide production run. Every earlier FUSION2 benchmark timed one tile on
+one thread, so the two were never measured the same way. This script runs
+the same 25 DSM tiles as the Julia pilot (its validation block), with a
+ground model, plus 48 NAIP-CHM tiles, at 1 to 48 processes at a time.
+
+Each tile's input is read once before the timed batches, so the batches
+measure computing time with the files in the Windows file cache, as the Julia
+pilot did. The first batch of each dataset is timed separately, since some of
+its files may still have to come off the K: drive.
+
+Pipeline-style script (r_coding_standards.md Section 19). Not rendered: run
+it chunk by chunk, or extract the code with knitr::purl() and run that.
+Rasters go to %LOCALAPPDATA%\FUSION2_build\gridmetrics_throughput, outside
+Box Sync; the tables go to tests/R/output through file_version().
+-->
+
+# Step 1: Set paths and load packages
+
+Sets the build, the inputs, and the outputs.
+
+```{r, setup, eval=T}
+
+    # 1. load packages
+        library(data.table)
+        library(terra)
+
+    # 2. set the build, inputs, and outputs
+
+        # A. the banded build (rounded heights, banded metrics, CPU only)
+        dir_build_root = file.path(Sys.getenv("LOCALAPPDATA"), "FUSION2_build")
+        path_gridmetrics = file.path(dir_build_root, "bin_integer_heights_banded", "gridmetrics.exe")
+
+        # B. inputs: the Julia pilot's 25 DSM tiles, the WA DTM tiles, and the NAIP-CHM tiles
+        path_julia_tile_list = "C:/Users/Jacob/Box/sync/R/analyses/2026_RasterMetrics/data/derived/validation_block_tiles.csv"
+        dir_naip3d_dsm = "K:/naip3d/WA/WA_2023/2023_hxip_washington/dsm"
+        dir_wa_dtm = "K:/dtm/wa_img_20240422"
+        dir_naipchm = "K:/naipchm/2023"
+
+        # C. outputs
+        dir_throughput = file.path(dir_build_root, "gridmetrics_throughput")
+        dir_dtm_vrt = file.path(dir_throughput, "dtm_vrt")
+        dir_summary = file.path("tests", "R", "output")
+        dir.create(dir_dtm_vrt, recursive = TRUE, showWarnings = FALSE)
+
+        # D. how many processes run at once in each batch
+        #    (64 failed: a worker R session could not load terra.dll with 64 R sessions plus 64
+        #    gridmetrics processes open, so 48 is the largest batch tested)
+        n_workers_tested = c(1, 4, 8, 16, 24, 32, 48)
+
+        # E. each cached batch repeats the tile list until there are at least this many tiles per process,
+        #    so the batch time measures steady throughput rather than the last few slow tiles
+        min_tiles_per_worker = 4
+
+    # Validation 2 (STOP). confirm the build and the Julia tile list exist
+        paths_needed = c(path_gridmetrics, path_julia_tile_list)
+        if(!all(file.exists(paths_needed))){
+            stop("Missing: ", paste(paths_needed[!file.exists(paths_needed)], collapse = ", "))
+        }
+
+```
+
+# Step 2: Define helper functions
+
+One helper reads the /profile stage times, one runs gridmetrics on one tile,
+and one runs a whole list of tiles with a given number of processes at once.
+
+```{r, helpers, eval=T}
+
+    # 1. define the function that reads the /profile stage times from gridmetrics' output
+        fn_parse_profile = function(lines_tool_output){
+            nms_stages = c(
+                read_seconds = "Read & Decompression"
+                , binning_seconds = "Spatial Binning & Ground Lookup"
+                , metrics_seconds = "Metric Computation & Statistics"
+                , write_seconds = "GeoTIFF Raster & Table I/O"
+                , total_seconds = "Total Elapsed Time"
+            )
+            list_stage_seconds = list()
+            for(stage_i in 1:length(nms_stages)){
+                line_stage = grep(nms_stages[stage_i], lines_tool_output, fixed = TRUE, value = TRUE)
+                seconds_stage = NA_real_
+                if(length(line_stage) == 1){
+                    seconds_stage = as.numeric(sub(".*?([0-9.]+) s.*", "\\1", line_stage))
+                }
+                list_stage_seconds[[names(nms_stages)[stage_i]]] = seconds_stage
+            }
+            data.table::as.data.table(list_stage_seconds)
+        }
+
+    # 2. define the function that runs gridmetrics on one tile and returns its exit status and stage times
+        fn_run_tile = function(
+            path_exe
+            , path_input
+            , options_tool
+            , dir_run_out
+        ){
+
+            # A. output folder and the tool's arguments
+            dir.create(dir_run_out, recursive = TRUE, showWarnings = FALSE)
+            path_log = file.path(dir_run_out, "run_log.txt")
+            args_tool = c(
+                shQuote(path_input, type = "cmd")
+                , strsplit(options_tool, " ")[[1]]
+                , "/profile"
+                , shQuote(paste0("/outdir:", dir_run_out), type = "cmd")
+            )
+
+            # B. run it, with its console output going to the log
+            exit_status = system2(
+                path_exe
+                , args_tool
+                , stdout = path_log
+                , stderr = paste0(path_log, ".err")
+            )
+
+            # C. the exit status and the stage times
+            lines_tool_output = readLines(path_log, warn = FALSE)
+            dt_status_row = data.table::data.table(exit_status = exit_status)
+            cbind(dt_status_row, fn_parse_profile(lines_tool_output))
+        }
+
+    # 3. define the function that runs a list of tiles with n processes at once and times the whole batch
+
+        fn_run_batch = function(
+            dt_batch_jobs
+            , n_workers
+            , label_batch
+        ){
+
+            # A. start the worker sessions before the clock starts
+            future::plan(future::multisession, workers = n_workers)
+
+            # B. run every tile; each tile is its own task, so a free worker takes the next tile
+            time_start = proc.time()[["elapsed"]]
+            list_tile_rows = furrr::future_map(
+                1:nrow(dt_batch_jobs)
+                , function(job_i){
+                    dt_job_row = dt_batch_jobs[job_i]
+                    dir_run_out = file.path(dir_throughput, label_batch, dt_job_row$job)
+                    dt_tile_row = fn_run_tile(
+                        path_gridmetrics
+                        , dt_job_row$path_input
+                        , dt_job_row$options
+                        , dir_run_out
+                    )
+                    cbind(dt_job_row[, .(dataset, job, n_pixels)], dt_tile_row)
+                }
+                , .options = furrr::furrr_options(
+                    scheduling = Inf
+                    , packages = "data.table"
+                )
+            )
+            seconds_batch = proc.time()[["elapsed"]] - time_start
+
+            # C. close the worker sessions
+            future::plan(future::sequential)
+
+            # D. one row per tile, with the batch's elapsed time
+            dt_tile_rows = data.table::rbindlist(list_tile_rows)
+            dt_tile_rows[, n_workers := n_workers]
+            dt_tile_rows[, batch := label_batch]
+            dt_tile_rows[, batch_seconds := seconds_batch]
+            dt_tile_rows
+        }
+
+```
+
+# Step 3: List the jobs
+
+The 25 NAIP3D DSM tiles of the Julia pilot, each with a ground model made
+from every WA DTM tile that overlaps it (one small VRT per DSM tile), with
+the Julia pilot's 66 ft cells and 6 ft height break. Then 48 WA NAIP-CHM
+tiles at evenly spaced file sizes, with the settings of the earlier NAIP-CHM
+benchmarks.
+
+```{r, jobs, eval=T}
+
+    # 1. NAIP3D DSM tiles of the Julia pilot, with their extents
+
+        # A. read the tile names and build the paths
+        dt_julia_tiles = data.table::fread(path_julia_tile_list)
+        paths_dsm = file.path(dir_naip3d_dsm, paste0(dt_julia_tiles$THEMENAME, ".tif"))
+
+        # B. read each DSM tile's extent and size
+        list_dsm_rows = list()
+        for(dsm_i in 1:length(paths_dsm)){
+            rast_dsm_i = terra::rast(paths_dsm[dsm_i])
+            ext_dsm_i = as.vector(terra::ext(rast_dsm_i))
+            list_dsm_rows[[dsm_i]] = data.table::data.table(
+                path_input = paths_dsm[dsm_i]
+                , xmin = ext_dsm_i[["xmin"]]
+                , xmax = ext_dsm_i[["xmax"]]
+                , ymin = ext_dsm_i[["ymin"]]
+                , ymax = ext_dsm_i[["ymax"]]
+                , n_pixels = terra::ncell(rast_dsm_i)
+            )
+        }
+        dt_dsm_tiles = data.table::rbindlist(list_dsm_rows)
+
+    # Validation 1 (STOP). confirm all 25 DSM tiles were found
+        if(nrow(dt_dsm_tiles) != 25 || !all(file.exists(dt_dsm_tiles$path_input))){
+            stop("Not all 25 Julia pilot DSM tiles were found.")
+        }
+
+    # 2. WA DTM tile extents
+
+        # A. list the DTM tiles
+        paths_dtm = list.files(dir_wa_dtm, pattern = "\\.img$", full.names = TRUE)
+
+        # B. read each DTM tile's extent
+        list_dtm_rows = list()
+        for(dtm_i in 1:length(paths_dtm)){
+            rast_dtm_i = terra::rast(paths_dtm[dtm_i])
+            ext_dtm_i = as.vector(terra::ext(rast_dtm_i))
+            list_dtm_rows[[dtm_i]] = data.table::data.table(
+                path_dtm = paths_dtm[dtm_i]
+                , xmin = ext_dtm_i[["xmin"]]
+                , xmax = ext_dtm_i[["xmax"]]
+                , ymin = ext_dtm_i[["ymin"]]
+                , ymax = ext_dtm_i[["ymax"]]
+            )
+        }
+        dt_dtm_tiles = data.table::rbindlist(list_dtm_rows)
+
+    # 3. one ground-model VRT per DSM tile, from the DTM tiles that overlap it
+        dt_dsm_tiles[, path_dtm_vrt := NA_character_]
+        dt_dsm_tiles[, n_dtm_tiles := NA_integer_]
+        for(dsm_i in 1:nrow(dt_dsm_tiles)){
+            dt_dsm_row = dt_dsm_tiles[dsm_i]
+
+            # A. mark the DTM tiles that overlap this DSM tile
+            is_dtm_overlap = dt_dtm_tiles$xmin < dt_dsm_row$xmax &
+                dt_dtm_tiles$xmax > dt_dsm_row$xmin &
+                dt_dtm_tiles$ymin < dt_dsm_row$ymax &
+                dt_dtm_tiles$ymax > dt_dsm_row$ymin
+            paths_dtm_overlap = dt_dtm_tiles$path_dtm[is_dtm_overlap]
+
+            # B. write the VRT that joins them
+            name_dsm = tools::file_path_sans_ext(basename(dt_dsm_row$path_input))
+            path_dtm_vrt = file.path(dir_dtm_vrt, paste0(name_dsm, "_dtm.vrt"))
+            if(!file.exists(path_dtm_vrt) && length(paths_dtm_overlap) > 0){
+                terra::vrt(
+                    paths_dtm_overlap
+                    , filename = path_dtm_vrt
+                    , overwrite = TRUE
+                )
+            }
+            data.table::set(
+                dt_dsm_tiles
+                , i = dsm_i
+                , j = c("path_dtm_vrt", "n_dtm_tiles")
+                , value = list(path_dtm_vrt, length(paths_dtm_overlap))
+            )
+        }
+
+    # Validation 3 (STOP). confirm every DSM tile has a ground model
+        if(any(dt_dsm_tiles$n_dtm_tiles == 0) || !all(file.exists(dt_dsm_tiles$path_dtm_vrt))){
+            stop("Some DSM tiles have no overlapping DTM tile.")
+        }
+
+    # 4. DSM jobs with the Julia pilot's cell size and height break
+        dt_jobs_dsm = dt_dsm_tiles[, .(path_input, n_pixels)]
+        dt_jobs_dsm[, dataset := "naip3d_dsm"]
+        dt_jobs_dsm[, job := paste0("naip3d_dsm_", sprintf("%02d", .I))]
+        dt_jobs_dsm[, options := paste0("/cellsize:66 /minht:6 /ground:", dt_dsm_tiles$path_dtm_vrt)]
+
+    # 5. NAIP-CHM jobs: 48 WA tiles at evenly spaced file sizes
+
+        # A. list the WA tiles and pick 48 by file size
+        paths_wa_tiles = list.files(dir_naipchm, pattern = "^m_47.*_chm\\.tif$", full.names = TRUE)
+        dt_wa_tiles = data.table::data.table(
+            path_input = paths_wa_tiles
+            , size_mb = file.size(paths_wa_tiles) / 1e6
+        )
+        dt_wa_tiles_sorted = dt_wa_tiles[order(size_mb)]
+        idx_quantile_tiles = round(seq(0.01, 0.99, length.out = 48) * (nrow(dt_wa_tiles_sorted) - 1)) + 1
+        dt_jobs_naipchm = dt_wa_tiles_sorted[idx_quantile_tiles, .(path_input)]
+
+        # B. read each tile's pixel count
+        dt_jobs_naipchm[, n_pixels := NA_real_]
+        for(chm_i in 1:nrow(dt_jobs_naipchm)){
+            rast_chm_i = terra::rast(dt_jobs_naipchm$path_input[chm_i])
+            data.table::set(
+                dt_jobs_naipchm
+                , i = chm_i
+                , j = "n_pixels"
+                , value = terra::ncell(rast_chm_i)
+            )
+        }
+
+        # C. options of the earlier NAIP-CHM benchmarks
+        dt_jobs_naipchm[, dataset := "naipchm"]
+        dt_jobs_naipchm[, job := paste0("naipchm_", sprintf("%02d", .I))]
+        dt_jobs_naipchm[, options := "/cellsize:30 /zmult:0.01 /minht:2"]
+
+    # 6. all jobs
+        dt_jobs = rbind(
+            dt_jobs_dsm[, .(dataset, job, path_input, n_pixels, options)]
+            , dt_jobs_naipchm[, .(dataset, job, path_input, n_pixels, options)]
+        )
+
+    # Validation 6 (INSPECT). confirm the job list looks right
+        print(dt_jobs[, .(n_tiles = .N, million_pixels = sum(n_pixels) / 1e6), by = dataset])
+
+```
+
+# Step 4: Run the batches
+
+For each dataset, a first batch at 16 processes (files may still come off
+the K: drive), then one batch at each number of processes with the files
+already cached.
+
+```{r, run_batches, eval=T}
+
+    # 1. run every batch
+        list_batch_rows = list()
+        nms_datasets = unique(dt_jobs$dataset)
+        for(dataset_i in 1:length(nms_datasets)){
+            nm_dataset = nms_datasets[dataset_i]
+            dt_dataset_jobs = dt_jobs[dataset == nm_dataset]
+
+            # A. first batch, possibly reading from the K: drive
+            label_first = paste0(nm_dataset, "_first_pass_w16")
+            list_batch_rows[[label_first]] = fn_run_batch(dt_dataset_jobs, 16, label_first)
+            message(label_first, ": ", round(list_batch_rows[[label_first]]$batch_seconds[1], 1), " s")
+
+            # B. one batch for each number of processes, files cached
+            for(workers_i in 1:length(n_workers_tested)){
+                n_workers = n_workers_tested[workers_i]
+                label_batch = paste0(nm_dataset, "_cached_w", sprintf("%02d", n_workers))
+
+                # repeat the tile list so the batch has at least min_tiles_per_worker tiles per process
+                n_copies = max(1, ceiling(min_tiles_per_worker * n_workers / nrow(dt_dataset_jobs)))
+                if(n_workers == 1){
+                    n_copies = 1
+                }
+                list_copy_jobs = list()
+                for(copy_i in 1:n_copies){
+                    dt_copy_jobs = data.table::copy(dt_dataset_jobs)
+                    dt_copy_jobs[, job := paste0(job, "_copy", sprintf("%02d", copy_i))]
+                    list_copy_jobs[[copy_i]] = dt_copy_jobs
+                }
+                dt_batch_jobs = data.table::rbindlist(list_copy_jobs)
+
+                list_batch_rows[[label_batch]] = fn_run_batch(dt_batch_jobs, n_workers, label_batch)
+                message(label_batch, ": ", round(list_batch_rows[[label_batch]]$batch_seconds[1], 1), " s")
+            }
+        }
+        dt_tile_runs = data.table::rbindlist(list_batch_rows)
+
+    # Validation 1 (STOP). confirm every tile ran successfully and reported its stage times
+        dt_bad_runs = dt_tile_runs[
+            is.na(exit_status) |
+            exit_status != 0 |
+            is.na(total_seconds)
+        ]
+        if(nrow(dt_bad_runs) > 0){
+            print(dt_bad_runs)
+            stop(nrow(dt_bad_runs), " tile runs failed or reported no stage times.")
+        }
+
+```
+
+# Step 5: Summarize the throughput
+
+One row per batch: tiles per second, million pixels per second, and the mean
+stage times per tile, which show how each stage slows when many processes
+share the machine.
+
+```{r, summarize, eval=T}
+
+    # 1. one row per batch
+        dt_batch_summary = dt_tile_runs[
+            , .(
+                n_tiles = .N
+                , batch_seconds = batch_seconds[1]
+                , tiles_per_second = .N / batch_seconds[1]
+                , million_pixels_per_second = sum(n_pixels) / 1e6 / batch_seconds[1]
+                , mean_tile_seconds = mean(total_seconds)
+                , mean_read_seconds = mean(read_seconds)
+                , mean_binning_seconds = mean(binning_seconds)
+                , mean_metrics_seconds = mean(metrics_seconds)
+                , mean_write_seconds = mean(write_seconds)
+            )
+            , by = .(dataset, batch, n_workers)
+        ]
+
+    # 2. speed-up over one process, for the cached batches
+        dt_one_worker = dt_batch_summary[n_workers == 1, .(dataset, tiles_per_second_w1 = tiles_per_second)]
+        dt_batch_summary_speedup = merge(dt_batch_summary, dt_one_worker, by = "dataset")
+        dt_batch_summary_speedup[, speedup_vs_w1 := tiles_per_second / tiles_per_second_w1]
+
+    # Validation 2 (INSPECT). confirm the throughput table looks plausible
+        print(dt_batch_summary_speedup[order(dataset, batch)])
+
+    # 3. save the tile runs and the batch summary
+        note_run = "gridmetrics throughput at 1 to 48 processes, Julia pilot DSM tiles and 48 NAIP-CHM tiles"
+        path_runs = RForInvt::file_version(
+            file.path(dir_summary, "gridmetrics_throughput_runs.csv")
+            , increment = TRUE
+            , note = note_run
+        )
+        data.table::fwrite(dt_tile_runs, path_runs)
+        path_batch_summary = RForInvt::file_version(
+            file.path(dir_summary, "gridmetrics_throughput_summary.csv")
+            , increment = TRUE
+            , note = note_run
+        )
+        data.table::fwrite(dt_batch_summary_speedup, path_batch_summary)
+
+```

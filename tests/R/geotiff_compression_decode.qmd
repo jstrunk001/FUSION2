@@ -1,0 +1,487 @@
+---
+title: "GeoTIFF compression types: file size, decompression time, and gridmetrics read time"
+author: "Jacob Strunk"
+date: today
+---
+
+<!--
+Compares GeoTIFF compression types for the two raster inputs gridmetrics is
+run on: NAIP-CHM tiles (UInt16, stored with DEFLATE and no predictor) and
+NAIP3D DSM tiles (Float32, stored uncompressed).
+
+Each test tile is rewritten with several compression types (QGIS's GDAL
+3.8.3 command-line tools, 512 x 512 blocks). Then:
+
+  1. file size, which sets how fast tiles can come off the K: RAID;
+  2. decompression time of the whole tile in GDAL, with one thread and with
+     GDAL_NUM_THREADS=ALL_CPUS (tests/python/time_geotiff_decode.py, run
+     with QGIS's Python);
+  3. gridmetrics' own read stage and total time on each copy its GDAL build
+     can read, with one thread and with GDAL_NUM_THREADS=ALL_CPUS, and
+     whether its output matches the output from the original file.
+
+The FUSION2 build's GDAL (vcpkg x64-windows-static, GDAL 3.12.4) was built
+without the zstd and lerc features, so it cannot read the ZSTD and LERC
+copies; those runs are recorded as failures, not hidden.
+
+Pipeline-style script (r_coding_standards.md Section 19). Not rendered: run
+it chunk by chunk, or extract the code with knitr::purl() and run that.
+Rasters go to %LOCALAPPDATA%\FUSION2_build\compression_test, outside Box
+Sync; the tables go to tests/R/output through file_version().
+-->
+
+# Step 1: Set paths and load packages
+
+Sets the build, the GDAL tools, the inputs, and the outputs.
+
+```{r, setup, eval=T}
+
+    # 1. load packages
+        library(data.table)
+        library(terra)
+
+    # 2. set the build, the GDAL tools, inputs, and outputs
+
+        # A. the banded build, and QGIS's GDAL tools and Python
+        dir_build_root = file.path(Sys.getenv("LOCALAPPDATA"), "FUSION2_build")
+        path_gridmetrics = file.path(dir_build_root, "bin_integer_heights_banded", "gridmetrics.exe")
+        dir_qgis = "C:/Program Files/QGIS 3.34.3"
+        path_gdal_translate = file.path(dir_qgis, "bin", "gdal_translate.exe")
+        path_qgis_python = file.path(dir_qgis, "bin", "python.exe")
+        path_decode_script = file.path("tests", "python", "time_geotiff_decode.py")
+
+        # B. test tiles: a small and the largest NAIP-CHM tile of the earlier benchmarks, and two DSM tiles with their DTM
+        dir_naipchm = "K:/naipchm/2023"
+        paths_chm_test = file.path(
+            dir_naipchm
+            , c(
+                "m_4709764_nw_14_060_20230919_20231116_chm.tif"
+                , "m_4709002_se_15_030_20230819_20240209_chm.tif"
+            )
+        )
+        dir_naip3d_dsm = "K:/naip3d/WA/WA_2023/2023_hxip_washington/dsm"
+        dir_wa_dtm = "K:/dtm/wa_img_20240422"
+        dt_dsm_test = data.table::data.table(
+            path_source = file.path(
+                dir_naip3d_dsm
+                , c(
+                    "2023_hxip_wa_dsm_8099.tif"
+                    , "2023_hxip_wa_dsm_5160.tif"
+                )
+            )
+            , path_dtm = file.path(
+                dir_wa_dtm
+                , c(
+                    "tile_216.img"
+                    , "tile_128.img"
+                )
+            )
+        )
+
+        # C. outputs
+        dir_compression = file.path(dir_build_root, "compression_test")
+        dir_copies = file.path(dir_compression, "copies")
+        dir_summary = file.path("tests", "R", "output")
+        dir.create(dir_copies, recursive = TRUE, showWarnings = FALSE)
+        n_repeats = 3
+
+    # Validation 2 (STOP). confirm the build, the GDAL tools, and the inputs exist
+        paths_needed = c(
+            path_gridmetrics
+            , path_gdal_translate
+            , path_qgis_python
+            , path_decode_script
+            , paths_chm_test
+            , dt_dsm_test$path_source
+            , dt_dsm_test$path_dtm
+        )
+        if(!all(file.exists(paths_needed))){
+            stop("Missing: ", paste(paths_needed[!file.exists(paths_needed)], collapse = ", "))
+        }
+
+```
+
+# Step 2: Define helper functions
+
+One helper runs a QGIS GDAL tool with QGIS's own settings, one reads the
+gridmetrics /profile stage times, and one runs gridmetrics on one file.
+
+```{r, helpers, eval=T}
+
+    # 1. define the function that runs a QGIS GDAL program with QGIS's paths set
+        fn_run_qgis = function(path_program, args_program){
+
+            # A. QGIS's folders first on the path, and its GDAL and Python settings
+            path_old = Sys.getenv("PATH")
+            Sys.setenv(
+                PATH = paste(file.path(dir_qgis, "bin"), path_old, sep = ";")
+                , GDAL_DATA = file.path(dir_qgis, "apps", "gdal", "share", "gdal")
+                , PROJ_LIB = file.path(dir_qgis, "share", "proj")
+                , PYTHONHOME = file.path(dir_qgis, "apps", "Python39")
+            )
+
+            # B. run the program and capture its output
+            lines_program = suppressWarnings(system2(
+                path_program
+                , args_program
+                , stdout = TRUE
+                , stderr = TRUE
+            ))
+            status_program = attr(lines_program, "status")
+
+            # C. put the settings back
+            Sys.setenv(PATH = path_old)
+            Sys.unsetenv(c("GDAL_DATA", "PROJ_LIB", "PYTHONHOME"))
+            if(!is.null(status_program) && status_program != 0){
+                stop("QGIS program failed: ", paste(lines_program, collapse = "\n"))
+            }
+            lines_program
+        }
+
+    # 2. define the function that reads the /profile stage times from gridmetrics' output
+        fn_parse_profile = function(lines_tool_output){
+            nms_stages = c(
+                read_seconds = "Read & Decompression"
+                , binning_seconds = "Spatial Binning & Ground Lookup"
+                , metrics_seconds = "Metric Computation & Statistics"
+                , write_seconds = "GeoTIFF Raster & Table I/O"
+                , total_seconds = "Total Elapsed Time"
+            )
+            list_stage_seconds = list()
+            for(stage_i in 1:length(nms_stages)){
+                line_stage = grep(nms_stages[stage_i], lines_tool_output, fixed = TRUE, value = TRUE)
+                seconds_stage = NA_real_
+                if(length(line_stage) == 1){
+                    seconds_stage = as.numeric(sub(".*?([0-9.]+) s.*", "\\1", line_stage))
+                }
+                list_stage_seconds[[names(nms_stages)[stage_i]]] = seconds_stage
+            }
+            data.table::as.data.table(list_stage_seconds)
+        }
+
+    # 3. define the function that runs gridmetrics on one file with a given GDAL thread setting
+        fn_run_gridmetrics = function(
+            path_input
+            , options_tool
+            , dir_run_out
+            , gdal_num_threads
+        ){
+
+            # A. output folder and the tool's arguments
+            dir.create(dir_run_out, recursive = TRUE, showWarnings = FALSE)
+            path_log = file.path(dir_run_out, "run_log.txt")
+            args_tool = c(
+                shQuote(path_input, type = "cmd")
+                , strsplit(options_tool, " ")[[1]]
+                , "/profile"
+                , shQuote(paste0("/outdir:", dir_run_out), type = "cmd")
+            )
+
+            # B. run it with the GDAL thread setting in its environment
+            Sys.setenv(GDAL_NUM_THREADS = gdal_num_threads)
+            exit_status = system2(
+                path_gridmetrics
+                , args_tool
+                , stdout = path_log
+                , stderr = paste0(path_log, ".err")
+            )
+            Sys.unsetenv("GDAL_NUM_THREADS")
+
+            # C. the exit status and the stage times
+            lines_tool_output = readLines(path_log, warn = FALSE)
+            dt_status_row = data.table::data.table(exit_status = exit_status)
+            cbind(dt_status_row, fn_parse_profile(lines_tool_output))
+        }
+
+```
+
+# Step 3: Write the compressed copies
+
+Every copy uses 512 x 512 blocks, like the NAIP-CHM originals. Lossless
+types keep every value. The one lossy type, LERC on the DSM with a largest
+error of 1/32 ft, stays within half of gridmetrics' 1/16 ft height rounding
+step; it is included to show what a lossy type gains, and its effect on the
+output is measured in Step 5.
+
+```{r, write_copies, eval=T}
+
+    # 1. the compression types for each data type
+        options_block = c("-co", "TILED=YES", "-co", "BLOCKXSIZE=512", "-co", "BLOCKYSIZE=512", "-co", "NUM_THREADS=ALL_CPUS", "-co", "BIGTIFF=IF_SAFER")
+        list_types_uint16 = list(
+            none = c("-co", "COMPRESS=NONE")
+            , deflate_pred2 = c("-co", "COMPRESS=DEFLATE", "-co", "PREDICTOR=2")
+            , lzw_pred2 = c("-co", "COMPRESS=LZW", "-co", "PREDICTOR=2")
+            , zstd1_pred2 = c("-co", "COMPRESS=ZSTD", "-co", "PREDICTOR=2", "-co", "ZSTD_LEVEL=1")
+            , zstd9_pred2 = c("-co", "COMPRESS=ZSTD", "-co", "PREDICTOR=2", "-co", "ZSTD_LEVEL=9")
+            , lerc_zstd_lossless = c("-co", "COMPRESS=LERC_ZSTD", "-co", "MAX_Z_ERROR=0")
+        )
+        list_types_float32 = list(
+            deflate_pred3 = c("-co", "COMPRESS=DEFLATE", "-co", "PREDICTOR=3")
+            , zstd1_pred3 = c("-co", "COMPRESS=ZSTD", "-co", "PREDICTOR=3", "-co", "ZSTD_LEVEL=1")
+            , zstd9_pred3 = c("-co", "COMPRESS=ZSTD", "-co", "PREDICTOR=3", "-co", "ZSTD_LEVEL=9")
+            , lerc_zstd_lossless = c("-co", "COMPRESS=LERC_ZSTD", "-co", "MAX_Z_ERROR=0")
+            , lerc_zstd_1_32ft = c("-co", "COMPRESS=LERC_ZSTD", "-co", "MAX_Z_ERROR=0.03125")
+        )
+
+    # 2. one row per copy: the original file plus every compression type
+        list_copy_rows = list()
+        for(chm_i in 1:length(paths_chm_test)){
+            name_tile = tools::file_path_sans_ext(basename(paths_chm_test[chm_i]))
+            list_copy_rows[[length(list_copy_rows) + 1]] = data.table::data.table(
+                dataset = "naipchm"
+                , tile = name_tile
+                , compression_type = "original_deflate"
+                , path_copy = paths_chm_test[chm_i]
+                , path_source = paths_chm_test[chm_i]
+                , options = "/cellsize:30 /zmult:0.01 /minht:2"
+            )
+            for(type_i in 1:length(list_types_uint16)){
+                nm_type = names(list_types_uint16)[type_i]
+                list_copy_rows[[length(list_copy_rows) + 1]] = data.table::data.table(
+                    dataset = "naipchm"
+                    , tile = name_tile
+                    , compression_type = nm_type
+                    , path_copy = file.path(dir_copies, paste0(name_tile, "_", nm_type, ".tif"))
+                    , path_source = paths_chm_test[chm_i]
+                    , options = "/cellsize:30 /zmult:0.01 /minht:2"
+                )
+            }
+        }
+        for(dsm_i in 1:nrow(dt_dsm_test)){
+            name_tile = tools::file_path_sans_ext(basename(dt_dsm_test$path_source[dsm_i]))
+            options_dsm = paste0("/cellsize:66 /minht:6 /ground:", dt_dsm_test$path_dtm[dsm_i])
+            list_copy_rows[[length(list_copy_rows) + 1]] = data.table::data.table(
+                dataset = "naip3d_dsm"
+                , tile = name_tile
+                , compression_type = "original_none"
+                , path_copy = dt_dsm_test$path_source[dsm_i]
+                , path_source = dt_dsm_test$path_source[dsm_i]
+                , options = options_dsm
+            )
+            for(type_i in 1:length(list_types_float32)){
+                nm_type = names(list_types_float32)[type_i]
+                list_copy_rows[[length(list_copy_rows) + 1]] = data.table::data.table(
+                    dataset = "naip3d_dsm"
+                    , tile = name_tile
+                    , compression_type = nm_type
+                    , path_copy = file.path(dir_copies, paste0(name_tile, "_", nm_type, ".tif"))
+                    , path_source = dt_dsm_test$path_source[dsm_i]
+                    , options = options_dsm
+                )
+            }
+        }
+        dt_copies = data.table::rbindlist(list_copy_rows)
+
+    # 3. write every copy that does not exist yet
+        list_types_all = c(list_types_uint16, list_types_float32)
+        for(copy_i in 1:nrow(dt_copies)){
+            dt_copy_row = dt_copies[copy_i]
+            is_original = dt_copy_row$path_copy == dt_copy_row$path_source
+            if(is_original || file.exists(dt_copy_row$path_copy)){
+                next
+            }
+            args_translate = c(
+                options_block
+                , list_types_all[[dt_copy_row$compression_type]]
+                , shQuote(dt_copy_row$path_source, type = "cmd")
+                , shQuote(dt_copy_row$path_copy, type = "cmd")
+            )
+            fn_run_qgis(path_gdal_translate, args_translate)
+            message("wrote ", basename(dt_copy_row$path_copy))
+        }
+
+    # Validation 3 (STOP). confirm every copy exists
+        if(!all(file.exists(dt_copies$path_copy))){
+            stop("Missing copies: ", paste(dt_copies$path_copy[!file.exists(dt_copies$path_copy)], collapse = ", "))
+        }
+
+```
+
+# Step 4: Time decompression in GDAL
+
+Reads each whole tile into memory with QGIS's GDAL (which reads every type),
+one thread and all threads, after one untimed read to cache the file.
+
+```{r, time_decode, eval=T}
+
+    # 1. run the decode timer on every copy
+        path_decode_csv = file.path(dir_compression, "decode_times.csv")
+        args_decode = c(
+            shQuote(normalizePath(path_decode_script), type = "cmd")
+            , shQuote(path_decode_csv, type = "cmd")
+            , n_repeats
+            , shQuote(dt_copies$path_copy, type = "cmd")
+        )
+        lines_decode = fn_run_qgis(path_qgis_python, args_decode)
+
+    # 2. read the timings and attach the copy descriptions
+        dt_decode_raw = data.table::fread(path_decode_csv)
+        dt_copies[, file := basename(path_copy)]
+        dt_decode = merge(
+            dt_copies[, .(dataset, tile, compression_type, file)]
+            , dt_decode_raw
+            , by = "file"
+        )
+
+    # Validation 2 (STOP). confirm every copy was timed at both thread settings
+        if(nrow(dt_decode) != nrow(dt_copies) * 2 * n_repeats){
+            stop("Decode timings are missing for some copies.")
+        }
+
+```
+
+# Step 5: Run gridmetrics on each copy
+
+Runs gridmetrics on every copy, with one GDAL thread and with all, and
+compares each output with the output from the original file. ZSTD and LERC
+copies are expected to fail with this FUSION2 build.
+
+```{r, run_gridmetrics, eval=T}
+
+    # 1. run every copy at both thread settings
+        list_gm_rows = list()
+        thread_settings = c("1", "ALL_CPUS")
+        for(copy_i in 1:nrow(dt_copies)){
+            dt_copy_row = dt_copies[copy_i]
+            for(thread_i in 1:length(thread_settings)){
+                for(repeat_i in 1:n_repeats){
+                    dir_run_out = file.path(
+                        dir_compression
+                        , "gridmetrics"
+                        , paste0(dt_copy_row$tile, "_", dt_copy_row$compression_type, "_threads_", thread_settings[thread_i])
+                    )
+                    dt_gm_row = fn_run_gridmetrics(
+                        dt_copy_row$path_copy
+                        , dt_copy_row$options
+                        , dir_run_out
+                        , thread_settings[thread_i]
+                    )
+                    dt_gm_row[, `:=`(
+                        dataset = dt_copy_row$dataset
+                        , tile = dt_copy_row$tile
+                        , compression_type = dt_copy_row$compression_type
+                        , gdal_num_threads = thread_settings[thread_i]
+                        , repeat_i = repeat_i
+                        , dir_out = dir_run_out
+                    )]
+                    list_gm_rows[[length(list_gm_rows) + 1]] = dt_gm_row
+                }
+            }
+        }
+        dt_gridmetrics_runs = data.table::rbindlist(list_gm_rows)
+
+    # 2. compare each copy's output with the original file's output (one thread runs)
+
+        # A. the original file's output folder for each tile
+        dt_original_dirs = dt_gridmetrics_runs[
+            compression_type %in% c("original_deflate", "original_none") & gdal_num_threads == "1" & repeat_i == 1
+            , .(tile, dir_original = dir_out)
+        ]
+
+        # B. the largest difference over all bands, for every copy that ran
+        dt_copy_dirs = dt_gridmetrics_runs[gdal_num_threads == "1" & repeat_i == 1 & exit_status == 0]
+        dt_copy_dirs_original = merge(dt_copy_dirs, dt_original_dirs, by = "tile")
+        dt_copy_dirs_original[, max_abs_diff := NA_real_]
+        for(compare_i in 1:nrow(dt_copy_dirs_original)){
+            path_out_copy = list.files(dt_copy_dirs_original$dir_out[compare_i], pattern = "_gridmetrics\\.tif$", full.names = TRUE)
+            path_out_original = list.files(dt_copy_dirs_original$dir_original[compare_i], pattern = "_gridmetrics\\.tif$", full.names = TRUE)
+            rast_out_copy = terra::rast(path_out_copy)
+            rast_out_original = terra::rast(path_out_original)
+            rast_abs_diff = abs(rast_out_copy - rast_out_original)
+            dt_band_max = terra::global(rast_abs_diff, "max", na.rm = TRUE)
+            data.table::set(
+                dt_copy_dirs_original
+                , i = compare_i
+                , j = "max_abs_diff"
+                , value = max(dt_band_max$max, na.rm = TRUE)
+            )
+        }
+        dt_output_checks = dt_copy_dirs_original[, .(dataset, tile, compression_type, max_abs_diff)]
+
+    # Validation 2 (STOP). confirm every lossless copy that ran gives the original's output exactly
+        dt_lossless_mismatch = dt_output_checks[!grepl("1_32ft", compression_type) & max_abs_diff != 0]
+        if(nrow(dt_lossless_mismatch) > 0){
+            print(dt_lossless_mismatch)
+            stop("A lossless copy changed gridmetrics' output.")
+        }
+
+    # Validation 2b (INSPECT). confirm which copies this FUSION2 build could not read
+        print(unique(dt_gridmetrics_runs[exit_status != 0, .(tile, compression_type)]))
+
+```
+
+# Step 6: Summarize and save
+
+One row per copy: file size, GDAL decompression time at each thread setting,
+gridmetrics' read and total time at each thread setting, and the output check.
+
+```{r, summarize, eval=T}
+
+    # 1. median decode time per copy and thread setting, in columns
+        dt_decode_median = dt_decode[
+            , .(
+                size_mb = size_mb[1]
+                , n_pixels = n_pixels[1]
+                , data_type = data_type[1]
+                , decode_seconds = median(read_seconds)
+            )
+            , by = .(dataset, tile, compression_type, gdal_num_threads)
+        ]
+        dt_decode_wide = data.table::dcast(
+            dt_decode_median
+            , dataset + tile + compression_type + size_mb + n_pixels + data_type ~ gdal_num_threads
+            , value.var = "decode_seconds"
+        )
+        data.table::setnames(dt_decode_wide, c("1", "ALL_CPUS"), c("gdal_decode_s_1thread", "gdal_decode_s_allthreads"))
+
+    # 2. median gridmetrics times per copy and thread setting, in columns
+        dt_gm_median = dt_gridmetrics_runs[
+            exit_status == 0
+            , .(
+                read_seconds = median(read_seconds)
+                , total_seconds = median(total_seconds)
+            )
+            , by = .(tile, compression_type, gdal_num_threads)
+        ]
+        dt_gm_wide = data.table::dcast(
+            dt_gm_median
+            , tile + compression_type ~ gdal_num_threads
+            , value.var = c("read_seconds", "total_seconds")
+        )
+
+    # 3. join decode, gridmetrics, and the output check
+        dt_decode_gm = merge(dt_decode_wide, dt_gm_wide, by = c("tile", "compression_type"), all.x = TRUE)
+        dt_compression_summary = merge(
+            dt_decode_gm
+            , dt_output_checks[, .(tile, compression_type, max_abs_diff)]
+            , by = c("tile", "compression_type")
+            , all.x = TRUE
+        )
+        dt_compression_summary[, raw_mb := n_pixels * data.table::fifelse(data_type == "UInt16", 2, 4) / 1e6]
+        dt_compression_summary[, size_vs_raw := size_mb / raw_mb]
+
+    # Validation 3 (INSPECT). confirm the summary looks plausible
+        print(dt_compression_summary[order(dataset, tile, size_mb)])
+
+    # 4. save the runs and the summary
+        note_run = "GeoTIFF compression types: size, GDAL decode time, gridmetrics read time, output check"
+        path_decode_out = RForInvt::file_version(
+            file.path(dir_summary, "geotiff_compression_decode_times.csv")
+            , increment = TRUE
+            , note = note_run
+        )
+        data.table::fwrite(dt_decode, path_decode_out)
+        path_gm_out = RForInvt::file_version(
+            file.path(dir_summary, "geotiff_compression_gridmetrics_runs.csv")
+            , increment = TRUE
+            , note = note_run
+        )
+        data.table::fwrite(dt_gridmetrics_runs, path_gm_out)
+        path_summary_out = RForInvt::file_version(
+            file.path(dir_summary, "geotiff_compression_summary.csv")
+            , increment = TRUE
+            , note = note_run
+        )
+        data.table::fwrite(dt_compression_summary, path_summary_out)
+
+```
