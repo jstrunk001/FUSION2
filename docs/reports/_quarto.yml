@@ -1,0 +1,4 @@
+# standalone project for analysis reports, so they render on their own and
+# are not picked up by the user manual's book project in docs/
+project:
+  type: default
