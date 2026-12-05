@@ -36,6 +36,11 @@
 #include <limits>
 #include <memory>
 #include <chrono>
+#include <thread>
+#include <atomic>
+#include <exception>
+
+#include "cpl_conv.h"
 
 struct CellAccumulator {
     std::vector<float> elevations;
@@ -1017,7 +1022,7 @@ int main(int argc, char* argv[]) {
     parser.AddOption("extent", "Batch/tiled mode: project extent LLX,LLY,URX,URY (default: the extent of the input files, snapped to the cell size)");
     parser.AddOption("tilesize", "Batch/tiled mode: tile width,height in project units", "1000,1000");
     parser.AddOption("buffer", "Batch/tiled mode: tile buffer distance", "50");
-    parser.AddOption("threads", "Batch/tiled mode: number of parallel worker threads", "4");
+    parser.AddOption("threads", "Number of worker threads. Batch/tiled mode: tiles processed at once. A single raster input: threads sharing the raster's pixels (and GDAL's decompression, unless GDAL_NUM_THREADS is set); the output does not depend on the thread count", "4");
     parser.AddFlag("vrt", "Batch/tiled mode: generate a GDAL Virtual Raster (.vrt) across tile rasters (on by default)");
     parser.AddFlag("merge", "Batch/tiled mode: merge the VRT into a single global GeoTIFF file");
 
@@ -1138,6 +1143,20 @@ int main(int argc, char* argv[]) {
     // ground lookups read the ground raster's in-memory band directly
     // (same values as GetElevation(), see BilinearSampler)
     fusion::raster::BilinearSampler groundSampler(groundRaster);
+
+    // threads for a single raster input: the pixel loop splits the grid's
+    // cell columns among them, and GDAL decompresses blocks with the same
+    // number unless GDAL_NUM_THREADS is already set
+    int rasterThreads = 1;
+    try {
+        rasterThreads = std::max(1, std::stoi(parser.GetOption("threads").value_or("4")));
+    } catch (const std::exception&) {
+        std::cerr << "Error: /threads must be a whole number.\n";
+        return 1;
+    }
+    if (rasterThreads > 1 && CPLGetConfigOption("GDAL_NUM_THREADS", nullptr) == nullptr) {
+        CPLSetConfigOption("GDAL_NUM_THREADS", std::to_string(rasterThreads).c_str());
+    }
 
     bool isRasterInput = false;
     fusion::raster::GDALRaster dsmRaster;
@@ -1395,7 +1414,9 @@ int main(int argc, char* argv[]) {
 
         for (const auto& prefix : spectralChannelPrefixes) {
             const std::vector<float>* vals_ptr = SpectralValueBucket(cell, prefix);
-            auto& bands = spectralBands[prefix];
+            // .at(): every prefix was added above; a lookup that cannot insert
+            // is safe when several threads compute cells at once
+            auto& bands = spectralBands.at(prefix);
             if (vals_ptr && !vals_ptr->empty()) {
                 fusion::metrics::PointStatBundle bundle = fusion::metrics::ComputePointStatBundle(*vals_ptr);
                 std::vector<float> vals = fusion::metrics::PointStatBundleAsVector(bundle);
@@ -1418,7 +1439,7 @@ int main(int argc, char* argv[]) {
             auto expRes = fusion::metrics::ComputeExperimentalMetrics(cell.cellPoints, opts);
             auto expMap = fusion::metrics::GetExperimentalMetricsAsMap(expRes);
             for (const auto& name : expNames) {
-                expBands[name][i] = static_cast<float>(expMap[name]);
+                expBands.at(name)[i] = static_cast<float>(expMap[name]);
             }
         }
 
@@ -1436,14 +1457,84 @@ int main(int argc, char* argv[]) {
         int blockSizeRows = 512;
         std::vector<float> dsmBlock;
 
-        // ground lookups at every DSM pixel center, with the column terms
-        // computed once per DSM column and the row terms once per DSM row
-        fusion::raster::GridBilinearSampler gridGroundSampler(groundRaster, dsmInfo);
+        // 1. the cell column of every DSM column and the cell row of every
+        //    DSM row, worked out once with the same arithmetic as a per-pixel
+        //    lookup (-1: outside the grid)
+        std::vector<double> dsmColX(static_cast<size_t>(dsmInfo.width));
+        std::vector<int> cellColOfDsmCol(static_cast<size_t>(dsmInfo.width), -1);
+        for (int dsmCol = 0; dsmCol < dsmInfo.width; ++dsmCol) {
+            double x = fusion::raster::PixelCentreX(dsmInfo, dsmCol);
+            int col = static_cast<int>((x - gridMinX) / cellSize);
+            if (col == cols && x == gridMaxX) col = cols - 1;
+            dsmColX[dsmCol] = x;
+            if (col >= 0 && col < cols) cellColOfDsmCol[dsmCol] = col;
+        }
+        std::vector<double> dsmRowY(static_cast<size_t>(dsmInfo.height));
+        std::vector<int> cellRowOfDsmRow(static_cast<size_t>(dsmInfo.height), -1);
+        for (int dsmRow = 0; dsmRow < dsmInfo.height; ++dsmRow) {
+            double y = fusion::raster::PixelCentreY(dsmInfo, dsmRow);
+            int row = static_cast<int>((gridMaxY - y) / cellSize);
+            if (row == rows && y == gridMinY) row = rows - 1;
+            dsmRowY[dsmRow] = y;
+            if (row >= 0 && row < rows) cellRowOfDsmRow[dsmRow] = row;
+        }
+
+        // 2. threads: the ground band must already be in memory, since a
+        //    lookup that has to load it is not safe from several threads
+        int numThreads = rasterThreads;
+        if (hasGround && groundRaster.GetCachedBandData(1) == nullptr) {
+            numThreads = 1;
+        }
+        numThreads = std::min(numThreads, cols);
+
+        // 3. chunks of whole cell columns; a thread takes one chunk at a
+        //    time, so every cell gets its pixels from one thread, in the
+        //    raster's row order, and the output does not depend on the
+        //    number of threads
+        int numChunks = numThreads == 1 ? 1 : std::min(cols, numThreads * 4);
+        std::vector<int> chunkCellColStart(static_cast<size_t>(numChunks) + 1);
+        for (int chunk = 0; chunk <= numChunks; ++chunk) {
+            chunkCellColStart[chunk] = static_cast<int>((static_cast<long long>(cols) * chunk) / numChunks);
+        }
+
+        // DSM columns of each chunk (cell columns grow with DSM columns, so
+        // each chunk's DSM columns are one run)
+        std::vector<int> chunkDsmColBegin(static_cast<size_t>(numChunks), 0);
+        std::vector<int> chunkDsmColEnd(static_cast<size_t>(numChunks), 0);
+        {
+            int chunk = 0;
+            bool isChunkStarted = false;
+            for (int dsmCol = 0; dsmCol < dsmInfo.width; ++dsmCol) {
+                int cellCol = cellColOfDsmCol[dsmCol];
+                if (cellCol < 0) continue;
+                while (cellCol >= chunkCellColStart[chunk + 1]) {
+                    ++chunk;
+                    isChunkStarted = false;
+                }
+                if (!isChunkStarted) {
+                    chunkDsmColBegin[chunk] = dsmCol;
+                    isChunkStarted = true;
+                }
+                chunkDsmColEnd[chunk] = dsmCol + 1;
+            }
+        }
+
+        // 4. one ground sampler per thread (each holds the terms of its current row)
+        std::vector<fusion::raster::GridBilinearSampler> groundSamplers;
+        groundSamplers.reserve(static_cast<size_t>(numThreads));
+        for (int thread_i = 0; thread_i < numThreads; ++thread_i) {
+            groundSamplers.emplace_back(groundRaster, dsmInfo);
+        }
+        if (numThreads > 1) {
+            std::cout << "[GridMetrics] Using " << numThreads << " threads for the raster's pixels.\n";
+        }
 
         // banded metrics: each row of cells is computed as soon as the DSM
         // has been read past it, and its heights are freed
-        bool isBandedMetrics = true;
         int nextCellRowToCompute = 0;
+        const bool hasDsmNoData = dsmInfo.hasNoData;
+        const float dsmNoData = static_cast<float>(dsmInfo.noDataValue);
+        const size_t dsmWidth = static_cast<size_t>(dsmInfo.width);
 
         for (int rowStart = 0; rowStart < dsmInfo.height; rowStart += blockSizeRows) {
             int currentBlockRows = std::min(blockSizeRows, dsmInfo.height - rowStart);
@@ -1455,33 +1546,42 @@ int main(int argc, char* argv[]) {
             auto tRead1 = std::chrono::steady_clock::now();
             secReadDecomp += std::chrono::duration<double>(tRead1 - tRead0).count();
 
-            auto tBin0 = std::chrono::steady_clock::now();
-            double secBandMetricsBlock = 0.0;
+            // the rows of cells the DSM has been read past once this block is binned
+            int rLast = rowStart + currentBlockRows - 1;
+            int numCompletedCellRows = rows;
+            if (rLast + 1 < dsmInfo.height) {
+                double yNext = fusion::raster::PixelCentreY(dsmInfo, rLast + 1);
+                double cellRowsAbove = (gridMaxY - yNext) / cellSize;
+                numCompletedCellRows = cellRowsAbove > 0.0 ? std::min(rows, static_cast<int>(cellRowsAbove)) : 0;
+            }
 
-            for (int br = 0; br < currentBlockRows; ++br) {
-                int rGlobal = rowStart + br;
-                double y = fusion::raster::PixelCentreY(dsmInfo, rGlobal);
-                gridGroundSampler.SetRow(rGlobal);
-                for (int cGlobal = 0; cGlobal < dsmInfo.width; ++cGlobal) {
-                    double x = fusion::raster::PixelCentreX(dsmInfo, cGlobal);
-                    float val = dsmBlock[br * dsmInfo.width + cGlobal];
-
-                    bool isZeroFill = false;
-                    if ((dsmInfo.hasNoData && val == static_cast<float>(dsmInfo.noDataValue)) || std::isnan(val)) {
-                        if (!nodataAsZero) {
-                            continue;
-                        }
-                        // /nodata-as-zero: a missing pixel is a zero-height return
-                        val = 0.0f;
-                        isZeroFill = true;
+            // A. bin one chunk's pixels of this block, then compute its finished cells
+            auto binChunk = [&](int chunk, fusion::raster::GridBilinearSampler& gridGroundSampler, double& secChunkMetrics) {
+                int dsmColBegin = chunkDsmColBegin[chunk];
+                int dsmColEnd = chunkDsmColEnd[chunk];
+                for (int br = 0; br < currentBlockRows; ++br) {
+                    int rGlobal = rowStart + br;
+                    int row = cellRowOfDsmRow[rGlobal];
+                    if (row < 0 || dsmColBegin >= dsmColEnd) continue;
+                    double y = dsmRowY[rGlobal];
+                    if (hasGround) {
+                        gridGroundSampler.SetRow(rGlobal);
                     }
+                    const float* dsmRowValues = dsmBlock.data() + static_cast<size_t>(br) * dsmWidth;
+                    CellAccumulator* cellRow = grid.data() + static_cast<size_t>(row) * cols;
+                    for (int cGlobal = dsmColBegin; cGlobal < dsmColEnd; ++cGlobal) {
+                        float val = dsmRowValues[cGlobal];
 
-                    int col = static_cast<int>((x - gridMinX) / cellSize);
-                    int row = static_cast<int>((gridMaxY - y) / cellSize);
-                    if (col == cols && x == gridMaxX) col = cols - 1;
-                    if (row == rows && y == gridMinY) row = rows - 1;
+                        bool isZeroFill = false;
+                        if ((hasDsmNoData && val == dsmNoData) || std::isnan(val)) {
+                            if (!nodataAsZero) {
+                                continue;
+                            }
+                            // /nodata-as-zero: a missing pixel is a zero-height return
+                            val = 0.0f;
+                            isZeroFill = true;
+                        }
 
-                    if (col >= 0 && col < cols && row >= 0 && row < rows) {
                         double elevation = val;
                         if (hasGround && !isZeroFill) {
                             auto gz = gridGroundSampler.Sample(cGlobal);
@@ -1492,7 +1592,7 @@ int main(int argc, char* argv[]) {
                         }
                         elevation = zTransform.Apply(elevation);
 
-                        auto& cell = grid[row * cols + col];
+                        auto& cell = cellRow[cellColOfDsmCol[cGlobal]];
                         cell.totalReturns++;
                         cell.firstReturns++;
                         cell.returnNumberCounts[0]++;
@@ -1502,7 +1602,7 @@ int main(int argc, char* argv[]) {
                         }
 
                         if (enableExp) {
-                            cell.cellPoints.push_back({x, y, elevation});
+                            cell.cellPoints.push_back({dsmColX[cGlobal], y, elevation});
                         }
 
                         if (elevation >= 0.0) {
@@ -1526,28 +1626,57 @@ int main(int argc, char* argv[]) {
                     }
                 }
 
-                // compute every row of cells the DSM has now been read past,
-                // and free their heights (cell rows only grow downward)
-                if (isBandedMetrics) {
-                    int numCompletedCellRows = rows;
-                    if (rGlobal + 1 < dsmInfo.height) {
-                        double yNext = fusion::raster::PixelCentreY(dsmInfo, rGlobal + 1);
-                        double cellRowsAbove = (gridMaxY - yNext) / cellSize;
-                        numCompletedCellRows = cellRowsAbove > 0.0 ? std::min(rows, static_cast<int>(cellRowsAbove)) : 0;
+                // compute this chunk's cells in every row the DSM has now
+                // been read past, and free their heights
+                auto tChunkMetrics0 = std::chrono::steady_clock::now();
+                for (int cellRowIdx = nextCellRowToCompute; cellRowIdx < numCompletedCellRows; ++cellRowIdx) {
+                    for (int cellCol = chunkCellColStart[chunk]; cellCol < chunkCellColStart[chunk + 1]; ++cellCol) {
+                        computeCellMetrics(static_cast<size_t>(cellRowIdx) * cols + cellCol);
                     }
-                    auto tBandMetrics0 = std::chrono::steady_clock::now();
-                    for (; nextCellRowToCompute < numCompletedCellRows; ++nextCellRowToCompute) {
-                        for (int cellCol = 0; cellCol < cols; ++cellCol) {
-                            computeCellMetrics(static_cast<size_t>(nextCellRowToCompute) * cols + cellCol);
-                        }
+                }
+                auto tChunkMetrics1 = std::chrono::steady_clock::now();
+                secChunkMetrics += std::chrono::duration<double>(tChunkMetrics1 - tChunkMetrics0).count();
+            };
+
+            // B. run the chunks on the threads, each thread taking the next unclaimed chunk
+            auto tBin0 = std::chrono::steady_clock::now();
+            std::atomic<int> nextChunk{0};
+            std::vector<double> secThreadMetrics(static_cast<size_t>(numThreads), 0.0);
+            std::vector<std::exception_ptr> threadErrors(static_cast<size_t>(numThreads));
+            auto runChunks = [&](int thread_i) {
+                try {
+                    for (int chunk = nextChunk.fetch_add(1); chunk < numChunks; chunk = nextChunk.fetch_add(1)) {
+                        binChunk(chunk, groundSamplers[thread_i], secThreadMetrics[thread_i]);
                     }
-                    auto tBandMetrics1 = std::chrono::steady_clock::now();
-                    secBandMetricsBlock += std::chrono::duration<double>(tBandMetrics1 - tBandMetrics0).count();
+                } catch (...) {
+                    threadErrors[thread_i] = std::current_exception();
+                }
+            };
+            std::vector<std::thread> workers;
+            for (int thread_i = 1; thread_i < numThreads; ++thread_i) {
+                workers.emplace_back(runChunks, thread_i);
+            }
+            runChunks(0);
+            for (auto& worker : workers) {
+                worker.join();
+            }
+            for (const auto& threadError : threadErrors) {
+                if (threadError) {
+                    std::rethrow_exception(threadError);
                 }
             }
+            nextCellRowToCompute = std::max(nextCellRowToCompute, numCompletedCellRows);
             auto tBin1 = std::chrono::steady_clock::now();
-            secBinning += std::chrono::duration<double>(tBin1 - tBin0).count() - secBandMetricsBlock;
-            secMetrics += secBandMetricsBlock;
+
+            // C. profile: the metric share of this block's elapsed time is
+            //    the threads' mean metric time; the rest is binning
+            double secBlockMetrics = 0.0;
+            for (double secThread : secThreadMetrics) {
+                secBlockMetrics += secThread;
+            }
+            secBlockMetrics /= numThreads;
+            secBinning += std::chrono::duration<double>(tBin1 - tBin0).count() - secBlockMetrics;
+            secMetrics += secBlockMetrics;
         }
         dsmRaster.Close();
     } else {
