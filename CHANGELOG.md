@@ -8,6 +8,17 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+- `gridmetrics` with a single raster input splits the raster's pixels
+  among threads (`/threads`, default 4, which previously applied only to
+  batch/tiled mode). Each thread takes whole columns of cells, so every
+  cell gets its pixels from one thread in the raster's row order, and the
+  output is identical to the bit at any thread count (checked on 6 cases
+  at 1 to 16 threads). GDAL decompresses with the same number of threads
+  unless `GDAL_NUM_THREADS` is set. Each pixel's cell is found from tables
+  worked out once per raster row and column. On one NAIP-CHM tile the run
+  took 1.62 s at 1 thread, 0.77 s at 4, and 0.47 s at 16, against 1.94 s
+  before; on one NAIP3D DSM tile with a ground raster, 2.93 s at 4
+  threads against 6.22 s.
 - `gridmetrics` rounds heights before the height-distribution metrics by
   default: each height is set to the middle of its 2 cm step (meters) or
   1/16 ft step (feet), so no height moves by more than 1 cm and each

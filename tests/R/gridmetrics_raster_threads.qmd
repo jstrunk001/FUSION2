@@ -1,0 +1,374 @@
+---
+title: "FUSION2 gridmetrics: threaded raster pixel loop, identical output and speed"
+author: "Jacob Strunk"
+date: today
+---
+
+<!--
+Checks the rewritten raster pixel loop in gridmetrics (cell lookups worked
+out once per DSM row and column, the grid's cell columns split among
+threads) against the unchanged code at the same commit, then times it.
+
+1. Every case is run with the reference build and with the new build at
+   1, 2, 3, 4, 8, and 16 threads. Every band of every output raster, and the
+   /output-table text, must be identical to the reference, including where
+   the no-data values are.
+2. The cases cover a DSM with a ground model, a DSM without one, a NAIP-CHM
+   tile with no-data pixels at its edges, and the options that take other
+   paths through the loop: /strata, /strataraster, /outlier, /surfstats,
+   /zexact, /nodata-as-zero, /exp, and a cell size that does not divide the
+   tile evenly.
+3. Speed: the main DSM and NAIP-CHM cases, files in the file cache, three
+   repeats at each thread count.
+
+Pipeline-style script (r_coding_standards.md Section 19). Not rendered: run
+it chunk by chunk, or extract the code with knitr::purl() and run that.
+Rasters go to %LOCALAPPDATA%\FUSION2_build\raster_threads, outside Box Sync;
+the tables go to tests/R/output through file_version().
+-->
+
+# Step 1: Set paths and load packages
+
+Sets the two builds, the inputs, the thread counts, and the outputs.
+
+```{r, setup, eval=T}
+
+    # 1. load packages
+        library(data.table)
+        library(terra)
+
+    # 2. set the builds, inputs, and outputs
+
+        # A. reference: the committed code before the change; new: the rewritten loop
+        dir_build_root = file.path(Sys.getenv("LOCALAPPDATA"), "FUSION2_build")
+        path_gridmetrics_reference = file.path(dir_build_root, "ref_head", "bin", "gridmetrics.exe")
+        path_gridmetrics_new = file.path(dir_build_root, "bin_raster_threads", "gridmetrics.exe")
+
+        # B. inputs: two DSM tiles (one with a ground model) and the large NAIP-CHM tile
+        dir_naip3d_dsm = "K:/naip3d/WA/WA_2023/2023_hxip_washington/dsm"
+        path_dsm_ground = file.path(dir_naip3d_dsm, "2023_hxip_wa_dsm_10011.tif")
+        path_dsm_ground_vrt = file.path(dir_build_root, "gridmetrics_throughput", "dtm_vrt", "2023_hxip_wa_dsm_10011_dtm.vrt")
+        path_dsm_no_ground = file.path(dir_naip3d_dsm, "2023_hxip_wa_dsm_8099.tif")
+        path_chm = "K:/naipchm/2023/m_4709764_nw_14_060_20230919_20231116_chm.tif"
+
+        # C. outputs
+        dir_threads = file.path(dir_build_root, "raster_threads")
+        dir_summary = file.path("tests", "R", "output")
+        dir.create(dir_threads, recursive = TRUE, showWarnings = FALSE)
+
+        # D. thread counts checked and timed
+        n_threads_tested = c(1, 2, 3, 4, 8, 16)
+        n_speed_repeats = 3
+
+    # Validation 2 (STOP). confirm both builds and every input exist
+        paths_needed = c(
+            path_gridmetrics_reference
+            , path_gridmetrics_new
+            , path_dsm_ground
+            , path_dsm_ground_vrt
+            , path_dsm_no_ground
+            , path_chm
+        )
+        if(!all(file.exists(paths_needed))){
+            stop("Missing: ", paste(paths_needed[!file.exists(paths_needed)], collapse = ", "))
+        }
+
+```
+
+# Step 2: Define helper functions
+
+One helper runs gridmetrics and returns its elapsed time and profile, and
+one compares every band of two output rasters.
+
+```{r, helpers, eval=T}
+
+    # 1. define the function that runs gridmetrics on one input and returns its elapsed and stage times
+        fn_run_gridmetrics = function(
+            path_exe
+            , path_input
+            , options_tool
+            , dir_run_out
+        ){
+
+            # A. a fresh output folder and the tool's arguments
+            dir.create(dir_run_out, recursive = TRUE, showWarnings = FALSE)
+            args_tool = c(
+                path_input
+                , strsplit(options_tool, " ")[[1]]
+                , "/profile"
+                , paste0("/outdir:", dir_run_out)
+            )
+
+            # B. run it and time the whole process
+            time_start = proc.time()[["elapsed"]]
+            result_run = processx::run(
+                path_exe
+                , args_tool
+                , error_on_status = FALSE
+            )
+            seconds_elapsed = proc.time()[["elapsed"]] - time_start
+            writeLines(result_run$stdout, file.path(dir_run_out, "run_log.txt"))
+
+            # C. the profile stage times
+            lines_tool_output = strsplit(result_run$stdout, "\r?\n")[[1]]
+            nms_stages = c(
+                read_seconds = "Read & Decompression"
+                , binning_seconds = "Spatial Binning & Ground Lookup"
+                , metrics_seconds = "Metric Computation & Statistics"
+                , total_seconds = "Total Elapsed Time"
+            )
+            dt_run = data.table::data.table(
+                exit_status = result_run$status
+                , elapsed_seconds = seconds_elapsed
+            )
+            for(stage_i in 1:length(nms_stages)){
+                line_stage = grep(nms_stages[stage_i], lines_tool_output, fixed = TRUE, value = TRUE)
+                seconds_stage = NA_real_
+                if(length(line_stage) == 1){
+                    seconds_stage = as.numeric(sub(".*?([0-9.]+) s.*", "\\1", line_stage))
+                }
+                data.table::set(
+                    dt_run
+                    , j = names(nms_stages)[stage_i]
+                    , value = seconds_stage
+                )
+            }
+            dt_run
+        }
+
+    # 2. define the function that compares every output of two run folders, band by band
+        fn_compare_outputs = function(dir_reference, dir_new){
+
+            # A. the output rasters and tables of the reference run
+            paths_reference_tif = list.files(dir_reference, pattern = "\\.tif$", full.names = TRUE)
+            paths_reference_csv = list.files(dir_reference, pattern = "\\.csv$", full.names = TRUE)
+            n_bands_differing = 0
+            n_files_missing = 0
+
+            # B. every band of every raster: same values, same no-data cells
+            for(tif_i in 1:length(paths_reference_tif)){
+                path_new_tif = file.path(dir_new, basename(paths_reference_tif[tif_i]))
+                if(!file.exists(path_new_tif)){
+                    n_files_missing = n_files_missing + 1
+                    next
+                }
+                rast_reference = terra::rast(paths_reference_tif[tif_i])
+                rast_new = terra::rast(path_new_tif)
+                if(terra::nlyr(rast_reference) != terra::nlyr(rast_new)){
+                    n_bands_differing = n_bands_differing + terra::nlyr(rast_reference)
+                    next
+                }
+                values_reference = terra::values(rast_reference, mat = TRUE)
+                values_new = terra::values(rast_new, mat = TRUE)
+                for(band_i in 1:ncol(values_reference)){
+                    is_band_identical = identical(values_reference[, band_i], values_new[, band_i])
+                    if(!is_band_identical){
+                        n_bands_differing = n_bands_differing + 1
+                    }
+                }
+            }
+
+            # C. every table, as text
+            n_tables_differing = 0
+            for(csv_i in seq_len(length(paths_reference_csv))){
+                path_new_csv = file.path(dir_new, basename(paths_reference_csv[csv_i]))
+                if(!file.exists(path_new_csv)){
+                    n_files_missing = n_files_missing + 1
+                    next
+                }
+                is_table_identical = identical(
+                    readLines(paths_reference_csv[csv_i])
+                    , readLines(path_new_csv)
+                )
+                if(!is_table_identical){
+                    n_tables_differing = n_tables_differing + 1
+                }
+            }
+
+            data.table::data.table(
+                n_rasters = length(paths_reference_tif)
+                , n_tables = length(paths_reference_csv)
+                , n_files_missing = n_files_missing
+                , n_bands_differing = n_bands_differing
+                , n_tables_differing = n_tables_differing
+            )
+        }
+
+```
+
+# Step 3: List the cases
+
+Each case is one input with one set of options. The first two are the
+settings of the throughput tests; the others take the loop's other paths.
+
+```{r, cases, eval=T}
+
+    # 1. the cases
+        dt_cases = data.table::data.table(
+            case = c(
+                "dsm_ground"
+                , "dsm_ground_options"
+                , "dsm_no_ground_odd_cells"
+                , "chm"
+                , "chm_zexact_zero_fill"
+                , "chm_exp_table"
+            )
+            , path_input = c(
+                path_dsm_ground
+                , path_dsm_ground
+                , path_dsm_no_ground
+                , path_chm
+                , path_chm
+                , path_chm
+            )
+            , options = c(
+                paste0("/cellsize:66 /minht:6 /ground:", path_dsm_ground_vrt)
+                , paste0("/cellsize:66 /minht:6 /ground:", path_dsm_ground_vrt, " /strata:6,20,50,100 /strataraster /outlier:-10,250 /surfstats")
+                , "/cellsize:73.3 /minht:6"
+                , "/cellsize:30 /zmult:0.01 /minht:2"
+                , "/cellsize:30 /zmult:0.01 /minht:2 /zexact /nodata-as-zero"
+                , "/cellsize:30 /zmult:0.01 /minht:2 /exp /output-table:metrics.csv"
+            )
+            , is_timed = c(TRUE, FALSE, FALSE, TRUE, FALSE, FALSE)
+        )
+
+    # Validation 1 (INSPECT). confirm the case list looks right
+        print(dt_cases[, .(case, is_timed, options)])
+
+```
+
+# Step 4: Check that the output is identical
+
+Runs each case once with the reference build and once with the new build at
+each thread count, and compares every output with the reference.
+
+```{r, identity, eval=T}
+
+    # 1. run and compare every case
+        list_compare_rows = list()
+        for(case_i in 1:nrow(dt_cases)){
+            dt_case = dt_cases[case_i]
+
+            # A. the reference run
+            dir_reference = file.path(dir_threads, "identity", dt_case$case, "reference")
+            dt_run_reference = fn_run_gridmetrics(
+                path_gridmetrics_reference
+                , dt_case$path_input
+                , dt_case$options
+                , dir_reference
+            )
+            if(dt_run_reference$exit_status != 0){
+                stop("Reference run failed for case ", dt_case$case)
+            }
+
+            # B. the new build at each thread count, compared with the reference
+            for(threads_i in 1:length(n_threads_tested)){
+                n_threads = n_threads_tested[threads_i]
+                dir_new = file.path(dir_threads, "identity", dt_case$case, paste0("threads_", sprintf("%02d", n_threads)))
+                dt_run_new = fn_run_gridmetrics(
+                    path_gridmetrics_new
+                    , dt_case$path_input
+                    , paste0(dt_case$options, " /threads:", n_threads)
+                    , dir_new
+                )
+                dt_compare = fn_compare_outputs(dir_reference, dir_new)
+                dt_compare[, case := dt_case$case]
+                dt_compare[, n_threads := n_threads]
+                dt_compare[, exit_status := dt_run_new$exit_status]
+                list_compare_rows[[length(list_compare_rows) + 1]] = dt_compare
+                message(dt_case$case, " threads ", n_threads, ": ", dt_compare$n_bands_differing, " bands differ")
+            }
+        }
+        dt_identity = data.table::rbindlist(list_compare_rows)
+
+    # Validation 1 (STOP). confirm every output of every run is identical to the reference
+        dt_identity_failed = dt_identity[
+            exit_status != 0 |
+            n_files_missing > 0 |
+            n_bands_differing > 0 |
+            n_tables_differing > 0
+        ]
+        if(nrow(dt_identity_failed) > 0){
+            print(dt_identity_failed)
+            stop(nrow(dt_identity_failed), " runs differ from the reference.")
+        }
+
+```
+
+# Step 5: Time the builds
+
+Each timed case, three repeats per build and thread count, files in the
+file cache (the identity runs above have just read them).
+
+```{r, speed, eval=T}
+
+    # 1. time every build and thread count
+        list_speed_rows = list()
+        dt_cases_timed = dt_cases[is_timed == TRUE]
+        dt_builds = data.table::data.table(
+            build = c("reference", paste0("new_threads_", sprintf("%02d", n_threads_tested)))
+            , path_exe = c(path_gridmetrics_reference, rep(path_gridmetrics_new, length(n_threads_tested)))
+            , option_threads = c("", paste0(" /threads:", n_threads_tested))
+            , n_threads = c(1, n_threads_tested)
+        )
+        for(case_i in 1:nrow(dt_cases_timed)){
+            dt_case = dt_cases_timed[case_i]
+            for(repeat_i in 1:n_speed_repeats){
+                for(build_i in 1:nrow(dt_builds)){
+                    dt_build = dt_builds[build_i]
+                    dir_run = file.path(dir_threads, "speed", dt_case$case, dt_build$build, paste0("repeat_", repeat_i))
+                    dt_run = fn_run_gridmetrics(
+                        dt_build$path_exe
+                        , dt_case$path_input
+                        , paste0(dt_case$options, dt_build$option_threads)
+                        , dir_run
+                    )
+                    dt_run[, case := dt_case$case]
+                    dt_run[, build := dt_build$build]
+                    dt_run[, n_threads := dt_build$n_threads]
+                    dt_run[, repeat_i := repeat_i]
+                    list_speed_rows[[length(list_speed_rows) + 1]] = dt_run
+                }
+            }
+        }
+        dt_speed_runs = data.table::rbindlist(list_speed_rows)
+
+    # Validation 1 (STOP). confirm every timed run succeeded
+        if(any(dt_speed_runs$exit_status != 0)){
+            stop("A timed run failed.")
+        }
+
+    # 2. median of the repeats, and the speed-up over the reference
+        dt_speed_summary = dt_speed_runs[
+            , .(
+                elapsed_seconds = median(elapsed_seconds)
+                , read_seconds = median(read_seconds)
+                , binning_seconds = median(binning_seconds)
+                , metrics_seconds = median(metrics_seconds)
+            )
+            , by = .(case, build, n_threads)
+        ]
+        dt_reference_time = dt_speed_summary[build == "reference", .(case, elapsed_seconds_reference = elapsed_seconds, binning_seconds_reference = binning_seconds)]
+        dt_speed_summary_ratio = merge(dt_speed_summary, dt_reference_time, by = "case")
+        dt_speed_summary_ratio[, speedup_elapsed := elapsed_seconds_reference / elapsed_seconds]
+        dt_speed_summary_ratio[, speedup_binning := binning_seconds_reference / binning_seconds]
+
+    # Validation 2 (INSPECT). confirm the timings look plausible
+        print(dt_speed_summary_ratio[order(case, n_threads, build)])
+
+    # 3. save the identity table and the timings
+        note_run = "threaded raster pixel loop in gridmetrics: identity against the unchanged code, and times at 1 to 16 threads"
+        path_identity = RForInvt::file_version(
+            file.path(dir_summary, "gridmetrics_raster_threads_identity.csv")
+            , increment = TRUE
+            , note = note_run
+        )
+        data.table::fwrite(dt_identity, path_identity)
+        path_speed = RForInvt::file_version(
+            file.path(dir_summary, "gridmetrics_raster_threads_speed.csv")
+            , increment = TRUE
+            , note = note_run
+        )
+        data.table::fwrite(dt_speed_summary_ratio, path_speed)
+
+```
