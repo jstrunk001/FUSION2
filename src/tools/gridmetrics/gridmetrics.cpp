@@ -1140,10 +1140,6 @@ int main(int argc, char* argv[]) {
         std::cout << "[GridMetrics] Loaded ground surface DEM: " << groundPathStr << "\n";
     }
 
-    // ground lookups read the ground raster's in-memory band directly
-    // (same values as GetElevation(), see BilinearSampler)
-    fusion::raster::BilinearSampler groundSampler(groundRaster);
-
     // threads for a single raster input: the pixel loop splits the grid's
     // cell columns among them, and GDAL decompresses blocks with the same
     // number unless GDAL_NUM_THREADS is already set
@@ -1218,6 +1214,27 @@ int main(int argc, char* argv[]) {
             }
         }
     }
+
+    // Read only the part of the ground raster under the input (its extent
+    // plus one cell size, and two ground cells, on every side) instead of
+    // the whole file: a large ground model or a VRT of many ground tiles is
+    // mostly outside one tile. A lookup outside that part reads its cell from
+    // the file, so every value is the same as with the whole raster in
+    // memory.
+    if (hasGround) {
+        bool isWindowSet = groundRaster.SetCacheWindowForExtent(
+            gridMinX - cellSize, gridMinY - cellSize, gridMaxX + cellSize, gridMaxY + cellSize);
+        if (isWindowSet) {
+            auto groundWindow = groundRaster.GetCacheWindow();
+            std::cout << "[GridMetrics] Reading " << groundWindow.width << " x " << groundWindow.height
+                      << " of the ground raster's " << groundRaster.GetWidth() << " x " << groundRaster.GetHeight()
+                      << " cells (the part under the input).\n";
+        }
+    }
+
+    // ground lookups read the ground raster's in-memory band directly
+    // (same values as GetElevation(), see BilinearSampler)
+    fusion::raster::BilinearSampler groundSampler(groundRaster);
 
     // Height rounding for the elev_* metrics (see HeightRounding.h): units
     // from /zunits or the CRS (the input's, else the ground raster's), off

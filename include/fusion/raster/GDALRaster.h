@@ -97,10 +97,38 @@ public:
     std::optional<double> GetElevation(double x, double y, SampleMethod method = SampleMethod::Bilinear, int band = 1) const;
     std::optional<double> GetCellValue(int col, int row, int band = 1) const;
 
-    // The band's in-memory copy (width * height values, row by row), read
-    // from the file on first use; nullptr when the band cannot be read.
-    // Values are as stored: the caller handles the NoData value.
+    // The band's in-memory copy, read from the file on first use; nullptr
+    // when the band cannot be read. It holds the cache window (see
+    // GetCacheWindow: the whole raster unless SetCacheWindow was called),
+    // width * height values, row by row. Values are as stored: the caller
+    // handles the NoData value.
     const float* GetCachedBandData(int band = 1) const;
+
+    // The block of pixels the in-memory copy covers
+    struct CacheWindow {
+        int colOffset{0};
+        int rowOffset{0};
+        int width{0};
+        int height{0};
+    };
+
+    // Limits the in-memory copy of each band to the block of pixels starting
+    // at (colOffset, rowOffset), cols wide and rows high, clamped to the
+    // raster, so a run that samples only part of a large raster (the ground
+    // model under one tile) reads only that part. Call it after Open() and
+    // before a band is first read; returns false if the raster is not open,
+    // a band is already in memory, or the block misses the raster. A cell
+    // outside the block is read from the file on its own when asked for, so
+    // every value is the same as with the whole band in memory.
+    bool SetCacheWindow(int colOffset, int rowOffset, int cols, int rows);
+
+    // SetCacheWindow for the block of pixels under a map extent, plus
+    // marginCells pixels on every side (bilinear sampling reads one pixel
+    // past the point's own; two keeps every neighbor inside the block)
+    bool SetCacheWindowForExtent(double minX, double minY, double maxX, double maxY, int marginCells = 2);
+
+    // The cache window: the whole raster unless SetCacheWindow was called
+    CacheWindow GetCacheWindow() const;
 
     // The inverse of the raster's geotransform (map x, y to column, row)
     const double* GetInverseGeotransform() const;
@@ -145,11 +173,16 @@ private:
     RasterInfo m_info;
 
     // Populates the in-memory cache for the given (1-based) band, via a
-    // single bulk RasterIO read, if it isn't already cached. GetCellValue
-    // uses this instead of issuing one RasterIO call per cell -- see
-    // GDALRaster.cpp for why. Returns false if the band can't be cached
-    // (raster not open, band out of range, or the read itself fails).
+    // single bulk RasterIO read of the cache window, if it isn't already
+    // cached. GetCellValue uses this instead of issuing one RasterIO call
+    // per cell -- see GDALRaster.cpp for why. Returns false if the band
+    // can't be cached (raster not open, band out of range, or the read
+    // itself fails).
     bool EnsureBandCached(int bandIdx) const;
+
+    // Reads one cell from the file (a cell outside the cache window); safe
+    // to call from several threads at once
+    std::optional<float> ReadCellFromFile(int col, int row, int bandIdx) const;
 };
 
 // Bilinear sampling of band 1 of a raster, for the many-millions-of-calls
@@ -174,6 +207,7 @@ private:
     int m_height;
     bool m_hasNoData;
     double m_noDataValue;
+    GDALRaster::CacheWindow m_window;   // the block m_values holds
 };
 
 // Bilinear sampling of band 1 of a source raster (such as a 15 ft DTM) at
@@ -201,10 +235,15 @@ private:
         int index0 = 0;           // first neighbor, clamped to the raster
         int index1 = 0;           // second neighbor, clamped to the raster
         double weight = 0.0;      // weight of the second neighbor
+        bool isInWindow = false;  // both neighbors inside the in-memory window
+        int local0 = 0;           // first neighbor, counted from the window's edge
+        int local1 = 0;           // second neighbor, counted from the window's edge
     };
 
-    // the terms GetElevation() derives from one position (column or row)
-    static AxisTerms TermsFor(double position, int size);
+    // the terms GetElevation() derives from one position (column or row),
+    // with the neighbors' places in the in-memory window [windowOffset,
+    // windowOffset + windowSize)
+    static AxisTerms TermsFor(double position, int size, int windowOffset, int windowSize);
 
     const GDALRaster* m_source;
     BilinearSampler m_fallback;
@@ -214,6 +253,7 @@ private:
     bool m_hasNoData;
     double m_noDataValue;
     bool m_isSeparable;
+    GDALRaster::CacheWindow m_window;   // the block m_values holds
     RasterInfo m_targetInfo;
     std::vector<double> m_targetX;
     std::vector<AxisTerms> m_colTerms;
