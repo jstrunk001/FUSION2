@@ -13,7 +13,7 @@ Options:
   /exp	Compute additional experimental metrics from RSForTools
   /nodata-as-zero	Raster input only: count missing-data pixels (NaN or the raster's NoData value) as zero-height returns instead of skipping them -- for canopy height models where missing pixels are bare ground, so cover and density include them
   /profile	Report high-resolution wall-clock timing breakdown across decompression, binning, metric computation, and I/O
-  /gpu	Sort each cell's heights on an NVIDIA GPU (CUDA builds); results are identical to the CPU path, and runs fall back to the CPU without a GPU
+  /zexact	Keep heights unrounded for the elev_* metrics. By default each height is set to the middle of its 2 cm (meters) or 1/16 ft (feet) step first, which moves no height by more than 1 cm, leaves elev_mode unchanged, and makes the metrics faster to compute
   /vrt	Batch/tiled mode: generate a GDAL Virtual Raster (.vrt) across tile rasters (on by default)
   /merge	Batch/tiled mode: merge the VRT into a single global GeoTIFF file
   /ground:<value>	Path to ground surface DEM raster (GeoTIFF, ENVI, IMG), or a directory of DTM tiles to mosaic on the fly (default: )
@@ -40,6 +40,7 @@ Options:
   /outdir:<value>	Output directory for rasters and CSV reports (also the batch/tiled mode output directory) (default: .)
   /output-mode:<value>	Output raster mode: multiband or singleband (default: multiband)
   /output-table:<value>	Write the full per-cell metrics table alongside the raster (path ending in .csv or .sqlite) -- omit to skip table output entirely (default: )
+  /zunits:<value>	Units of the output heights for rounding: m or ft. Default: the linear unit of the input's CRS. Needed when heights are not in that unit (for example NAIP-CHM centimeters converted with /zmult:0.01 are meters) (default: )
   /tilesize:<value>	Batch/tiled mode: tile width,height in project units (default: 1000,1000)
-  /threads:<value>	Batch/tiled mode: number of parallel worker threads (default: 4)
+  /threads:<value>	Number of worker threads. Batch/tiled mode: tiles processed at once. A single raster input: threads sharing the raster's pixels (and GDAL's decompression, unless GDAL_NUM_THREADS is set); the output does not depend on the thread count (default: 4)
 ```

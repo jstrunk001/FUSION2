@@ -10,7 +10,7 @@ Options:
   /cleanup	Delete the processing subfolder after a fully successful run
   /merge	Also merge each raster stage's VRT into a single global GeoTIFF
   /first	Forwarded to whichever stage(s) accept it
-  /gpu	Forwarded to whichever stage(s) accept it
+  /zexact	Forwarded to whichever stage(s) accept it
   /zshift_ground:<value>	Forwarded to whichever stage(s) accept it (default: )
   /minht:<value>	Forwarded to whichever stage(s) accept it (default: )
   /buffer:<value>	Tile buffer distance (default: 50)
@@ -40,4 +40,5 @@ Options:
   /ground:<value>	Forwarded to whichever stage(s) accept it (default: )
   /window-b:<value>	Forwarded to whichever stage(s) accept it (default: )
   /smooth:<value>	Forwarded to whichever stage(s) accept it (default: )
+  /zunits:<value>	Forwarded to whichever stage(s) accept it (default: )
 ```
