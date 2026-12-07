@@ -10,7 +10,10 @@ and the prompt "fusion2 > " with a block cursor is set below the tree.
 
 Usage (needs numpy and Pillow, for example the Anaconda Python):
     python make_fusion2_split_logo.py <source.png> <out.svg> [--seed N]
-        [--transparent]
+        [--transparent] [--style wispy|grid]
+
+The default "wispy" style draws sparse, staggered, motion-blurred rain
+columns; "grid" fills the mirrored crown with evenly spaced characters.
 
 Render the SVG to PNG with a headless browser, for example:
     chrome --headless --screenshot=out.png --window-size=1200,1200 out.svg
@@ -36,6 +39,12 @@ FONT_SIZE = 15
 TREE_BOTTOM_SOURCE = 900     # last row of the tree; the old prompt text sits below it
 COVERAGE_BLUR = 7            # blur radius that turns thin branches into a crown outline
 MIN_CELL_FILL = 0.10         # blurred coverage a cell needs to get a character
+WISPY_SPACING = 21           # spacing of the rain columns in the wispy style
+WISPY_LINE = 20              # spacing of characters within a rain column
+WISPY_FONT_SIZE = 19
+WISPY_CODE_COLOR = (60, 255, 100)
+WISPY_TRUNK_COLOR = (60, 225, 185)
+WISPY_HEAD_COLOR = (215, 228, 222)
 CODE_COLOR = (46, 230, 120)
 HEAD_COLOR = (215, 255, 232)
 GLYPHS = "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ0123456789"
@@ -84,9 +93,132 @@ def png_data_uri(rgba_array):
     return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
+def running_max(values, half_window):
+    """Running maximum of a 1-D array over +/- half_window entries."""
+    padded = np.pad(values, half_window, mode="edge")
+    stacked = [padded[offset:offset + len(values)] for offset in range(2 * half_window + 1)]
+    return np.max(stacked, axis=0)
+
+
+def build_wispy_code(alpha_crop, top, seam_x, rng):
+    """Draw the code half as sparse, staggered, motion-blurred rain columns.
+
+    Each column starts where the mirrored crown edge reaches it, so the
+    column tops step down along the outline of the tree. Below that, the
+    column breaks into separate streams with gaps. Within a stream the
+    characters brighten toward its lower end, which sometimes ends in a pale
+    white character. Thin light streaks run along some streams, and the ground
+    is a row of short glowing bars.
+
+    Returns a dict of SVG element lists: trunk, code, heads, streaks, ground.
+    """
+    elements = {"trunk": [], "code": [], "heads": [], "streaks": [], "ground": []}
+
+    # A. outer edge of the tree in each row, as a distance from the seam,
+    #    smoothed so single stray points do not set the outline
+    is_covered = alpha_crop > 0.12
+    n_rows, half_width = is_covered.shape
+    column_index = np.arange(half_width)
+    distance_from_seam = (half_width - 1 - column_index)[None, :]
+    edge_distance = np.where(is_covered, distance_from_seam, 0).max(axis=1).astype(float)
+    edge_distance = running_max(edge_distance, 14)
+
+    # B. ground row: the row with the most tree points in the lowest part
+    rows_per_count = is_covered.sum(axis=1)
+    lowest_start = int(n_rows * 0.8)
+    ground_row = lowest_start + int(np.argmax(rows_per_count[lowest_start:]))
+    ground_y = top + ground_row
+    ground_extent = edge_distance[ground_row - 25:ground_row + 25].max()
+
+    # C. one rain column every WISPY_SPACING pixels out from the seam
+    n_columns = int(edge_distance.max() // WISPY_SPACING) + 1
+    for column_i in range(n_columns):
+        distance = 10 + column_i * WISPY_SPACING
+        column_x = seam_x + distance
+        rows_reaching = np.nonzero(edge_distance[:ground_row - 40] >= distance - 4)[0]
+        if len(rows_reaching) == 0:
+            continue
+        is_trunk = column_i == 0
+        column_top_y = top + rows_reaching.min() + rng.uniform(0, 10)
+        column_level = 1.0 if is_trunk else rng.uniform(0.45, 1.0)
+
+        # D. break the column into streams separated by gaps
+        glyph_y = column_top_y + WISPY_LINE
+        while glyph_y < ground_y - 12:
+            stream_length = rng.randint(3, 13)
+            stream_glyph_ys = []
+            for _ in range(stream_length):
+                if glyph_y >= ground_y - 12:
+                    break
+                stream_glyph_ys.append(glyph_y)
+                glyph_y += WISPY_LINE
+            stream_level = column_level * rng.uniform(0.55, 1.0)
+
+            # E. characters brighten toward the stream's lower end
+            for position_i, stream_glyph_y in enumerate(stream_glyph_ys):
+                glyph = rng.choice(GLYPHS)
+                is_last = position_i == len(stream_glyph_ys) - 1
+                if is_last and not is_trunk and rng.random() < 0.35:
+                    elements["heads"].append(
+                        '<text x="{:.1f}" y="{:.1f}" fill-opacity="{:.2f}">{}</text>'.format(
+                            column_x, stream_glyph_y, 0.55 + 0.4 * stream_level, glyph
+                        )
+                    )
+                    continue
+                along = (position_i + 1) / len(stream_glyph_ys)
+                opacity = stream_level * (0.35 + 0.65 * along ** 1.3)
+                target = "trunk" if is_trunk else "code"
+                elements[target].append(
+                    '<text x="{:.1f}" y="{:.1f}" fill-opacity="{:.2f}">{}</text>'.format(
+                        column_x, stream_glyph_y, opacity, glyph
+                    )
+                )
+
+            # F. a thin light streak along some streams
+            if stream_glyph_ys and rng.random() < 0.3:
+                streak_top = stream_glyph_ys[0] - WISPY_LINE * 0.9
+                streak_height = stream_glyph_ys[-1] - streak_top
+                elements["streaks"].append(
+                    '<rect x="{:.1f}" y="{:.1f}" width="1.4" height="{:.1f}" fill-opacity="{:.2f}"/>'.format(
+                        column_x - 0.7, streak_top, streak_height, 0.06 + 0.1 * stream_level
+                    )
+                )
+
+            # G. a gap before the next stream, longer lower in the crown
+            depth_share = (glyph_y - column_top_y) / max(ground_y - column_top_y, 1)
+            glyph_y += WISPY_LINE * rng.randint(0, 2 + int(4 * depth_share))
+
+        # H. short faint streaks between the columns
+        if not is_trunk and rng.random() < 0.6:
+            between_x = column_x - WISPY_SPACING / 2
+            streak_top = rng.uniform(column_top_y, ground_y - 60)
+            elements["streaks"].append(
+                '<rect x="{:.1f}" y="{:.1f}" width="1.2" height="{:.1f}" fill-opacity="{:.2f}"/>'.format(
+                    between_x, streak_top, rng.uniform(20, 70), rng.uniform(0.15, 0.35)
+                )
+            )
+
+    # I. ground: a row of short glowing bars and a faint line under them
+    bar_x = seam_x + 6
+    while bar_x < seam_x + ground_extent:
+        bar_height = rng.uniform(5, 15)
+        elements["ground"].append(
+            '<rect x="{:.1f}" y="{:.1f}" width="{:.1f}" height="{:.1f}" fill-opacity="{:.2f}"/>'.format(
+                bar_x, ground_y - bar_height, rng.uniform(1.5, 4.5), bar_height, rng.uniform(0.45, 1.0)
+            )
+        )
+        bar_x += rng.uniform(5, 11)
+    elements["ground"].append(
+        '<rect x="{:.1f}" y="{:.1f}" width="{:.1f}" height="1.5" fill-opacity="0.6"/>'.format(
+            seam_x, ground_y, ground_extent
+        )
+    )
+    return elements
+
+
 # 3. build the image -----------------------------------------------------------
 
-def build_svg(source_path, seed, transparent):
+def build_svg(source_path, seed, transparent, style):
     rng = random.Random(seed)
 
     # A. read the source logo and keep only the left-half tree
@@ -116,9 +248,12 @@ def build_svg(source_path, seed, transparent):
     half_width = mirrored_alpha.shape[1]
 
     # E. one character per grid cell that the mirrored tree covers
+    #    (grid style only; the wispy style is drawn by build_wispy_code)
     code_elements = []
     head_elements = []
     n_columns = int(half_width // COLUMN_WIDTH)
+    if style == "wispy":
+        n_columns = 0
     n_lines = int(mirrored_alpha.shape[0] // LINE_HEIGHT)
     for column_i in range(n_columns):
         x_start = column_i * COLUMN_WIDTH
@@ -169,6 +304,11 @@ def build_svg(source_path, seed, transparent):
         '<filter id="softglow" x="-5%" y="-5%" width="110%" height="110%">'
         '<feGaussianBlur stdDeviation="1.6" result="blur"/>'
         '<feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>',
+        '<filter id="streak" x="-60%" y="-20%" width="220%" height="140%">'
+        '<feGaussianBlur in="SourceGraphic" stdDeviation="0.4 4.5" result="smear"/>'
+        '<feGaussianBlur in="SourceGraphic" stdDeviation="3.5" result="halo"/>'
+        '<feMerge><feMergeNode in="halo"/><feMergeNode in="halo"/><feMergeNode in="smear"/>'
+        '<feMergeNode in="SourceGraphic"/></feMerge></filter>',
         '<linearGradient id="seam" x1="0" y1="0" x2="0" y2="1">'
         '<stop offset="0" stop-color="#7affd8" stop-opacity="0"/>'
         '<stop offset="0.25" stop-color="#7affd8" stop-opacity="0.55"/>'
@@ -193,6 +333,26 @@ def build_svg(source_path, seed, transparent):
     )
 
     # J. right half: the terminal code
+    if style == "wispy":
+        wispy = build_wispy_code(alpha_crop, top, seam_x, rng)
+        group_open = '<g font-family="{}" font-size="{}" font-weight="700" text-anchor="middle" fill="{}" filter="url(#streak)">'
+        parts.append('<g fill="{}" filter="url(#streak)">'.format(rgb_text(WISPY_CODE_COLOR)))
+        parts.extend(wispy["streaks"])
+        parts.extend(wispy["ground"])
+        parts.append("</g>")
+        parts.append(group_open.format(CODE_FONT, WISPY_FONT_SIZE, rgb_text(WISPY_TRUNK_COLOR)))
+        parts.extend(wispy["trunk"])
+        parts.append("</g>")
+        parts.append(group_open.format(CODE_FONT, WISPY_FONT_SIZE, rgb_text(WISPY_CODE_COLOR)))
+        parts.extend(wispy["code"])
+        parts.append("</g>")
+        parts.append(
+            '<g font-family="{}" font-size="{}" text-anchor="middle" fill="{}">'.format(
+                CODE_FONT, WISPY_FONT_SIZE, rgb_text(WISPY_HEAD_COLOR)
+            )
+        )
+        parts.extend(wispy["heads"])
+        parts.append("</g>")
     parts.append(
         '<g font-family="{}" font-size="{}" text-anchor="middle" fill="{}" filter="url(#softglow)">'.format(
             CODE_FONT, FONT_SIZE, rgb_text(CODE_COLOR)
@@ -230,8 +390,9 @@ if __name__ == "__main__":
     parser.add_argument("out_svg")
     parser.add_argument("--seed", type=int, default=3)
     parser.add_argument("--transparent", action="store_true")
+    parser.add_argument("--style", choices=["wispy", "grid"], default="wispy")
     arguments = parser.parse_args()
-    svg_text = build_svg(arguments.source_png, arguments.seed, arguments.transparent)
+    svg_text = build_svg(arguments.source_png, arguments.seed, arguments.transparent, arguments.style)
     with open(arguments.out_svg, "w", encoding="utf-8") as svg_file:
         svg_file.write(svg_text)
     print("wrote", arguments.out_svg)
