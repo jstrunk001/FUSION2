@@ -237,7 +237,14 @@ def rebuild(original_path, out_path, seed):
     smeared_image = Image.fromarray((smeared.clip(0, 1) * 255).astype(np.uint8), "L")
     root_glow = np.asarray(smeared_image.filter(ImageFilter.GaussianBlur(2.0))).astype(float) / 255.0
     root_light = np.clip(ROOT_GAIN * smeared + 1.3 * root_glow, 0, 1)[..., None] * np.array(ROOT_COLOR, dtype=float)
-    rebuilt = np.maximum(rebuilt, background_rows[:, None, :] + root_light)
+    #    (only right of the trunk and within the rebuilt rows, so the tree and
+    #    the prompt stay exactly as in the original)
+    code_rows = slice(CODE_TOP_Y, REBUILD_BOTTOM_Y)
+    code_cols = slice(SEAM_X + 1, None)
+    rebuilt[code_rows, code_cols] = np.maximum(
+        rebuilt[code_rows, code_cols],
+        background_rows[code_rows, None, :] + root_light[code_rows, code_cols],
+    )
 
     # I. save
     Image.fromarray(rebuilt.clip(0, 255).astype(np.uint8), "RGB").save(out_path)
