@@ -1,0 +1,392 @@
+---
+title: "FUSION2 gridmetrics with GDAL built for ZSTD, LERC, and libdeflate"
+author: "Jacob Strunk"
+date: today
+---
+
+<!--
+FUSION2's GDAL (vcpkg, static) is now built with the zstd and lerc features,
+and its TIFF library with zstd, lerc, and libdeflate (a faster DEFLATE
+decoder). This script checks the new build against the previous one on the
+compressed copies written by geotiff_compression_decode.qmd:
+
+1. The new build reads every copy; the previous build fails on the ZSTD and
+   LERC copies.
+2. On the original files, the new build's output is identical to the
+   previous build's (libdeflate must not change any value).
+3. Every lossless copy gives output identical to the original, with the new
+   build. The LERC copy with a largest error of 1/32 ft is lossy, so the
+   largest difference in each output band is reported instead.
+4. The read stage time of every file, with 1 and 4 threads, both builds,
+   3 repeats, files in the file cache.
+
+Pipeline-style script (r_coding_standards.md Section 19). Not rendered: run
+it chunk by chunk, or extract the code with knitr::purl() and run that.
+Rasters go to %LOCALAPPDATA%\FUSION2_build\gdal_codecs, outside Box Sync;
+the tables go to tests/R/output through file_version().
+-->
+
+# Step 1: Set paths and load packages
+
+Sets the two builds, the inputs, and the outputs.
+
+```{r, setup, eval=T}
+
+    # 1. load packages
+        library(data.table)
+        library(terra)
+
+    # 2. set the builds, inputs, and outputs
+
+        # A. previous build (threaded pixel loop, GDAL without ZSTD and LERC) and new build (same code, new GDAL)
+        dir_build_root = file.path(Sys.getenv("LOCALAPPDATA"), "FUSION2_build")
+        path_gridmetrics_previous = file.path(dir_build_root, "bin_raster_threads", "gridmetrics.exe")
+        path_gridmetrics_new = file.path(dir_build_root, "bin_gdal_codecs", "gridmetrics.exe")
+
+        # B. originals and their copies, with the options of the compression test
+        dir_copies = file.path(dir_build_root, "compression_test", "copies")
+        dt_originals = data.table::data.table(
+            name_tile = c(
+                "m_4709764_nw_14_060_20230919_20231116_chm"
+                , "m_4709002_se_15_030_20230819_20240209_chm"
+                , "2023_hxip_wa_dsm_8099"
+                , "2023_hxip_wa_dsm_5160"
+            )
+            , path_original = c(
+                "K:/naipchm/2023/m_4709764_nw_14_060_20230919_20231116_chm.tif"
+                , "K:/naipchm/2023/m_4709002_se_15_030_20230819_20240209_chm.tif"
+                , "K:/naip3d/WA/WA_2023/2023_hxip_washington/dsm/2023_hxip_wa_dsm_8099.tif"
+                , "K:/naip3d/WA/WA_2023/2023_hxip_washington/dsm/2023_hxip_wa_dsm_5160.tif"
+            )
+            , options = c(
+                "/cellsize:30 /zmult:0.01 /minht:2"
+                , "/cellsize:30 /zmult:0.01 /minht:2"
+                , "/cellsize:66 /minht:6 /ground:K:/dtm/wa_img_20240422/tile_216.img"
+                , "/cellsize:66 /minht:6 /ground:K:/dtm/wa_img_20240422/tile_128.img"
+            )
+        )
+
+        # C. outputs
+        dir_codecs = file.path(dir_build_root, "gdal_codecs")
+        dir_summary = file.path("tests", "R", "output")
+        dir.create(dir_codecs, recursive = TRUE, showWarnings = FALSE)
+
+        # D. thread settings and repeats
+        n_threads_tested = c(1, 4)
+        n_repeats = 3
+
+    # Validation 2 (STOP). confirm both builds and every original exist
+        paths_needed = c(
+            path_gridmetrics_previous
+            , path_gridmetrics_new
+            , dt_originals$path_original
+        )
+        if(!all(file.exists(paths_needed))){
+            stop("Missing: ", paste(paths_needed[!file.exists(paths_needed)], collapse = ", "))
+        }
+
+```
+
+# Step 2: Define helper functions
+
+One helper runs gridmetrics and returns its stage times, one compares two
+output rasters band by band.
+
+```{r, helpers, eval=T}
+
+    # 1. define the function that runs gridmetrics on one file and returns its exit status and stage times
+        fn_run_gridmetrics = function(
+            path_exe
+            , path_input
+            , options_tool
+            , dir_run_out
+        ){
+
+            # A. a fresh output folder and the tool's arguments
+            dir.create(dir_run_out, recursive = TRUE, showWarnings = FALSE)
+            args_tool = c(
+                path_input
+                , strsplit(options_tool, " ")[[1]]
+                , "/profile"
+                , paste0("/outdir:", dir_run_out)
+            )
+
+            # B. run it and keep its console output
+            result_run = processx::run(
+                path_exe
+                , args_tool
+                , error_on_status = FALSE
+            )
+            writeLines(result_run$stdout, file.path(dir_run_out, "run_log.txt"))
+            writeLines(result_run$stderr, file.path(dir_run_out, "run_log.txt.err"))
+
+            # C. the exit status and the profile stage times
+            lines_tool_output = strsplit(result_run$stdout, "\r?\n")[[1]]
+            nms_stages = c(
+                read_seconds = "Read & Decompression"
+                , binning_seconds = "Spatial Binning & Ground Lookup"
+                , total_seconds = "Total Elapsed Time"
+            )
+            dt_run = data.table::data.table(exit_status = result_run$status)
+            for(stage_i in 1:length(nms_stages)){
+                line_stage = grep(nms_stages[stage_i], lines_tool_output, fixed = TRUE, value = TRUE)
+                seconds_stage = NA_real_
+                if(length(line_stage) == 1){
+                    seconds_stage = as.numeric(sub(".*?([0-9.]+) s.*", "\\1", line_stage))
+                }
+                data.table::set(
+                    dt_run
+                    , j = names(nms_stages)[stage_i]
+                    , value = seconds_stage
+                )
+            }
+            dt_run
+        }
+
+    # 2. define the function that compares the metrics raster of two run folders, band by band
+        fn_compare_metrics = function(dir_reference, dir_other){
+
+            # A. the metrics raster of each run (one .tif per run folder)
+            path_reference_tif = list.files(dir_reference, pattern = "_gridmetrics\\.tif$", full.names = TRUE)
+            path_other_tif = list.files(dir_other, pattern = "_gridmetrics\\.tif$", full.names = TRUE)
+            if(length(path_reference_tif) != 1 || length(path_other_tif) != 1){
+                return(data.table::data.table(
+                    n_bands = NA_integer_
+                    , n_bands_identical = NA_integer_
+                    , n_cells_na_differ = NA_integer_
+                    , largest_difference = NA_real_
+                ))
+            }
+
+            # B. every band's values
+            values_reference = terra::values(terra::rast(path_reference_tif), mat = TRUE)
+            values_other = terra::values(terra::rast(path_other_tif), mat = TRUE)
+
+            # C. identical bands, cells that are missing in one but not the other, and the largest difference
+            n_bands_identical = 0
+            for(band_i in 1:ncol(values_reference)){
+                if(identical(values_reference[, band_i], values_other[, band_i])){
+                    n_bands_identical = n_bands_identical + 1
+                }
+            }
+            is_na_differ = is.na(values_reference) != is.na(values_other)
+            difference_abs = abs(values_reference - values_other)
+            largest_difference = suppressWarnings(max(difference_abs, na.rm = TRUE))
+            data.table::data.table(
+                n_bands = ncol(values_reference)
+                , n_bands_identical = n_bands_identical
+                , n_cells_na_differ = sum(is_na_differ)
+                , largest_difference = largest_difference
+            )
+        }
+
+```
+
+# Step 3: List the files
+
+Each original and every copy of it, with its compression type taken from
+the copy's name.
+
+```{r, files, eval=T}
+
+    # 1. one row per file: the original, then each copy
+        list_file_rows = list()
+        for(tile_i in 1:nrow(dt_originals)){
+            dt_tile = dt_originals[tile_i]
+            paths_copies = list.files(dir_copies, pattern = paste0("^", dt_tile$name_tile, "_.*\\.tif$"), full.names = TRUE)
+            nms_compression = sub(paste0("^", dt_tile$name_tile, "_"), "", tools::file_path_sans_ext(basename(paths_copies)))
+            list_file_rows[[tile_i]] = data.table::data.table(
+                name_tile = dt_tile$name_tile
+                , compression = c("original", nms_compression)
+                , path_input = c(dt_tile$path_original, paths_copies)
+                , options = dt_tile$options
+            )
+        }
+        dt_files = data.table::rbindlist(list_file_rows)
+        dt_files[, is_lossless := compression != "lerc_zstd_1_32ft"]
+        dt_files[, size_mb := file.size(path_input) / 1e6]
+
+    # Validation 1 (INSPECT). confirm the file list has every original and copy
+        print(dt_files[, .(name_tile, compression, size_mb = round(size_mb))])
+
+```
+
+# Step 4: Run both builds on every file
+
+Every file with both builds, at 1 and 4 threads, 3 repeats. Each file is read
+once beforehand so every timed run reads from the file cache.
+
+```{r, runs, eval=T}
+
+    # 1. the builds
+        dt_builds = data.table::data.table(
+            build = c("previous", "new")
+            , path_exe = c(path_gridmetrics_previous, path_gridmetrics_new)
+        )
+
+    # 2. run every file, build, thread setting, and repeat
+        list_run_rows = list()
+        for(file_i in 1:nrow(dt_files)){
+            dt_file = dt_files[file_i]
+
+            # A. put the file in the file cache
+            invisible(readBin(dt_file$path_input, "raw", n = file.size(dt_file$path_input)))
+
+            # B. the timed runs
+            for(build_i in 1:nrow(dt_builds)){
+                for(threads_i in 1:length(n_threads_tested)){
+                    for(repeat_i in 1:n_repeats){
+                        dir_run = file.path(
+                            dir_codecs
+                            , dt_file$name_tile
+                            , dt_file$compression
+                            , paste0(dt_builds$build[build_i], "_threads", n_threads_tested[threads_i], "_repeat", repeat_i)
+                        )
+                        dt_run = fn_run_gridmetrics(
+                            dt_builds$path_exe[build_i]
+                            , dt_file$path_input
+                            , paste0(dt_file$options, " /threads:", n_threads_tested[threads_i])
+                            , dir_run
+                        )
+                        dt_run[, name_tile := dt_file$name_tile]
+                        dt_run[, compression := dt_file$compression]
+                        dt_run[, build := dt_builds$build[build_i]]
+                        dt_run[, n_threads := n_threads_tested[threads_i]]
+                        dt_run[, repeat_i := repeat_i]
+                        dt_run[, dir_run := dir_run]
+                        list_run_rows[[length(list_run_rows) + 1]] = dt_run
+                    }
+                }
+            }
+            message(dt_file$name_tile, " ", dt_file$compression, " done")
+        }
+        dt_runs = data.table::rbindlist(list_run_rows)
+
+    # Validation 2a (STOP). confirm the new build read every file
+        dt_new_failed = dt_runs[build == "new" & exit_status != 0]
+        if(nrow(dt_new_failed) > 0){
+            print(dt_new_failed[, .(name_tile, compression, n_threads, repeat_i, exit_status)])
+            stop("The new build failed on ", nrow(dt_new_failed), " runs.")
+        }
+
+    # Validation 2b (INSPECT). confirm which files the previous build could not read
+        print(dt_runs[build == "previous", .(n_failed = sum(exit_status != 0)), by = .(name_tile, compression)][n_failed > 0])
+
+```
+
+# Step 5: Compare the outputs
+
+The first repeat at 1 thread of each run is compared: new build against
+previous build on the originals, and each copy against its original with the
+new build. Every 4-thread run is also compared with its 1-thread run.
+
+```{r, compare, eval=T}
+
+    # 1. the run folder of each file, build, and thread setting (first repeat)
+        dt_first_runs = dt_runs[repeat_i == 1, .(name_tile, compression, build, n_threads, dir_run, exit_status)]
+
+    # 2. new build against previous build, originals only, 1 thread
+        list_compare_rows = list()
+        for(tile_i in 1:nrow(dt_originals)){
+            nm_tile = dt_originals$name_tile[tile_i]
+            dir_previous = dt_first_runs[name_tile == nm_tile & compression == "original" & build == "previous" & n_threads == 1, dir_run]
+            dir_new = dt_first_runs[name_tile == nm_tile & compression == "original" & build == "new" & n_threads == 1, dir_run]
+            dt_compare = fn_compare_metrics(dir_previous, dir_new)
+            dt_compare[, comparison := "new build vs previous build, original file"]
+            dt_compare[, name_tile := nm_tile]
+            dt_compare[, compression := "original"]
+            list_compare_rows[[length(list_compare_rows) + 1]] = dt_compare
+        }
+
+    # 3. each copy against its original, new build, 1 thread
+        dt_copy_files = dt_files[compression != "original"]
+        for(copy_i in 1:nrow(dt_copy_files)){
+            dt_copy = dt_copy_files[copy_i]
+            dir_original = dt_first_runs[name_tile == dt_copy$name_tile & compression == "original" & build == "new" & n_threads == 1, dir_run]
+            dir_copy = dt_first_runs[name_tile == dt_copy$name_tile & compression == dt_copy$compression & build == "new" & n_threads == 1, dir_run]
+            dt_compare = fn_compare_metrics(dir_original, dir_copy)
+            dt_compare[, comparison := "copy vs original, new build"]
+            dt_compare[, name_tile := dt_copy$name_tile]
+            dt_compare[, compression := dt_copy$compression]
+            list_compare_rows[[length(list_compare_rows) + 1]] = dt_compare
+        }
+
+    # 4. 4 threads against 1 thread, every file, new build
+        for(file_i in 1:nrow(dt_files)){
+            dt_file = dt_files[file_i]
+            dir_one_thread = dt_first_runs[name_tile == dt_file$name_tile & compression == dt_file$compression & build == "new" & n_threads == 1, dir_run]
+            dir_four_threads = dt_first_runs[name_tile == dt_file$name_tile & compression == dt_file$compression & build == "new" & n_threads == 4, dir_run]
+            dt_compare = fn_compare_metrics(dir_one_thread, dir_four_threads)
+            dt_compare[, comparison := "4 threads vs 1 thread, new build"]
+            dt_compare[, name_tile := dt_file$name_tile]
+            dt_compare[, compression := dt_file$compression]
+            list_compare_rows[[length(list_compare_rows) + 1]] = dt_compare
+        }
+        dt_comparisons = data.table::rbindlist(list_compare_rows)
+        dt_comparisons_lossless = merge(
+            dt_comparisons
+            , dt_files[, .(name_tile, compression, is_lossless)]
+            , by = c("name_tile", "compression")
+        )
+
+    # Validation 4a (STOP). confirm every lossless comparison is identical in every band
+        dt_lossless_differ = dt_comparisons_lossless[
+            is_lossless == TRUE &
+            (is.na(n_bands) | n_bands_identical != n_bands)
+        ]
+        if(nrow(dt_lossless_differ) > 0){
+            print(dt_lossless_differ)
+            stop(nrow(dt_lossless_differ), " lossless comparisons are not identical.")
+        }
+
+    # Validation 4b (INSPECT). confirm the lossy LERC copies differ only slightly
+        print(dt_comparisons_lossless[is_lossless == FALSE])
+
+```
+
+# Step 6: Summarize the read times
+
+Median of the 3 repeats for each file, build, and thread setting.
+
+```{r, summarize, eval=T}
+
+    # 1. median read and total times
+        dt_time_summary = dt_runs[
+            exit_status == 0
+            , .(
+                read_seconds = median(read_seconds)
+                , total_seconds = median(total_seconds)
+            )
+            , by = .(name_tile, compression, build, n_threads)
+        ]
+        dt_time_sizes = merge(
+            dt_time_summary
+            , dt_files[, .(name_tile, compression, size_mb)]
+            , by = c("name_tile", "compression")
+        )
+
+    # Validation 1 (INSPECT). confirm the read times look plausible
+        print(dt_time_sizes[order(name_tile, n_threads, read_seconds)])
+
+    # 2. save the runs, the comparisons, and the time summary
+        note_run = "gridmetrics with GDAL built for ZSTD, LERC, and libdeflate: identity and read times on the compressed copies"
+        path_runs = RForInvt::file_version(
+            file.path(dir_summary, "gridmetrics_gdal_codecs_runs.csv")
+            , increment = TRUE
+            , note = note_run
+        )
+        data.table::fwrite(dt_runs, path_runs)
+        path_comparisons = RForInvt::file_version(
+            file.path(dir_summary, "gridmetrics_gdal_codecs_comparisons.csv")
+            , increment = TRUE
+            , note = note_run
+        )
+        data.table::fwrite(dt_comparisons_lossless, path_comparisons)
+        path_times = RForInvt::file_version(
+            file.path(dir_summary, "gridmetrics_gdal_codecs_times.csv")
+            , increment = TRUE
+            , note = note_run
+        )
+        data.table::fwrite(dt_time_sizes, path_times)
+
+```

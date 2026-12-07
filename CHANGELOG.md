@@ -8,6 +8,17 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+- The tools read GeoTIFFs compressed with ZSTD or LERC (GDAL and libtiff
+  are now built with both), and decode DEFLATE with libdeflate. On the
+  NAIP-CHM files as stored (DEFLATE), `gridmetrics`' read stage took 0.70 s
+  instead of 1.15 s on a 197 MB tile and 0.20 s instead of 0.50 s on a
+  small one (1 thread, file in memory). Output is identical to the bit on
+  the original files and on every lossless copy (ZSTD, LERC lossless,
+  DEFLATE, LZW, uncompressed). A LERC copy with a largest height error of
+  1/32 ft is not: most height percentiles move by at most 1/16 ft, but
+  cells near `/minht` gain or lose heights, and `elev_mode` and the
+  above-mode cover bands change in many cells (19% and 79% of cells on a
+  forested DSM tile).
 - `gridmetrics` with a single raster input splits the raster's pixels
   among threads (`/threads`, default 4, which previously applied only to
   batch/tiled mode). Each thread takes whole columns of cells, so every
