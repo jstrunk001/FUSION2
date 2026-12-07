@@ -285,23 +285,29 @@ function Find-MsvcInstall {
     }
 
 #2a. MSVC: install vcpkg's static GDAL and LASzip if they are not there yet
-#    (about 15 minutes the first time; later builds reuse them)
+#    (about 15 minutes the first time; later builds reuse them). GDAL and
+#    its TIFF library are built with ZSTD and LERC, so the tools read GeoTIFFs
+#    compressed with either, and TIFF uses libdeflate, a faster DEFLATE decoder.
 $vcpkg_triplet = "x64-windows-static"
 $vcpkg_triplet_dir = $null
 if ($use_msvc) {
     $vcpkg_triplet_dir = Join-Path $VcpkgRoot "installed\$vcpkg_triplet"
     $has_vcpkg_gdal = Test-Path (Join-Path $vcpkg_triplet_dir "share\gdal\GDALConfig.cmake")
     $has_vcpkg_laszip = Test-Path (Join-Path $vcpkg_triplet_dir "lib\laszip3.lib")
-    if (-not $has_vcpkg_gdal -or -not $has_vcpkg_laszip) {
+    $has_vcpkg_codecs = (Test-Path (Join-Path $vcpkg_triplet_dir "lib\zstd.lib")) -and
+        (Test-Path (Join-Path $vcpkg_triplet_dir "lib\Lerc.lib")) -and
+        (Test-Path (Join-Path $vcpkg_triplet_dir "lib\deflatestatic.lib"))
+    if (-not $has_vcpkg_gdal -or -not $has_vcpkg_laszip -or -not $has_vcpkg_codecs) {
         # run from vcpkg's own folder in classic mode, so vcpkg does not pick
-        # up this repo's vcpkg.json and build into the Box-synced repo
-        Write-Host "Installing static GDAL and LASzip with vcpkg ($vcpkg_triplet)..."
+        # up this repo's vcpkg.json and build into the Box-synced repo;
+        # --recurse rebuilds an existing GDAL and TIFF that lack the codecs
+        Write-Host "Installing static GDAL (with ZSTD and LERC) and LASzip with vcpkg ($vcpkg_triplet)..."
         Push-Location $VcpkgRoot
-        & $vcpkg_exe install "gdal[core]" laszip --triplet $vcpkg_triplet --classic
+        & $vcpkg_exe install "gdal[core,zstd,lerc]" "tiff[zstd,lerc,libdeflate]" laszip --triplet $vcpkg_triplet --classic --recurse
         $vcpkg_exit = $LASTEXITCODE
         Pop-Location
         if ($vcpkg_exit -ne 0) {
-            throw "vcpkg install of gdal[core] and laszip failed (exit code $vcpkg_exit) -- see the output above."
+            throw "vcpkg install of gdal[core,zstd,lerc], tiff[zstd,lerc,libdeflate], and laszip failed (exit code $vcpkg_exit) -- see the output above."
         }
     }
 }
