@@ -47,6 +47,9 @@ WISPY_TRUNK_COLOR = (60, 225, 185)
 WISPY_HEAD_COLOR = (215, 228, 222)
 ROOT_BAND_ABOVE = 70         # rows above the ground line that count as roots and shrubs
 ROOT_FONT_SIZE = 8
+BRANCH_SAMPLE_SHARE = 0.13   # share of mirrored branch points drawn as faint dashes
+BRANCH_BLUR = 4              # blur radius for the foliage density the characters follow
+BRANCH_MIN_DENSITY = 0.05    # foliage density below which a character is left out
 ROOT_SAMPLE_SHARE = 0.09     # share of mirrored root points drawn as dashes
 RAIN_STOP_ABOVE_GROUND = 30  # rain columns end this far above the ground line
 BLEND_LEFT = 80              # pixels left of the seam where the tree starts turning green
@@ -148,7 +151,10 @@ def build_wispy_code(alpha_crop, top, seam_x, rng):
 
     Returns a dict of SVG element lists: trunk, code, heads, streaks, ground.
     """
-    elements = {"trunk": [], "code": [], "heads": [], "streaks": [], "ground": [], "ground_dashes": []}
+    elements = {
+        "trunk": [], "code": [], "heads": [], "streaks": [],
+        "ground": [], "ground_dashes": [], "branch_dashes": [],
+    }
 
     # A. outer edge of the tree in each row, as a distance from the seam,
     #    smoothed so single stray points do not set the outline
@@ -164,6 +170,12 @@ def build_wispy_code(alpha_crop, top, seam_x, rng):
     lowest_start = int(n_rows * 0.8)
     ground_row = lowest_start + int(np.argmax(rows_per_count[lowest_start:]))
     ground_y = top + ground_row
+
+    # B2. foliage density of the mirrored tree, which sets where characters
+    #     appear and how bright they are, so the code follows the branch tiers
+    covered_image = Image.fromarray(is_covered.astype(np.uint8) * 255, "L")
+    density_image = covered_image.filter(ImageFilter.GaussianBlur(BRANCH_BLUR))
+    foliage_density = np.asarray(density_image).astype(float)[:, ::-1] / 255.0
 
     # C. one rain column every WISPY_SPACING pixels out from the seam
     n_columns = int(edge_distance.max() // WISPY_SPACING) + 1
@@ -189,9 +201,19 @@ def build_wispy_code(alpha_crop, top, seam_x, rng):
                 glyph_y += WISPY_LINE
             stream_level = column_level * rng.uniform(0.55, 1.0)
 
-            # E. characters brighten toward the stream's lower end
+            # E. characters brighten toward the stream's lower end and with the
+            #    foliage density under them; none are drawn between branch tiers
             for position_i, stream_glyph_y in enumerate(stream_glyph_ys):
                 glyph = rng.choice(GLYPHS)
+                density_row = int(stream_glyph_y - top - WISPY_LINE * 0.35)
+                density_window = foliage_density[
+                    max(density_row - 7, 0):density_row + 7,
+                    max(int(distance) - 9, 0):int(distance) + 9,
+                ]
+                local_density = float(density_window.mean()) if density_window.size else 0.0
+                if not is_trunk and local_density < BRANCH_MIN_DENSITY:
+                    continue
+                density_boost = 1.0 if is_trunk else min(0.3 + local_density / 0.3, 1.0)
                 is_last = position_i == len(stream_glyph_ys) - 1
                 if is_last and not is_trunk and rng.random() < 0.35:
                     elements["heads"].append(
@@ -201,7 +223,7 @@ def build_wispy_code(alpha_crop, top, seam_x, rng):
                     )
                     continue
                 along = (position_i + 1) / len(stream_glyph_ys)
-                opacity = stream_level * (0.35 + 0.65 * along ** 1.3)
+                opacity = stream_level * (0.35 + 0.65 * along ** 1.3) * density_boost
                 target = "trunk" if is_trunk else "code"
                 elements[target].append(
                     '<text x="{:.1f}" y="{:.1f}" fill="{}" fill-opacity="{:.2f}">{}</text>'.format(
@@ -234,6 +256,27 @@ def build_wispy_code(alpha_crop, top, seam_x, rng):
                     rgb_text(seam_color(between_x - seam_x)), rng.uniform(0.15, 0.35)
                 )
             )
+
+    # H2. branches: mirror the point cloud's branch points and draw a sparse
+    #     sample as faint dashes behind the characters
+    branch_bottom_row = max(ground_row - ROOT_BAND_ABOVE, 0)
+    branch_alpha = alpha_crop[:branch_bottom_row, ::-1]
+    branch_rows, branch_cols = np.nonzero(branch_alpha > 0.2)
+    for point_i in range(len(branch_rows)):
+        if rng.random() > BRANCH_SAMPLE_SHARE:
+            continue
+        point_row = branch_rows[point_i]
+        point_col = branch_cols[point_i]
+        if point_col < 4:
+            continue
+        point_alpha = float(branch_alpha[point_row, point_col])
+        dash_height = rng.uniform(1.8, 4.0)
+        elements["branch_dashes"].append(
+            '<rect x="{:.1f}" y="{:.1f}" width="1.1" height="{:.1f}" fill="{}" fill-opacity="{:.2f}"/>'.format(
+                seam_x + point_col, top + point_row - dash_height / 2, dash_height,
+                rgb_text(seam_color(point_col)), 0.15 + 0.5 * point_alpha
+            )
+        )
 
     # I. roots and ground: mirror the point cloud's root points and draw each
     #    sampled point as a short glowing vertical dash, so the strands keep
@@ -385,11 +428,18 @@ def build_svg(source_path, seed, transparent, style):
     # J. right half: the terminal code
     if style == "wispy":
         wispy = build_wispy_code(alpha_crop, top, seam_x, rng)
-        group_open = '<g font-family="{}" font-size="{}" font-weight="700" text-anchor="middle" fill="{}" filter="url(#streak)">'
+        # a thin dark outline under each character keeps it readable over the
+        # branch dashes
+        group_open = (
+            '<g font-family="{}" font-size="{}" font-weight="700" text-anchor="middle" fill="{}" '
+            'stroke="' + BACKGROUND + '" stroke-width="2.5" stroke-opacity="0.85" paint-order="stroke" '
+            'filter="url(#streak)">'
+        )
         parts.append('<g fill="{}" filter="url(#streak)">'.format(rgb_text(WISPY_CODE_COLOR)))
         parts.extend(wispy["streaks"])
         parts.append("</g>")
         parts.append('<g filter="url(#softglow)">')
+        parts.extend(wispy["branch_dashes"])
         parts.extend(wispy["ground_dashes"])
         parts.append("</g>")
         parts.append(
