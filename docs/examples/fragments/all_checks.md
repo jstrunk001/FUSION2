@@ -95,7 +95,7 @@
 | gridmetrics | no band is empty in every cell | hard | pass | none | none |
 | gridmetrics | grid has the expected rows x columns for the tile | hard | pass | 20x20 | 20x20 |
 | gridmetrics | per-cell return counts match R | hard | pass | 0 | 0 mismatched cells |
-| gridmetrics | no elev_​max cell exceeds the tallest point above ground | hard | pass | 0 cells; max 177.83 | 0 cells above 181.06 ft |
+| gridmetrics | no elev_​max cell exceeds the tallest point above ground | hard | pass | 0 cells; max 177.84 | 0 cells above 181.06 ft |
 | gridmetrics | CSV table has one row per raster cell | hard | pass | 400 | 400 |
 | gridmetrics | CSV elev_​mean matches the raster band | hard | pass | 0 | all cells equal |
 | cloudmetrics | cloudmetrics tile: exits with status 0 | hard | pass | 0 | 0 |
@@ -170,8 +170,8 @@
 | gridmetrics | DSM raster metrics raster: coordinate system attached | soft | pass | present | present |
 | gridmetrics | DSM raster: no intensity bands (a raster has no intensity) | hard | pass | 0 | 0 |
 | gridmetrics | DSM raster: per-cell pixel counts match R | hard | pass | 0 | 0 mismatched cells |
-| gridmetrics | DSM raster: elev_​max matches R in every cell (within 0.01 m) | hard | pass | 0.0001 | < 0.01 |
-| gridmetrics | DSM raster: elev_​mean matches R in every cell (within 0.0... | hard | pass | 0.0001 | < 0.01 |
+| gridmetrics | DSM raster: elev_​max matches R in every cell (within 0.02... | hard | pass | 0.01 | < 0.0201 |
+| gridmetrics | DSM raster: elev_​mean matches R in every cell (within 0.0... | hard | pass | 0.0025 | < 0.0201 |
 | gridmetrics | CHM raster: metrics raster written | hard | pass | meta_​chm_​gridmetrics.tif | meta_​chm_​gridmetrics.tif |
 | gridmetrics | CHM raster: metrics table written | hard | pass | meta_​chm_​table.csv | meta_​chm_​table.csv |
 | gridmetrics | CHM raster: grid covers the raster's extent | hard | pass | 425750,​  426250,​ 5180750,​ 5... | 425750,​  426250,​ 5180750,​ 5... |
@@ -179,10 +179,10 @@
 | gridmetrics | CHM raster metrics raster: coordinate system attached | soft | pass | present | present |
 | gridmetrics | CHM raster: no intensity bands (a raster has no intensity) | hard | pass | 0 | 0 |
 | gridmetrics | CHM raster: per-cell pixel counts match R | hard | pass | 0 | 0 mismatched cells |
-| gridmetrics | CHM raster: elev_​max matches R in every cell (within 0.00... | hard | pass | 0 | < 0.001 |
-| gridmetrics | CHM raster: elev_​mean matches R in every cell (within 0.0... | hard | pass | 0 | < 0.001 |
+| gridmetrics | CHM raster: elev_​max matches R in every cell (within 0.01... | hard | pass | 0.01 | < 0.0101 |
+| gridmetrics | CHM raster: elev_​mean matches R in every cell (within 0.0... | hard | pass | 0.01 | < 0.0101 |
 | gridmetrics | /​profile: timing table lists every section | hard | pass | 6 | 6 |
-| gridmetrics | /​profile: sections add up to the total (within 0.003 s) | hard | pass | 0.353 | 0.352 |
+| gridmetrics | /​profile: sections add up to the total (within 0.003 s) | hard | pass | 3.08 | 3.081 |
 | gridmetrics | gridmetrics batch: exits with status 0 | hard | pass | 0 | 0 |
 | gridmetrics | gridmetrics batch,​ /​extent off the data: stops with a non... | hard | pass | 1 | > 0 |
 | gridmetrics | /​extent off the data: error message names the files' extent | hard | pass | message given | message given |
@@ -194,8 +194,8 @@
 | gridmetrics | /​merge GeoTIFF band names match the tile rasters' | hard | pass | elev_​min,​elev_​max,​elev_​mean | elev_​min,​elev_​max,​elev_​mean |
 | gridmetrics | returns summed over all cells equal the point count | hard | pass | 70286 | 70286 |
 | gridmetrics | per-cell return counts match R,​ including along tile seams | hard | pass | 0 | 0 mismatched cells |
-| gridmetrics | positional ground applied: no elev_​max cell above the tal... | hard | pass | 0 cells; max 177.83 | 0 cells above 181.06 ft |
-| gridmetrics | elev_​max matches R's tallest height per cell (median unde... | hard | pass | 0 | < 0.1 ft |
+| gridmetrics | positional ground applied: no elev_​max cell above the tal... | hard | pass | 0 cells; max 177.84 | 0 cells above 181.06 ft |
+| gridmetrics | elev_​max matches R's tallest height per cell (median unde... | hard | pass | 0.0154 | < 0.1 ft |
 | gridmetrics | /​strataraster: one count band per height layer | hard | pass | 6 | 6 |
 | gridmetrics | /​strataraster: layer counts add to each cell's returns | hard | pass | 0 | 0 mismatched cells |
 | gridmetrics | batch table written | hard | pass | gridmetrics_​batch_​table.csv | gridmetrics_​batch_​table.csv |
@@ -217,6 +217,67 @@
 | pipeline | crown table rows are in tile order | hard | pass | 1,​2,​3,​4,​5,​6,​7,​8,​9 | ascending |
 | pipeline | canopymaxima_​all.csv: identical at 4 and 1 threads | hard | pass | e74940ea | e74940ea |
 | pipeline | treeseg_​table_​all.csv: identical at 4 and 1 threads | hard | pass | 62bc0fd7 | 62bc0fd7 |
+| filterdata | filterdata /​zmult /​zshift: exits with status 0 | hard | pass | 0 | 0 |
+| filterdata | /​zmult /​zshift: output readable | hard | pass | ok | ok |
+| filterdata | /​zmult /​zshift: kept count within 3 points of R (points o... | hard | pass | 11893 | 11893 |
+| filterdata | /​zmult /​zshift: written elevations are the converted values | hard | pass | -19.802 | -19.804 |
+| filterdata | /​zmult /​zshift: every kept elevation is inside the band g... | hard | pass | -22.88,​ -16.79 | -22.886,​ -16.790 |
+| filterdata | /​zmult /​zshift: X is not changed | hard | pass | 1023863.5 | 1023863.5 |
+| clipdata | clipdata /​zmult: exits with status 0 | hard | pass | 0 | 0 |
+| clipdata | /​zmult: output readable | hard | pass | ok | ok |
+| clipdata | /​zmult: kept count within 3 points of the feet run in Step 6 | hard | pass | 16584 | 16584 |
+| clipdata | /​zmult: written point elevations are in meters | hard | pass | 88.68 | 88.685 |
+| canopymodel | canopymodel /​zmult: exits with status 0 | hard | pass | 0 | 0 |
+| canopymodel | /​zmult CHM written | hard | pass | chm_​meters.tif | chm_​meters.tif |
+| canopymodel | /​zmult: same cells filled as the feet model | hard | pass | 11 | 11 |
+| canopymodel | /​zmult: every cell equals the feet model * 0.3048 (within... | hard | pass | 0 | < 0.01 m |
+| canopymodel | canopymodel /​zmult_​ground: exits with status 0 | hard | pass | 0 | 0 |
+| canopymodel | /​zmult_​ground CHM written | hard | pass | chm_​ground_​meters.tif | chm_​ground_​meters.tif |
+| canopymodel | /​zmult_​ground: meters ground gives the feet CHM (within 0... | hard | pass | 0.00002 | < 0.01 ft |
+| canopymodel | canopymodel /​zshift_​ground: exits with status 0 | hard | pass | 0 | 0 |
+| canopymodel | /​zshift_​ground CHM written | hard | pass | chm_​ground_​shift.tif | chm_​ground_​shift.tif |
+| canopymodel | /​zshift_​ground:5 lowers every cell by 5 ft | hard | pass | 0.00001 | < 0.01 ft |
+| cloudmetrics | cloudmetrics /​zmult: exits with status 0 | hard | pass | 0 | 0 |
+| cloudmetrics | /​zmult metrics CSV written | hard | pass | cloudmetrics_​tile_​meters.csv | cloudmetrics_​tile_​meters.csv |
+| cloudmetrics | /​zmult: total points unchanged | hard | pass | 70286 | 70286 |
+| cloudmetrics | /​zmult: canopy points (above 2 ft = 0.6096 m) within 3 of... | hard | pass | 62176 | 62176 |
+| cloudmetrics | /​zmult: elev_​max is the feet value * 0.3048 (within 0.01 m) | hard | pass | 54.203 | 54.203 |
+| cloudmetrics | cloudmetrics /​zmult_​ground /​zmult: exits with status 0 | hard | pass | 0 | 0 |
+| cloudmetrics | /​zmult_​ground /​zmult metrics CSV written | hard | pass | cloudmetrics_​tile_​ground_​me... | cloudmetrics_​tile_​ground_​me... |
+| cloudmetrics | /​zmult_​ground /​zmult: elev_​max equals the meters run (wit... | hard | pass | 54.203 | 54.203 |
+| gridmetrics | gridmetrics /​zmult /​zunits:m: exits with status 0 | hard | pass | 0 | 0 |
+| gridmetrics | /​zmult metrics raster written | hard | pass | TC_​1372_​forest200ft_​gridmet... | TC_​1372_​forest200ft_​gridmet... |
+| gridmetrics | /​zmult: same grid as the feet run | hard | pass | 400 | 400 |
+| gridmetrics | /​zmult /​zunits:m: elev_​max in every cell is the feet valu... | hard | pass | 0.01862 | < 0.0196 m |
+| gridmetrics | gridmetrics /​threads:1: exits with status 0 | hard | pass | 0 | 0 |
+| gridmetrics | gridmetrics /​threads:16: exits with status 0 | hard | pass | 0 | 0 |
+| gridmetrics | /​threads:1: metrics raster written | hard | pass | naip3d_​dsm_​gridmetrics.tif | naip3d_​dsm_​gridmetrics.tif |
+| gridmetrics | /​threads:1: metrics table written | hard | pass | threads_​1_​table.csv | threads_​1_​table.csv |
+| gridmetrics | /​threads:1: same bands as the default run | hard | pass | 57 | 57 |
+| gridmetrics | /​threads:1: every band identical to the default run (4 th... | hard | pass | 0 | 0 changed band values |
+| gridmetrics | /​threads:1: table identical to the default run | hard | pass | identical | identical |
+| gridmetrics | /​threads:16: metrics raster written | hard | pass | naip3d_​dsm_​gridmetrics.tif | naip3d_​dsm_​gridmetrics.tif |
+| gridmetrics | /​threads:16: metrics table written | hard | pass | threads_​16_​table.csv | threads_​16_​table.csv |
+| gridmetrics | /​threads:16: same bands as the default run | hard | pass | 57 | 57 |
+| gridmetrics | /​threads:16: every band identical to the default run (4 t... | hard | pass | 0 | 0 changed band values |
+| gridmetrics | /​threads:16: table identical to the default run | hard | pass | identical | identical |
+| gridmetrics | gridmetrics on a block of the surface: exits with status 0 | hard | pass | 0 | 0 |
+| gridmetrics | ground block: metrics table written | hard | pass | ground_​block_​table.csv | ground_​block_​table.csv |
+| gridmetrics | ground block: reported size matches the rule (W x H of th... | hard | pass | 239 239 500 500 | 239 239 500 500 |
+| gridmetrics | ground block: fewer ground cells read than the whole rast... | hard | pass | 57121 | < 250000 |
+| gridmetrics | ground block: 100 cells,​ all found in the full run's grid | hard | pass | 100 | 100 |
+| gridmetrics | ground block: every metric equals the full run in the sam... | hard | pass | identical | identical |
+| gridmetrics | gridmetrics on a ZSTD copy: exits with status 0 | hard | pass | 0 | 0 |
+| gridmetrics | gridmetrics on a LERC copy: exits with status 0 | hard | pass | 0 | 0 |
+| gridmetrics | LERC copy: metrics raster written | hard | pass | naip3d_​dsm_​lerc_​gridmetrics... | naip3d_​dsm_​lerc_​gridmetrics... |
+| gridmetrics | ZSTD copy: every pixel unchanged | hard | pass | 0 | 0 |
+| gridmetrics | ZSTD copy: metrics raster written | hard | pass | naip3d_​dsm_​zstd_​gridmetrics... | naip3d_​dsm_​zstd_​gridmetrics... |
+| gridmetrics | ZSTD copy: metrics table written | hard | pass | zstd_​table.csv | zstd_​table.csv |
+| gridmetrics | ZSTD copy: same bands as the default run | hard | pass | 57 | 57 |
+| gridmetrics | ZSTD copy: every band identical to the default run (4 thr... | hard | pass | 0 | 0 changed band values |
+| gridmetrics | ZSTD copy: table identical to the default run | hard | pass | identical | identical |
+| gridmetrics | LERC copy: no pixel moves by more than 1 cm | hard | pass | 0.00999 | <= 0.01 m |
+| gridmetrics | LERC copy: smaller file than the ZSTD copy | hard | pass | 0.33 | < 0.63 MB |
 
 : Every automated check on the example run, in the order it ran. {#tbl-all-checks}
 

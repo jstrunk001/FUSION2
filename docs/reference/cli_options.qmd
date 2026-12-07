@@ -20,7 +20,7 @@ Calculates statistical elevation, canopy cover, percentile, and experimental met
 ```bash
 gridmetrics <input.las/laz/tif> [optional raster ground path] [other /options]
 ```
-Processes one point cloud file, or one surface raster such as a photogrammetric surface model or a canopy height model, writing its raster(s) into `/outdir`. A file ending in `.tif`, `.tiff`, `.vrt`, `.img`, `.asc`, or `.dem` (or any other non-LAS file the tools' GDAL build can open) is read as a surface raster: each valid pixel of band 1 counts as one return at the pixel's centre, its height is its value minus the ground raster interpolated at that centre (or its value as is, with no ground raster), and the raster is read 512 rows at a time. Raster input writes no intensity bands and counts every pixel as a first return. @sec-gridmetrics-surface has a worked example. The ground surface can be given either as the second positional argument or via `/ground:<path>` — `/ground` takes precedence if both are given.
+Processes one point cloud file, or one surface raster such as a photogrammetric surface model or a canopy height model, writing its raster(s) into `/outdir`. A file ending in `.tif`, `.tiff`, `.vrt`, `.img`, `.asc`, or `.dem` (or any other non-LAS file the tools' GDAL build can open) is read as a surface raster: each valid pixel of band 1 counts as one return at the pixel's centre, its height is its value minus the ground raster interpolated at that centre (or its value as is, with no ground raster), and the raster is read 512 rows at a time. Raster input writes no intensity bands and counts every pixel as a first return. @sec-gridmetrics-surface has a worked example. The ground surface can be given either as the second positional argument or via `/ground:<path>` — `/ground` takes precedence if both are given. Only the block of the ground raster under the output grid, plus one cell and two ground cells on every side, is read into memory, and the console output reports its size (@sec-gridmetrics-speed).
 
 ### Batch/tiled mode
 ```bash
@@ -33,7 +33,7 @@ A COPC (Cloud Optimized Point Cloud) file in the input directory is detected aut
 - `/extent:<LLX,LLY,URX,URY>`: Batch mode only. Project extent (default: the combined extent of the input files, snapped outward to `/cellsize`). The run stops with an error if no input file overlaps the extent.
 - `/tilesize:<w,h>`: Batch mode only. Tile width,height in project units (default: `1000,1000`).
 - `/buffer:<val>`: Batch mode only. Tile buffer distance (default: `50`).
-- `/threads:<N>`: Batch mode only. Number of parallel worker threads (default: `4`).
+- `/threads:<N>`: Number of worker threads (default: `4`). In batch mode, the number of tiles processed at once. For a single raster input, the number of threads sharing the raster's pixels, and of threads GDAL uses to decompress it unless the `GDAL_NUM_THREADS` environment variable is set; the output does not depend on the thread count (@sec-gridmetrics-speed). A single point-cloud file runs on one thread.
 - `/vrt`: Batch mode only. Generate a GDAL Virtual Raster (`.vrt`) across tile rasters (on by default).
 - `/merge`: Batch mode only. Merge the VRT into a single global GeoTIFF file.
 

@@ -15,6 +15,10 @@
 | clipdata /​outside: exits with status 0 | pass | 0 | 0 |
 | /​outside: output readable | pass | ok | ok |
 | /​outside: count equals tile minus in-plot points (within 0.5%) | pass | 59982 | 59982 |
+| clipdata /​zmult: exits with status 0 | pass | 0 | 0 |
+| /​zmult: output readable | pass | ok | ok |
+| /​zmult: kept count within 3 points of the feet run in Step 6 | pass | 16584 | 16584 |
+| /​zmult: written point elevations are in meters | pass | 88.68 | 88.685 |
 
 : Automated checks on the example run of `clipdata`. {#tbl-checks-clipdata}
 
