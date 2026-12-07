@@ -90,11 +90,13 @@ one compares every band of two output rasters.
             , dir_run_out
         ){
 
-            # A. a fresh output folder and the tool's arguments
+            # A. a fresh output folder and the tool's arguments; <RUN_DIR> in the options
+            #    becomes this run's folder (/output-table paths are not relative to /outdir)
             dir.create(dir_run_out, recursive = TRUE, showWarnings = FALSE)
+            options_run = gsub("<RUN_DIR>", dir_run_out, options_tool, fixed = TRUE)
             args_tool = c(
                 path_input
-                , strsplit(options_tool, " ")[[1]]
+                , strsplit(options_run, " ")[[1]]
                 , "/profile"
                 , paste0("/outdir:", dir_run_out)
             )
@@ -227,7 +229,7 @@ settings of the throughput tests; the others take the loop's other paths.
                 , "/cellsize:73.3 /minht:6"
                 , "/cellsize:30 /zmult:0.01 /minht:2"
                 , "/cellsize:30 /zmult:0.01 /minht:2 /zexact /nodata-as-zero"
-                , "/cellsize:30 /zmult:0.01 /minht:2 /exp /output-table:metrics.csv"
+                , "/cellsize:30 /zmult:0.01 /minht:2 /exp /output-table:<RUN_DIR>/metrics.csv"
             )
             , is_timed = c(TRUE, FALSE, FALSE, TRUE, FALSE, FALSE)
         )
@@ -291,6 +293,11 @@ each thread count, and compares every output with the reference.
         if(nrow(dt_identity_failed) > 0){
             print(dt_identity_failed)
             stop(nrow(dt_identity_failed), " runs differ from the reference.")
+        }
+
+    # Validation 1b (STOP). confirm the /exp case wrote a metrics table into each run folder, so the tables were compared
+        if(any(dt_identity[case == "chm_exp_table"]$n_tables != 1)){
+            stop("The /exp case's metrics table was not found in its run folder, so it was not compared.")
         }
 
 ```
