@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>FUSION2 - 100% Matrix Code World Logo</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background-color: #000;
+      color: #00ff66;
+      font-family: 'Courier New', Courier, monospace;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+    }
+    #canvas-container {
+      position: relative;
+      box-shadow: 0 0 50px rgba(0, 255, 102, 0.2);
+      border: 1px solid rgba(0, 255, 102, 0.3);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    canvas { display: block; background: #000; }
+    .ui-panel {
+      margin-top: 15px;
+      color: #00cc44;
+      font-size: 14px;
+      text-align: center;
+    }
+    .prompt {
+      color: #00ff66;
+      font-weight: bold;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="canvas-container">
+    <canvas id="matrixCanvas" width="800" height="800"></canvas>
+  </div>
+
+  <div class="ui-panel">
+    <span class="prompt">fusion2 ></span> ./render_code_world --mode=pure_matrix_rain <span style="animation: blink 1s infinite;">█</span>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('matrixCanvas');
+    const ctx = canvas.getContext('2d');
+
+    const width = canvas.width;
+    const height = canvas.height;
+
+    // Characters for Matrix digital rain
+    const chars = 'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ0123456789FUSION2LIDAR';
+    const fontSize = 14;
+    const columns = Math.floor(width / fontSize);
+
+    // Array for drops
+    const drops = [];
+    for (let i = 0; i < columns; i++) {
+      drops[i] = Math.random() * -100;
+    }
+
+    // Tree mask check function (conifer shape + trunk)
+    function isInsideTree(x, y) {
+      // Tree apex at (400, 100)
+      // Tier 1: y 100..250, width 0..160
+      // Tier 2: y 220..380, width 80..260
+      // Tier 3: y 350..520, width 140..360
+      // Trunk: y 520..600, width 40
+      
+      const dx = Math.abs(x - 400);
+
+      if (y >= 100 && y < 250) {
+        return dx <= (y - 100) * 0.9;
+      }
+      if (y >= 220 && y < 380) {
+        return dx <= (y - 220) * 1.1 + 40;
+      }
+      if (y >= 350 && y < 520) {
+        return dx <= (y - 350) * 1.3 + 80;
+      }
+      if (y >= 520 && y < 600) {
+        return dx <= 35;
+      }
+      if (y >= 600 && y < 620) {
+        return dx <= 250; // Ground line
+      }
+      return false;
+    }
+
+    // FUSION2 text mask check
+    function isInsideTitle(x, y) {
+      // Y range 660..710
+      if (y < 650 || y > 710) return false;
+      const dx = Math.abs(x - 400);
+      return dx < 280;
+    }
+
+    function draw() {
+      // Translucent black rectangle to create fade effect
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.08)';
+      ctx.fillRect(0, 0, width, height);
+
+      ctx.font = fontSize + 'px monospace';
+
+      for (let i = 0; i < drops.length; i++) {
+        const x = i * fontSize;
+        const y = drops[i] * fontSize;
+
+        const char = chars.charAt(Math.floor(Math.random() * chars.length));
+
+        const insideTree = isInsideTree(x, y);
+        const insideTitle = isInsideTitle(x, y);
+
+        if (insideTree) {
+          // Bright glowing green code inside tree
+          ctx.fillStyle = '#00ff66';
+          ctx.shadowColor = '#00ff66';
+          ctx.shadowBlur = 8;
+          ctx.fillText(char, x, y);
+          ctx.shadowBlur = 0;
+        } else if (insideTitle) {
+          // Intense highlight green code inside FUSION2 title area
+          ctx.fillStyle = '#ccffdd';
+          ctx.shadowColor = '#00ff66';
+          ctx.shadowBlur = 12;
+          ctx.fillText(char, x, y);
+          ctx.shadowBlur = 0;
+        } else {
+          // Dim background matrix rain
+          ctx.fillStyle = 'rgba(0, 85, 30, 0.4)';
+          ctx.fillText(char, x, y);
+        }
+
+        // Reset drop when it reaches bottom
+        if (y > height && Math.random() > 0.975) {
+          drops[i] = 0;
+        }
+
+        drops[i]++;
+      }
+    }
+
+    setInterval(draw, 33);
+  </script>
+</body>
+</html>

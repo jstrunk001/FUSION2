@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" width="100%" height="100%" style="background-color: #020803;">
+  <defs>
+    <!-- Matrix Green Glow Filters -->
+    <filter id="matrixGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="3" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <filter id="intenseGlow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="6" result="blur1" />
+      <feGaussianBlur stdDeviation="2" result="blur2" />
+      <feMerge>
+        <feMergeNode in="blur1" />
+        <feMergeNode in="blur2" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <style>
+      .bg-code { font-family: 'Courier New', monospace; font-size: 11px; fill: #00441b; opacity: 0.35; }
+      .lidar-point { fill: #00f0ff; opacity: 0.85; filter: url(#matrixGlow); }
+      .lidar-stem { fill: #a0ffff; opacity: 0.95; filter: url(#intenseGlow); }
+      .lidar-foliage { fill: #00e676; opacity: 0.8; }
+      .tree-code { font-family: 'Courier New', monospace; font-size: 13px; font-weight: bold; fill: #00ff66; filter: url(#matrixGlow); }
+    </style>
+  </defs>
+
+  <!-- Background Grid of Matrix Rain Columns -->
+  <g class="bg-code">
+    <text x="30" y="40">010101010101010101010101010101010101010101010101010101</text>
+    <text x="30" y="70">ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ</text>
+    <text x="30" y="100">89210384729104820194820194729104729104820194820194</text>
+    <text x="30" y="130">FUSION2_CORE_MODULE_LIDAR_POINT_CLOUD_PROCESSING</text>
+    <text x="30" y="160">ｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄ0101010101892103847291048201948201</text>
+    <text x="30" y="190">10101010101010101010101010101010101010101010101010</text>
+    <text x="30" y="220">01001100010010010100010001000001010100100101000010</text>
+    <text x="30" y="250">ﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁ</text>
+    <text x="30" y="280">84920184739201847201948201947291048201948201948201</text>
+    <text x="30" y="310">01010101010101010101010101010101010101010101010101</text>
+    <text x="30" y="340">FUSION2_GRIDMETRICS_TREEDENSITY_CANOPY_ANALYSIS_OK</text>
+    <text x="30" y="370">ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ</text>
+    <text x="30" y="400">92018472910472910482019482019482019482019482019482</text>
+    <text x="30" y="430">01010101010101010101010101010101010101010101010101</text>
+    <text x="30" y="460">ｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄ0101010101892103847291048201948201</text>
+    <text x="30" y="490">10101010101010101010101010101010101010101010101010</text>
+    <text x="30" y="520">84920184739201847201948201947291048201948201948201</text>
+    <text x="30" y="550">01010101010101010101010101010101010101010101010101</text>
+    <text x="30" y="580">ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ</text>
+    <text x="30" y="610">92018472910472910482019482019482019482019482019482</text>
+    <text x="30" y="640">01010101010101010101010101010101010101010101010101</text>
+  </g>
+
+  <!-- LEFT SIDE: Realistic 3D LiDAR Point Cloud (Stem, Branch Whorls, Foliage, Ground) -->
+  <g>
+    <!-- Main Central Stem / Trunk LiDAR Points -->
+    <circle cx="400" cy="110" r="2.2" class="lidar-stem" />
+    <circle cx="400" cy="140" r="2.2" class="lidar-stem" />
+    <circle cx="400" cy="170" r="2.5" class="lidar-stem" />
+    <circle cx="400" cy="200" r="2.5" class="lidar-stem" />
+    <circle cx="400" cy="230" r="2.8" class="lidar-stem" />
+    <circle cx="400" cy="260" r="2.8" class="lidar-stem" />
+    <circle cx="400" cy="290" r="3.0" class="lidar-stem" />
+    <circle cx="400" cy="320" r="3.0" class="lidar-stem" />
+    <circle cx="400" cy="350" r="3.2" class="lidar-stem" />
+    <circle cx="400" cy="380" r="3.2" class="lidar-stem" />
+    <circle cx="400" cy="410" r="3.5" class="lidar-stem" />
+    <circle cx="400" cy="440" r="3.5" class="lidar-stem" />
+    <circle cx="400" cy="470" r="3.8" class="lidar-stem" />
+    <circle cx="400" cy="500" r="3.8" class="lidar-stem" />
+    <circle cx="400" cy="530" r="4.0" class="lidar-stem" />
+    <circle cx="400" cy="560" r="4.0" class="lidar-stem" />
+
+    <!-- Branch Whorl Tier 1 (Apex) -->
+    <circle cx="390" cy="130" r="1.8" class="lidar-point" />
+    <circle cx="382" cy="145" r="1.8" class="lidar-foliage" />
+    <circle cx="375" cy="160" r="2.0" class="lidar-point" />
+
+    <!-- Branch Whorl Tier 2 -->
+    <circle cx="380" cy="175" r="2.0" class="lidar-foliage" />
+    <circle cx="365" cy="190" r="2.0" class="lidar-point" />
+    <circle cx="350" cy="205" r="2.2" class="lidar-foliage" />
+    <circle cx="335" cy="220" r="2.2" class="lidar-point" />
+    <circle cx="320" cy="235" r="2.2" class="lidar-foliage" />
+    <circle cx="360" cy="210" r="1.8" class="lidar-point" />
+    <circle cx="345" cy="225" r="1.8" class="lidar-foliage" />
+
+    <!-- Branch Whorl Tier 3 -->
+    <circle cx="380" cy="245" r="2.2" class="lidar-point" />
+    <circle cx="360" cy="260" r="2.2" class="lidar-foliage" />
+    <circle cx="340" cy="275" r="2.4" class="lidar-point" />
+    <circle cx="320" cy="290" r="2.4" class="lidar-foliage" />
+    <circle cx="300" cy="305" r="2.4" class="lidar-point" />
+    <circle cx="280" cy="320" r="2.5" class="lidar-foliage" />
+    <circle cx="260" cy="335" r="2.5" class="lidar-point" />
+
+    <circle cx="350" cy="285" r="1.9" class="lidar-point" />
+    <circle cx="330" cy="300" r="1.9" class="lidar-foliage" />
+    <circle cx="310" cy="315" r="2.0" class="lidar-point" />
+    <circle cx="290" cy="330" r="2.0" class="lidar-foliage" />
+
+    <!-- Branch Whorl Tier 4 -->
+    <circle cx="380" cy="340" r="2.4" class="lidar-point" />
+    <circle cx="355" cy="355" r="2.4" class="lidar-foliage" />
+    <circle cx="330" cy="370" r="2.5" class="lidar-point" />
+    <circle cx="305" cy="385" r="2.5" class="lidar-foliage" />
+    <circle cx="280" cy="400" r="2.6" class="lidar-point" />
+    <circle cx="255" cy="415" r="2.6" class="lidar-foliage" />
+    <circle cx="230" cy="430" r="2.6" class="lidar-point" />
+    <circle cx="205" cy="445" r="2.7" class="lidar-foliage" />
+
+    <circle cx="340" cy="385" r="2.0" class="lidar-point" />
+    <circle cx="315" cy="400" r="2.0" class="lidar-foliage" />
+    <circle cx="290" cy="415" r="2.1" class="lidar-point" />
+    <circle cx="265" cy="430" r="2.1" class="lidar-foliage" />
+    <circle cx="240" cy="445" r="2.2" class="lidar-point" />
+
+    <!-- Ground Returns Line -->
+    <circle cx="150" cy="570" r="2.2" class="lidar-point" />
+    <circle cx="180" cy="572" r="2.2" class="lidar-point" />
+    <circle cx="210" cy="568" r="2.5" class="lidar-stem" />
+    <circle cx="240" cy="571" r="2.5" class="lidar-point" />
+    <circle cx="270" cy="569" r="2.8" class="lidar-stem" />
+    <circle cx="300" cy="573" r="2.8" class="lidar-point" />
+    <circle cx="330" cy="570" r="3.0" class="lidar-stem" />
+    <circle cx="360" cy="572" r="3.0" class="lidar-point" />
+    <circle cx="390" cy="570" r="3.2" class="lidar-stem" />
+  </g>
+
+  <!-- RIGHT SIDE: Vertical Matrix Digital Rain Code Tree -->
+  <g class="tree-code">
+    <text x="405" y="110" class="lidar-stem">1</text>
+    <text x="405" y="130">ｶｷ</text>
+    <text x="405" y="150">0101</text>
+    <text x="405" y="170">89210</text>
+    <text x="405" y="190">ｱｲｳｴｵ</text>
+
+    <text x="405" y="210">01010101</text>
+    <text x="405" y="230">ｶｷｸｹｺｻｼｽｾ</text>
+    <text x="405" y="250">892103847291</text>
+    <text x="405" y="270">10101010101010</text>
+
+    <text x="405" y="290">ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿ</text>
+    <text x="405" y="310">01010101010101010</text>
+    <text x="405" y="330">ｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅ</text>
+
+    <text x="405" y="350">89210384729104820194</text>
+    <text x="405" y="370">1010101010101010101010</text>
+    <text x="405" y="390">ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇ</text>
+    <text x="405" y="410">92018472910472910482019482</text>
+    <text x="405" y="430">0101010101010101010101010101</text>
+
+    <text x="405" y="570">010101010101010101010101010101010101010101010101</text>
+  </g>
+
+  <!-- Typography: Minimal Terminal Prompt Only -->
+  <g text-anchor="middle">
+    <text x="400" y="670" style="font-family: monospace; font-size: 20px; font-weight: bold; fill: #00ff66; filter: url(#intenseGlow);">
+      fusion2 &gt; <tspan style="fill: #ffffff;">&#9608;</tspan>
+    </text>
+  </g>
+</svg>
