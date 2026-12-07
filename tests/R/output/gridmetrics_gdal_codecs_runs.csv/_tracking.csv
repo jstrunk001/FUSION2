@@ -1,0 +1,2 @@
+"file","version","base_name","version_suffix","exist","id","date","npad","pad","markerVS","markerDT","sep","note"
+"tests/R/output/gridmetrics_gdal_codecs_runs.csv","tests/R/output/gridmetrics_gdal_codecs_runs.csv/gridmetrics_gdal_codecs_runs_VS001_20261207091405.csv","gridmetrics_gdal_codecs_runs.csv","/_VS001_20261207091405",FALSE,1,"20261207091405",3,"0","VS","","_","gridmetrics with GDAL built for ZSTD, LERC, and libdeflate: identity and read times on the compressed copies"

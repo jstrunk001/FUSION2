@@ -1,0 +1,53 @@
+name_tile,compression,n_bands,n_bands_identical,n_cells_na_differ,largest_difference,comparison,is_lossless
+2023_hxip_wa_dsm_5160,deflate_pred3,57,57,0,0,"copy vs original, new build",TRUE
+2023_hxip_wa_dsm_5160,deflate_pred3,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+2023_hxip_wa_dsm_5160,lerc_zstd_1_32ft,57,10,0,89,"copy vs original, new build",FALSE
+2023_hxip_wa_dsm_5160,lerc_zstd_1_32ft,57,57,0,0,"4 threads vs 1 thread, new build",FALSE
+2023_hxip_wa_dsm_5160,lerc_zstd_lossless,57,57,0,0,"copy vs original, new build",TRUE
+2023_hxip_wa_dsm_5160,lerc_zstd_lossless,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+2023_hxip_wa_dsm_5160,original,57,57,0,0,"new build vs previous build, original file",TRUE
+2023_hxip_wa_dsm_5160,original,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+2023_hxip_wa_dsm_5160,zstd1_pred3,57,57,0,0,"copy vs original, new build",TRUE
+2023_hxip_wa_dsm_5160,zstd1_pred3,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+2023_hxip_wa_dsm_5160,zstd9_pred3,57,57,0,0,"copy vs original, new build",TRUE
+2023_hxip_wa_dsm_5160,zstd9_pred3,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+2023_hxip_wa_dsm_8099,deflate_pred3,57,57,0,0,"copy vs original, new build",TRUE
+2023_hxip_wa_dsm_8099,deflate_pred3,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+2023_hxip_wa_dsm_8099,lerc_zstd_1_32ft,57,10,0,41.5,"copy vs original, new build",FALSE
+2023_hxip_wa_dsm_8099,lerc_zstd_1_32ft,57,57,0,0,"4 threads vs 1 thread, new build",FALSE
+2023_hxip_wa_dsm_8099,lerc_zstd_lossless,57,57,0,0,"copy vs original, new build",TRUE
+2023_hxip_wa_dsm_8099,lerc_zstd_lossless,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+2023_hxip_wa_dsm_8099,original,57,57,0,0,"new build vs previous build, original file",TRUE
+2023_hxip_wa_dsm_8099,original,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+2023_hxip_wa_dsm_8099,zstd1_pred3,57,57,0,0,"copy vs original, new build",TRUE
+2023_hxip_wa_dsm_8099,zstd1_pred3,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+2023_hxip_wa_dsm_8099,zstd9_pred3,57,57,0,0,"copy vs original, new build",TRUE
+2023_hxip_wa_dsm_8099,zstd9_pred3,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+m_4709002_se_15_030_20230819_20240209_chm,deflate_pred2,57,57,0,0,"copy vs original, new build",TRUE
+m_4709002_se_15_030_20230819_20240209_chm,deflate_pred2,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+m_4709002_se_15_030_20230819_20240209_chm,lerc_zstd_lossless,57,57,0,0,"copy vs original, new build",TRUE
+m_4709002_se_15_030_20230819_20240209_chm,lerc_zstd_lossless,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+m_4709002_se_15_030_20230819_20240209_chm,lzw_pred2,57,57,0,0,"copy vs original, new build",TRUE
+m_4709002_se_15_030_20230819_20240209_chm,lzw_pred2,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+m_4709002_se_15_030_20230819_20240209_chm,none,57,57,0,0,"copy vs original, new build",TRUE
+m_4709002_se_15_030_20230819_20240209_chm,none,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+m_4709002_se_15_030_20230819_20240209_chm,original,57,57,0,0,"new build vs previous build, original file",TRUE
+m_4709002_se_15_030_20230819_20240209_chm,original,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+m_4709002_se_15_030_20230819_20240209_chm,zstd1_pred2,57,57,0,0,"copy vs original, new build",TRUE
+m_4709002_se_15_030_20230819_20240209_chm,zstd1_pred2,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+m_4709002_se_15_030_20230819_20240209_chm,zstd9_pred2,57,57,0,0,"copy vs original, new build",TRUE
+m_4709002_se_15_030_20230819_20240209_chm,zstd9_pred2,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+m_4709764_nw_14_060_20230919_20231116_chm,deflate_pred2,57,57,0,0,"copy vs original, new build",TRUE
+m_4709764_nw_14_060_20230919_20231116_chm,deflate_pred2,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+m_4709764_nw_14_060_20230919_20231116_chm,lerc_zstd_lossless,57,57,0,0,"copy vs original, new build",TRUE
+m_4709764_nw_14_060_20230919_20231116_chm,lerc_zstd_lossless,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+m_4709764_nw_14_060_20230919_20231116_chm,lzw_pred2,57,57,0,0,"copy vs original, new build",TRUE
+m_4709764_nw_14_060_20230919_20231116_chm,lzw_pred2,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+m_4709764_nw_14_060_20230919_20231116_chm,none,57,57,0,0,"copy vs original, new build",TRUE
+m_4709764_nw_14_060_20230919_20231116_chm,none,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+m_4709764_nw_14_060_20230919_20231116_chm,original,57,57,0,0,"new build vs previous build, original file",TRUE
+m_4709764_nw_14_060_20230919_20231116_chm,original,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+m_4709764_nw_14_060_20230919_20231116_chm,zstd1_pred2,57,57,0,0,"copy vs original, new build",TRUE
+m_4709764_nw_14_060_20230919_20231116_chm,zstd1_pred2,57,57,0,0,"4 threads vs 1 thread, new build",TRUE
+m_4709764_nw_14_060_20230919_20231116_chm,zstd9_pred2,57,57,0,0,"copy vs original, new build",TRUE
+m_4709764_nw_14_060_20230919_20231116_chm,zstd9_pred2,57,57,0,0,"4 threads vs 1 thread, new build",TRUE

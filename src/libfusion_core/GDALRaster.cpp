@@ -11,6 +11,7 @@
 #include <atomic>
 #include <filesystem>
 #include <mutex>
+#include <limits>
 
 namespace fusion::raster {
 
@@ -104,6 +105,17 @@ public:
     // into tens of millions of single-cell GDAL calls on a large tile.
     std::vector<std::vector<float>> bandCache;
 
+    // The block of pixels bandCache holds (see GDALRaster::SetCacheWindow);
+    // a width of -1 means the whole raster
+    int cacheColOffset{0};
+    int cacheRowOffset{0};
+    int cacheWidth{-1};
+    int cacheHeight{-1};
+
+    // serializes the one-cell reads of cells outside the cache window
+    // (GDAL datasets are not safe to read from several threads at once)
+    std::mutex cellReadMutex;
+
     ~Impl() {
         if (dataset) {
             GDALClose(dataset);
@@ -158,6 +170,8 @@ bool GDALRaster::Open(const std::filesystem::path& filePath, bool readWrite) {
     m_info.height = m_impl->dataset->GetRasterYSize();
     m_info.numBands = m_impl->dataset->GetRasterCount();
     m_impl->bandCache.assign(static_cast<size_t>(std::max(m_info.numBands, 0)), std::vector<float>());
+    m_impl->cacheWidth = -1;
+    m_impl->cacheHeight = -1;
 
     double gt[6] = {0, 1, 0, 0, 0, -1};
     if (m_impl->dataset->GetGeoTransform(gt) == CE_None) {
@@ -233,6 +247,8 @@ bool GDALRaster::Create(const std::filesystem::path& filePath,
     m_info.noDataValue = noDataValue;
     m_info.hasNoData = true;
     m_impl->bandCache.assign(static_cast<size_t>(std::max(numBands, 0)), std::vector<float>());
+    m_impl->cacheWidth = -1;
+    m_impl->cacheHeight = -1;
 
     if (geotransform) {
         m_impl->dataset->SetGeoTransform(const_cast<double*>(geotransform));
@@ -270,6 +286,8 @@ void GDALRaster::Close() {
             m_impl->dataset = nullptr;
         }
         m_impl->bandCache.clear();
+        m_impl->cacheWidth = -1;
+        m_impl->cacheHeight = -1;
     }
     m_info = {};
 }
@@ -347,23 +365,109 @@ bool GDALRaster::EnsureBandCached(int bandIdx) const {
         return true;
     }
 
-    size_t cellCount = static_cast<size_t>(m_info.width) * static_cast<size_t>(m_info.height);
+    CacheWindow window = GetCacheWindow();
+    size_t cellCount = static_cast<size_t>(window.width) * static_cast<size_t>(window.height);
     if (cellCount == 0) {
         return false;
     }
 
-    // Single bulk read for the whole band, instead of one RasterIO call per
-    // cell -- populated lazily on first access to this band so a band that's
-    // never sampled (e.g. an unused auxiliary band) never pays this cost.
+    // Single bulk read of the cache window (the whole band unless
+    // SetCacheWindow was called), instead of one RasterIO call per cell --
+    // populated lazily on first access to this band so a band that's never
+    // sampled (e.g. an unused auxiliary band) never pays this cost.
     cache.resize(cellCount);
     GDALRasterBand* band = m_impl->dataset->GetRasterBand(bandIdx);
-    if (band->RasterIO(GF_Read, 0, 0, m_info.width, m_info.height, cache.data(),
-                        m_info.width, m_info.height, GDT_Float32, 0, 0) != CE_None) {
+    if (band->RasterIO(GF_Read, window.colOffset, window.rowOffset, window.width, window.height, cache.data(),
+                        window.width, window.height, GDT_Float32, 0, 0) != CE_None) {
         cache.clear();
         return false;
     }
 
     return true;
+}
+
+GDALRaster::CacheWindow GDALRaster::GetCacheWindow() const {
+    CacheWindow window;
+    if (m_impl && m_impl->cacheWidth >= 0) {
+        window.colOffset = m_impl->cacheColOffset;
+        window.rowOffset = m_impl->cacheRowOffset;
+        window.width = m_impl->cacheWidth;
+        window.height = m_impl->cacheHeight;
+    } else {
+        window.width = m_info.width;
+        window.height = m_info.height;
+    }
+    return window;
+}
+
+bool GDALRaster::SetCacheWindow(int colOffset, int rowOffset, int cols, int rows) {
+    // 1. only before any band is in memory
+    if (!IsOpen()) {
+        return false;
+    }
+    for (const auto& cache : m_impl->bandCache) {
+        if (!cache.empty()) {
+            return false;
+        }
+    }
+
+    // 2. clamp the block to the raster
+    int colStart = std::clamp(colOffset, 0, m_info.width);
+    int rowStart = std::clamp(rowOffset, 0, m_info.height);
+    int colEnd = std::clamp(colOffset + cols, 0, m_info.width);
+    int rowEnd = std::clamp(rowOffset + rows, 0, m_info.height);
+    if (colEnd <= colStart || rowEnd <= rowStart) {
+        return false;
+    }
+
+    m_impl->cacheColOffset = colStart;
+    m_impl->cacheRowOffset = rowStart;
+    m_impl->cacheWidth = colEnd - colStart;
+    m_impl->cacheHeight = rowEnd - rowStart;
+    return true;
+}
+
+bool GDALRaster::SetCacheWindowForExtent(double minX, double minY, double maxX, double maxY, int marginCells) {
+    if (!IsOpen()) {
+        return false;
+    }
+
+    // 1. the pixel position of each corner of the extent (any rotation)
+    const double* inv = m_impl->invGeotransform.data();
+    const double cornerX[4] = {minX, maxX, minX, maxX};
+    const double cornerY[4] = {minY, minY, maxY, maxY};
+    double colMin = std::numeric_limits<double>::max();
+    double colMax = std::numeric_limits<double>::lowest();
+    double rowMin = std::numeric_limits<double>::max();
+    double rowMax = std::numeric_limits<double>::lowest();
+    for (int corner_i = 0; corner_i < 4; ++corner_i) {
+        double colDouble = inv[0] + (cornerX[corner_i] * inv[1]) + (cornerY[corner_i] * inv[2]);
+        double rowDouble = inv[3] + (cornerX[corner_i] * inv[4]) + (cornerY[corner_i] * inv[5]);
+        colMin = std::min(colMin, colDouble);
+        colMax = std::max(colMax, colDouble);
+        rowMin = std::min(rowMin, rowDouble);
+        rowMax = std::max(rowMax, rowDouble);
+    }
+    if (!std::isfinite(colMin) || !std::isfinite(colMax) || !std::isfinite(rowMin) || !std::isfinite(rowMax)) {
+        return false;
+    }
+
+    // 2. the whole pixels covering those positions, plus the margin
+    int colStart = static_cast<int>(std::floor(colMin)) - marginCells;
+    int colEnd = static_cast<int>(std::floor(colMax)) + 1 + marginCells;
+    int rowStart = static_cast<int>(std::floor(rowMin)) - marginCells;
+    int rowEnd = static_cast<int>(std::floor(rowMax)) + 1 + marginCells;
+    return SetCacheWindow(colStart, rowStart, colEnd - colStart, rowEnd - rowStart);
+}
+
+std::optional<float> GDALRaster::ReadCellFromFile(int col, int row, int bandIdx) const {
+    std::lock_guard<std::mutex> lock(m_impl->cellReadMutex);
+    float val = 0.0f;
+    GDALRasterBand* band = m_impl->dataset->GetRasterBand(bandIdx);
+    if (band->RasterIO(GF_Read, col, row, 1, 1, &val, 1, 1, GDT_Float32, 0, 0) != CE_None) {
+        return std::nullopt;
+    }
+    return val;
 }
 
 std::optional<double> GDALRaster::GetCellValue(int col, int row, int bandIdx) const {
@@ -375,14 +479,200 @@ std::optional<double> GDALRaster::GetCellValue(int col, int row, int bandIdx) co
         return std::nullopt;
     }
 
-    size_t idx = static_cast<size_t>(row) * static_cast<size_t>(m_info.width) + static_cast<size_t>(col);
-    float val = m_impl->bandCache[static_cast<size_t>(bandIdx - 1)][idx];
+    // a cell inside the cache window comes from memory; one outside it
+    // (never needed when the window covers the area being sampled) is read
+    // from the file, so the value is the same either way
+    float val = 0.0f;
+    CacheWindow window = GetCacheWindow();
+    int localCol = col - window.colOffset;
+    int localRow = row - window.rowOffset;
+    if (localCol >= 0 && localCol < window.width && localRow >= 0 && localRow < window.height) {
+        size_t idx = static_cast<size_t>(localRow) * static_cast<size_t>(window.width) + static_cast<size_t>(localCol);
+        val = m_impl->bandCache[static_cast<size_t>(bandIdx - 1)][idx];
+    } else {
+        auto fileVal = ReadCellFromFile(col, row, bandIdx);
+        if (!fileVal) {
+            return std::nullopt;
+        }
+        val = *fileVal;
+    }
 
     if (m_info.hasNoData && std::abs(val - m_info.noDataValue) < 1e-5) {
         return std::nullopt;
     }
 
     return static_cast<double>(val);
+}
+
+const float* GDALRaster::GetCachedBandData(int bandIdx) const {
+    if (!EnsureBandCached(bandIdx)) {
+        return nullptr;
+    }
+    return m_impl->bandCache[static_cast<size_t>(bandIdx - 1)].data();
+}
+
+const double* GDALRaster::GetInverseGeotransform() const {
+    return m_impl ? m_impl->invGeotransform.data() : nullptr;
+}
+
+BilinearSampler::BilinearSampler(const GDALRaster& raster)
+    : m_raster(&raster)
+    , m_values(raster.IsOpen() ? raster.GetCachedBandData(1) : nullptr)
+    , m_inverseGeotransform(raster.GetInverseGeotransform())
+    , m_width(raster.GetInfo().width)
+    , m_height(raster.GetInfo().height)
+    , m_hasNoData(raster.GetInfo().hasNoData)
+    , m_noDataValue(raster.GetInfo().noDataValue)
+    , m_window(raster.GetCacheWindow()) {
+}
+
+std::optional<double> BilinearSampler::Sample(double x, double y) const {
+    // 1. without the in-memory band, use the general lookup
+    if (m_values == nullptr || m_inverseGeotransform == nullptr) {
+        return m_raster->GetElevation(x, y, SampleMethod::Bilinear, 1);
+    }
+
+    // 2. pixel position, same expressions and bounds as GetElevation()
+    const double* inv = m_inverseGeotransform;
+    double colDouble = inv[0] + (x * inv[1]) + (y * inv[2]);
+    double rowDouble = inv[3] + (x * inv[4]) + (y * inv[5]);
+    if (colDouble < -1.0 || colDouble > static_cast<double>(m_width) + 1.0 ||
+        rowDouble < -1.0 || rowDouble > static_cast<double>(m_height) + 1.0) {
+        return std::nullopt;
+    }
+
+    // 3. the four neighboring cells and the weights, as in GetElevation()
+    int col0 = static_cast<int>(std::floor(colDouble - 0.5));
+    int row0 = static_cast<int>(std::floor(rowDouble - 0.5));
+    double tx = std::clamp(colDouble - (col0 + 0.5), 0.0, 1.0);
+    double ty = std::clamp(rowDouble - (row0 + 0.5), 0.0, 1.0);
+    int c0 = std::clamp(col0, 0, m_width - 1);
+    int c1 = std::clamp(col0 + 1, 0, m_width - 1);
+    int r0 = std::clamp(row0, 0, m_height - 1);
+    int r1 = std::clamp(row0 + 1, 0, m_height - 1);
+
+    // 4. a neighbor outside the in-memory window: the general lookup, which reads it from the file
+    int lc0 = c0 - m_window.colOffset;
+    int lc1 = c1 - m_window.colOffset;
+    int lr0 = r0 - m_window.rowOffset;
+    int lr1 = r1 - m_window.rowOffset;
+    if (lc0 < 0 || lc1 >= m_window.width || lr0 < 0 || lr1 >= m_window.height) {
+        return m_raster->GetElevation(x, y, SampleMethod::Bilinear, 1);
+    }
+
+    // 5. read the four values directly; any NoData neighbor goes to GetElevation()'s fallback rules
+    const size_t width = static_cast<size_t>(m_window.width);
+    float v00 = m_values[static_cast<size_t>(lr0) * width + lc0];
+    float v10 = m_values[static_cast<size_t>(lr0) * width + lc1];
+    float v01 = m_values[static_cast<size_t>(lr1) * width + lc0];
+    float v11 = m_values[static_cast<size_t>(lr1) * width + lc1];
+    if (m_hasNoData) {
+        bool isAnyNoData = std::abs(v00 - m_noDataValue) < 1e-5 || std::abs(v10 - m_noDataValue) < 1e-5 ||
+                           std::abs(v01 - m_noDataValue) < 1e-5 || std::abs(v11 - m_noDataValue) < 1e-5;
+        if (isAnyNoData) {
+            return m_raster->GetElevation(x, y, SampleMethod::Bilinear, 1);
+        }
+    }
+
+    // 6. bilinear blend, same expressions as GetElevation()
+    double top = (1.0 - tx) * static_cast<double>(v00) + tx * static_cast<double>(v10);
+    double bottom = (1.0 - tx) * static_cast<double>(v01) + tx * static_cast<double>(v11);
+    return (1.0 - ty) * top + ty * bottom;
+}
+
+GridBilinearSampler::AxisTerms GridBilinearSampler::TermsFor(double position, int size, int windowOffset, int windowSize) {
+    // same bounds, neighbors, and weight as GetElevation() derives from colDouble (or rowDouble)
+    AxisTerms terms;
+    terms.isInRange = !(position < -1.0 || position > static_cast<double>(size) + 1.0);
+    int index0 = static_cast<int>(std::floor(position - 0.5));
+    terms.weight = std::clamp(position - (index0 + 0.5), 0.0, 1.0);
+    terms.index0 = std::clamp(index0, 0, size - 1);
+    terms.index1 = std::clamp(index0 + 1, 0, size - 1);
+
+    // the neighbors' places in the in-memory window
+    terms.local0 = terms.index0 - windowOffset;
+    terms.local1 = terms.index1 - windowOffset;
+    terms.isInWindow = terms.local0 >= 0 && terms.local1 < windowSize;
+    return terms;
+}
+
+GridBilinearSampler::GridBilinearSampler(const GDALRaster& source, const RasterInfo& targetInfo)
+    : m_source(&source)
+    , m_fallback(source)
+    , m_values(source.IsOpen() ? source.GetCachedBandData(1) : nullptr)
+    , m_width(source.GetInfo().width)
+    , m_height(source.GetInfo().height)
+    , m_hasNoData(source.GetInfo().hasNoData)
+    , m_noDataValue(source.GetInfo().noDataValue)
+    , m_isSeparable(false)
+    , m_window(source.GetCacheWindow())
+    , m_targetInfo(targetInfo) {
+    // 1. separable only for an unrotated source raster with its band in memory
+    const double* inv = source.GetInverseGeotransform();
+    m_isSeparable = m_values != nullptr && inv != nullptr && inv[2] == 0.0 && inv[4] == 0.0;
+
+    // 2. the x of every target column, and its source column terms; with
+    //    inv[2] == 0 the y term of GetElevation()'s colDouble is zero
+    m_targetX.resize(static_cast<size_t>(targetInfo.width));
+    m_colTerms.resize(static_cast<size_t>(targetInfo.width));
+    for (int col = 0; col < targetInfo.width; ++col) {
+        double x = PixelCentreX(targetInfo, col);
+        m_targetX[static_cast<size_t>(col)] = x;
+        if (m_isSeparable) {
+            double colDouble = inv[0] + (x * inv[1]);
+            m_colTerms[static_cast<size_t>(col)] = TermsFor(colDouble, m_width, m_window.colOffset, m_window.width);
+        }
+    }
+}
+
+void GridBilinearSampler::SetRow(int targetRow) {
+    // the y of the row, and its source row terms; with inv[4] == 0 the x term of rowDouble is zero
+    m_targetY = PixelCentreY(m_targetInfo, targetRow);
+    if (m_isSeparable) {
+        const double* inv = m_source->GetInverseGeotransform();
+        double rowDouble = inv[3] + (m_targetY * inv[5]);
+        m_rowTerms = TermsFor(rowDouble, m_height, m_window.rowOffset, m_window.height);
+    }
+}
+
+std::optional<double> GridBilinearSampler::Sample(int targetCol) const {
+    // 1. rotated or unread source: the per-point sampler
+    double x = m_targetX[static_cast<size_t>(targetCol)];
+    if (!m_isSeparable) {
+        return m_fallback.Sample(x, m_targetY);
+    }
+
+    // 2. outside the source raster (beyond its one-cell margin)
+    const AxisTerms& colTerms = m_colTerms[static_cast<size_t>(targetCol)];
+    if (!colTerms.isInRange || !m_rowTerms.isInRange) {
+        return std::nullopt;
+    }
+
+    // 3. a neighbor outside the in-memory window: the general lookup, which reads it from the file
+    if (!colTerms.isInWindow || !m_rowTerms.isInWindow) {
+        return m_source->GetElevation(x, m_targetY, SampleMethod::Bilinear, 1);
+    }
+
+    // 4. the four neighbors; any NoData neighbor goes to GetElevation()'s fallback rules
+    const size_t width = static_cast<size_t>(m_window.width);
+    float v00 = m_values[static_cast<size_t>(m_rowTerms.local0) * width + colTerms.local0];
+    float v10 = m_values[static_cast<size_t>(m_rowTerms.local0) * width + colTerms.local1];
+    float v01 = m_values[static_cast<size_t>(m_rowTerms.local1) * width + colTerms.local0];
+    float v11 = m_values[static_cast<size_t>(m_rowTerms.local1) * width + colTerms.local1];
+    if (m_hasNoData) {
+        bool isAnyNoData = std::abs(v00 - m_noDataValue) < 1e-5 || std::abs(v10 - m_noDataValue) < 1e-5 ||
+                           std::abs(v01 - m_noDataValue) < 1e-5 || std::abs(v11 - m_noDataValue) < 1e-5;
+        if (isAnyNoData) {
+            return m_source->GetElevation(x, m_targetY, SampleMethod::Bilinear, 1);
+        }
+    }
+
+    // 5. bilinear blend, same expressions as GetElevation()
+    double tx = colTerms.weight;
+    double ty = m_rowTerms.weight;
+    double top = (1.0 - tx) * static_cast<double>(v00) + tx * static_cast<double>(v10);
+    double bottom = (1.0 - tx) * static_cast<double>(v01) + tx * static_cast<double>(v11);
+    return (1.0 - ty) * top + ty * bottom;
 }
 
 bool GDALRaster::SetCellValue(int col, int row, double value, int bandIdx) {
@@ -401,8 +691,12 @@ bool GDALRaster::SetCellValue(int col, int row, double value, int bandIdx) {
     // instance doesn't read back a stale cached value.
     if (bandIdx >= 1 && bandIdx <= m_info.numBands) {
         std::vector<float>& cache = m_impl->bandCache[static_cast<size_t>(bandIdx - 1)];
-        if (!cache.empty()) {
-            size_t idx = static_cast<size_t>(row) * static_cast<size_t>(m_info.width) + static_cast<size_t>(col);
+        CacheWindow window = GetCacheWindow();
+        int localCol = col - window.colOffset;
+        int localRow = row - window.rowOffset;
+        bool isInWindow = localCol >= 0 && localCol < window.width && localRow >= 0 && localRow < window.height;
+        if (!cache.empty() && isInWindow) {
+            size_t idx = static_cast<size_t>(localRow) * static_cast<size_t>(window.width) + static_cast<size_t>(localCol);
             cache[idx] = val;
         }
     }

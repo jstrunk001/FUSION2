@@ -7,6 +7,56 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+- The tools read GeoTIFFs compressed with ZSTD or LERC (GDAL and libtiff
+  are now built with both), and decode DEFLATE with libdeflate. On the
+  NAIP-CHM files as stored (DEFLATE), `gridmetrics`' read stage took 0.70 s
+  instead of 1.15 s on a 197 MB tile and 0.20 s instead of 0.50 s on a
+  small one (1 thread, file in memory). Output is identical to the bit on
+  the original files and on every lossless copy (ZSTD, LERC lossless,
+  DEFLATE, LZW, uncompressed). A LERC copy with a largest height error of
+  1/32 ft is not: most height percentiles move by at most 1/16 ft, but
+  cells near `/minht` gain or lose heights, and `elev_mode` and the
+  above-mode cover bands change in many cells (19% and 79% of cells on a
+  forested DSM tile).
+- `gridmetrics` with a single raster input splits the raster's pixels
+  among threads (`/threads`, default 4, which previously applied only to
+  batch/tiled mode). Each thread takes whole columns of cells, so every
+  cell gets its pixels from one thread in the raster's row order, and the
+  output is identical to the bit at any thread count (checked on 6 cases
+  at 1 to 16 threads). GDAL decompresses with the same number of threads
+  unless `GDAL_NUM_THREADS` is set. Each pixel's cell is found from tables
+  worked out once per raster row and column. On one NAIP-CHM tile the run
+  took 1.62 s at 1 thread, 0.77 s at 4, and 0.47 s at 16, against 1.94 s
+  before; on one NAIP3D DSM tile with a ground raster, 2.93 s at 4
+  threads against 6.22 s.
+- `gridmetrics` rounds heights before the height-distribution metrics by
+  default: each height is set to the middle of its 2 cm step (meters) or
+  1/16 ft step (feet), so no height moves by more than 1 cm and each
+  cell's heights are put in order by counting instead of sorting. Runs
+  took 22% less time on 12 NAIP-CHM tiles and 42% less on NAIP3D DSM tiles
+  with a ground raster. A 0.5-unit `elev_mode` bin is a whole number of
+  steps, so `elev_mode` is unchanged. `/minht`, `/heightcut`, `/strata`,
+  and `/outlier` compare unrounded heights, so cover, density, and counts
+  are unchanged. `/zexact` keeps heights unrounded. The units come from
+  the coordinate system, or from the new `/zunits:m|ft`. Every run writes
+  `<name>_gridmetrics_meta.json` (`gridmetrics_meta.json` in batch mode)
+  describing the rounding. `pipeline` forwards `/zexact` and `/zunits`.
+- `gridmetrics` looks up the ground raster faster, with the same values:
+  it reads the ground raster's band from memory directly and, for raster
+  input, computes the ground raster's column and row terms once per
+  column and once per row.
+- `gridmetrics` raster input in single-file mode computes each row of
+  cells as soon as the input has been read past it and frees that row's
+  heights, so only about one row of cells' heights is held in memory.
+- Single-file `gridmetrics` writes the `/surfstats`, `/strataraster`, and
+  `/rgbstrata` bands again; they were computed but not written.
+- The CUDA GPU code and `/gpu` are removed from `canopymodel`,
+  `gridmetrics`, and `pipeline`, and the standard build is MSVC with
+  static vcpkg libraries, CPU only. On the NAIP3D and NAIP-CHM benchmarks
+  `/gpu` was no faster than the CPU path once heights are rounded, and
+  many files run in parallel on the CPU outpace one shared GPU. The GPU
+  code is kept on the `gpu-cuda` branch.
+
 ## [0.0.5] - 2026-11-27
 
 - The `/nogpu` option is removed from `canopymodel`, `gridmetrics`, and
@@ -20,6 +70,22 @@ README's "Distributing built tools" section.
   Studio or vcpkg it falls back to the MinGW/Rtools build. `-Toolchain
   msvc|mingw` overrides the choice. Each bundle includes `build_info.txt`,
   which states whether it has GPU code.
+- `gridmetrics /gpu` gives the same results as the CPU path. The GPU now
+  sorts each cell's heights, and the metrics are computed from them by
+  the CPU code, so every band (57 by default) is written with the CPU
+  values, and every input and option works with `/gpu`, point clouds
+  included. Earlier GPU output wrote 33 bands, reported `elev_cv` in
+  percent and excess kurtosis, approximated percentiles and the mode,
+  put pixels on cell edges in the neighboring cell, and, with a ground
+  raster, sampled the ground north of each pixel instead of under it.
+  `/gpu` is not used in batch or tiled mode.
+- `canopymodel /gpu` gives the same canopy height model as the CPU path.
+  Each point's cell and height are computed with the CPU code (ground
+  sampled at the point, `/slope`, `/zmult`), and the GPU keeps the
+  highest height per cell, negative heights included, then smooths with
+  the CPU arithmetic. Earlier GPU output dropped points below the ground,
+  subtracted the ground at the cell center, and used ground 0 where the
+  ground raster had no value. `/slope` now works with `/gpu`.
 - CUDA builds now target many GPU generations: compute capability 7.5
   (Turing) through 12.0 (Blackwell), plus PTX for 12.0 so newer cards can
   still run the code. One release binary then runs on a wide range of

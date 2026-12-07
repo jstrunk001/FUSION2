@@ -1,0 +1,102 @@
+<!--
+List of figures and tables for a rendered Quarto HTML report, shown as a
+navigation pane in the right-hand margin. See r_coding_standards.md
+Section 20.
+
+How to use: copy this file next to the report's .qmd and add to the YAML
+header, under format: html:
+
+    toc: true
+    toc-location: left
+    include-after-body: list_of_figures_pane.html
+
+How it works: Quarto numbers every chunk labelled fig-* or tbl-* and wraps
+its output in a div with that id and a caption ("Figure 3: ..."). After
+the page loads, this script collects those divs in page order and lists
+them, linked, in the margin column Quarto leaves empty when the table of
+contents sits on the left. The pane stays in view while scrolling, and the
+entry for the figure or table on screen is highlighted. Hovering an entry
+shows its full caption. Narrow screens, where Quarto hides the margin
+column, show no pane.
+-->
+<style>
+  #lof-pane { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow-y: auto; font-size: 0.8rem; padding-left: 0.5rem; border-left: 1px solid #dee2e6; }
+  #lof-pane h2 { font-size: 0.85rem; font-weight: 600; margin: 0.8rem 0 0.3rem 0; text-transform: uppercase; letter-spacing: 0.03em; color: #52514e; border: none; }
+  #lof-pane ol { list-style: none; padding-left: 0; margin: 0; }
+  #lof-pane li { margin: 0.15rem 0; line-height: 1.25; }
+  #lof-pane a { color: #52514e; text-decoration: none; display: block; padding: 0.1rem 0.3rem; border-radius: 3px; }
+  #lof-pane a:hover { color: #0b0b0b; background: #f0efec; }
+  #lof-pane a.lof-active { color: #0b0b0b; background: #e6eefb; font-weight: 600; }
+  #lof-pane .lof-num { font-weight: 600; margin-right: 0.25rem; }
+</style>
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+  var sidebar = document.getElementById("quarto-margin-sidebar");
+  if (!sidebar) return;
+
+  // 1. collect numbered figures and tables, in page order
+  function collect(prefix) {
+    var items = [];
+    document.querySelectorAll("div.quarto-float[id^='" + prefix + "']").forEach(function (el) {
+      var cap = el.querySelector("figcaption");
+      if (!cap) return;
+      var text = cap.textContent.replace(/\s+/g, " ").trim();
+      var match = text.match(/^(Figure|Table)\s+(\d+):\s*(.*)$/);
+      items.push({ id: el.id, num: match ? match[2] : "", text: match ? match[3] : text });
+    });
+    return items;
+  }
+
+  // 2. build one titled, linked list
+  function buildList(title, label, items) {
+    if (items.length === 0) return null;
+    var frag = document.createDocumentFragment();
+    var h = document.createElement("h2");
+    h.textContent = title;
+    frag.appendChild(h);
+    var ol = document.createElement("ol");
+    items.forEach(function (item) {
+      var li = document.createElement("li");
+      var a = document.createElement("a");
+      a.href = "#" + item.id;
+      a.title = label + " " + item.num + ": " + item.text;
+      var short = item.text.length > 70 ? item.text.slice(0, 67) + "..." : item.text;
+      var num = document.createElement("span");
+      num.className = "lof-num";
+      num.textContent = label + " " + item.num;
+      a.appendChild(num);
+      a.appendChild(document.createTextNode(short));
+      li.appendChild(a);
+      ol.appendChild(li);
+    });
+    frag.appendChild(ol);
+    return frag;
+  }
+
+  // 3. place both lists in the right-hand margin column
+  var pane = document.createElement("nav");
+  pane.id = "lof-pane";
+  pane.setAttribute("aria-label", "List of figures and tables");
+  var figs = buildList("Figures", "Fig.", collect("fig-"));
+  var tbls = buildList("Tables", "Table", collect("tbl-"));
+  if (figs) pane.appendChild(figs);
+  if (tbls) pane.appendChild(tbls);
+  if (!figs && !tbls) return;
+  sidebar.appendChild(pane);
+  sidebar.classList.remove("zindex-bottom");
+
+  // 4. highlight the entry for whichever figure or table is on screen
+  var links = {};
+  pane.querySelectorAll("a").forEach(function (a) { links[a.getAttribute("href").slice(1)] = a; });
+  var observer = new IntersectionObserver(function (entries) {
+    entries.forEach(function (entry) {
+      var link = links[entry.target.id];
+      if (link) link.classList.toggle("lof-active", entry.isIntersecting);
+    });
+  }, { rootMargin: "-20% 0px -50% 0px" });
+  Object.keys(links).forEach(function (id) {
+    var el = document.getElementById(id);
+    if (el) observer.observe(el);
+  });
+});
+</script>

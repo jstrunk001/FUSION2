@@ -1,0 +1,363 @@
+---
+title: "FUSION2 gridmetrics banded metrics and row-column ground lookups: speed, memory, and output"
+author: "Jacob Strunk"
+date: today
+---
+
+<!--
+Measures two changes to gridmetrics' single-file raster path, on top of
+height rounding (integer_heights_speedup.qmd):
+
+  1. Ground lookups with the DTM's column terms computed once per DSM column
+     and its row terms once per DSM row (GridBilinearSampler).
+  2. Banded metrics: each row of cells is computed as soon as the DSM has been
+     read past it, and its heights are freed, so only about one row of cells'
+     heights is in memory at a time.
+
+Neither should change any output. Four setups run on every input: the
+release build, the rounded build before these changes, the new build, and
+the new build with /zexact. Every run reports its elapsed time, its /profile
+stage times, and its peak memory (run_with_peak_memory.ps1).
+
+The checks: the new build equals the rounded build exactly, and the new
+build with /zexact equals the release build exactly.
+
+Pipeline-style script (r_coding_standards.md Section 19). Not rendered: run
+it chunk by chunk, or extract the code with knitr::purl() and run that.
+Rasters go to %LOCALAPPDATA%\FUSION2_build\integer_heights_banding, outside
+Box Sync; the tables go to tests/R/output through file_version().
+-->
+
+# Step 1: Set paths and load packages
+
+Sets the three builds, the inputs, and the outputs.
+
+```{r, setup, eval=T}
+
+    # 1. load packages
+
+        library(data.table)
+        library(terra)
+
+    # 2. set the builds, inputs, and outputs
+
+        # A. the release build (master), the rounded build before banding, and the new build
+        dir_build_root = file.path(Sys.getenv("LOCALAPPDATA"), "FUSION2_build")
+        dir_bin_release = file.path(dir_build_root, "bin")
+        dir_bin_rounded = file.path(dir_build_root, "bin_integer_heights")
+        dir_bin_banded = file.path(dir_build_root, "bin_integer_heights_banded")
+
+        # B. inputs
+        dir_naipchm = "K:/naipchm/2023"
+        dir_naip3d_dsm = "K:/naip3d/WA/WA_2023/2023_hxip_washington/dsm"
+        dir_wa_dtm = "K:/dtm/wa_img_20240422"
+
+        # C. outputs, and the peak-memory wrapper
+        dir_banding = file.path(dir_build_root, "integer_heights_banding")
+        dir_summary = file.path("tests", "R", "output")
+        path_peak_memory_script = file.path("tests", "R", "run_with_peak_memory.ps1")
+        dir.create(dir_banding, recursive = TRUE, showWarnings = FALSE)
+        dir.create(dir_summary, recursive = TRUE, showWarnings = FALSE)
+
+    # Validation 2 (STOP). confirm all three builds and the wrapper exist
+        paths_needed = c(
+            file.path(c(dir_bin_release, dir_bin_rounded, dir_bin_banded), "gridmetrics.exe")
+            , path_peak_memory_script
+        )
+        if(!all(file.exists(paths_needed))){
+            stop("Missing: ", paste(paths_needed[!file.exists(paths_needed)], collapse = ", "))
+        }
+
+```
+
+# Step 2: Define helper functions
+
+One helper reads the /profile stage times, one runs gridmetrics once through
+the peak-memory wrapper, and one compares two output rasters band by band.
+
+```{r, helpers, eval=T}
+
+    # 1. define the function that reads the /profile stage times from gridmetrics' output
+        fn_parse_profile = function(lines_tool_output){
+            nms_stages = c(
+                read_seconds = "Read & Decompression"
+                , binning_seconds = "Spatial Binning & Ground Lookup"
+                , metrics_seconds = "Metric Computation & Statistics"
+                , write_seconds = "GeoTIFF Raster & Table I/O"
+                , total_seconds = "Total Elapsed Time"
+            )
+            list_stage_seconds = list()
+            for(stage_i in 1:length(nms_stages)){
+                line_stage = grep(nms_stages[stage_i], lines_tool_output, fixed = TRUE, value = TRUE)
+                seconds_stage = NA_real_
+                if(length(line_stage) == 1){
+                    seconds_stage = as.numeric(sub(".*?([0-9.]+) s.*", "\\1", line_stage))
+                }
+                list_stage_seconds[[names(nms_stages)[stage_i]]] = seconds_stage
+            }
+            data.table::as.data.table(list_stage_seconds)
+        }
+
+    # 2. define the function that runs one setup on one job, through the peak-memory wrapper
+
+        fn_run_setup = function(dt_job_row, dt_setup_row, repeat_i){
+
+            # A. output folder, log file, and the tool's arguments
+            dir_run_out = file.path(dir_banding, paste0(dt_job_row$job, "_", dt_setup_row$setup))
+            dir.create(dir_run_out, showWarnings = FALSE)
+            path_log = file.path(dir_run_out, "run_log.txt")
+            args_tool = c(
+                dt_job_row$path_input
+                , strsplit(dt_job_row$options, " ")[[1]]
+                , if(nzchar(dt_setup_row$flags)){ dt_setup_row$flags } else { character(0) }
+                , "/profile"
+                , paste0("/outdir:", dir_run_out)
+            )
+
+            # B. run it through the wrapper and time it
+            args_wrapper = c(
+                "-NoProfile"
+                , "-ExecutionPolicy"
+                , "Bypass"
+                , "-File"
+                , shQuote(normalizePath(path_peak_memory_script), type = "cmd")
+                , shQuote(file.path(dt_setup_row$dir_bin, "gridmetrics.exe"), type = "cmd")
+                , shQuote(path_log, type = "cmd")
+                , shQuote(args_tool, type = "cmd")
+            )
+            time_start = proc.time()[["elapsed"]]
+            lines_wrapper = suppressWarnings(system2("powershell", args_wrapper, stdout = TRUE, stderr = TRUE))
+            seconds_elapsed = proc.time()[["elapsed"]] - time_start
+
+            # C. the peak memory and exit code from the wrapper, the stage times from the log
+            line_peak = grep("PEAK_WORKING_SET_MB=", lines_wrapper, value = TRUE)
+            peak_mb = as.numeric(sub(".*PEAK_WORKING_SET_MB=([0-9.]+).*", "\\1", line_peak))
+            exit_code = as.numeric(sub(".*EXIT_CODE=(-?[0-9]+).*", "\\1", line_peak))
+            lines_tool_output = readLines(path_log, warn = FALSE)
+            dt_run_row = data.table::data.table(
+                dataset = dt_job_row$dataset
+                , job = dt_job_row$job
+                , setup = dt_setup_row$setup
+                , repeat_i = repeat_i
+                , elapsed_seconds = seconds_elapsed
+                , peak_mb = if(length(peak_mb) == 1){ peak_mb } else { NA_real_ }
+                , exit_status = if(length(exit_code) == 1){ exit_code } else { NA_real_ }
+                , dir_out = dir_run_out
+            )
+            cbind(dt_run_row, fn_parse_profile(lines_tool_output))
+        }
+
+    # 3. define the function that compares two gridmetrics rasters band by band
+        fn_compare_bands = function(dir_out_a, dir_out_b){
+            rast_a = terra::rast(list.files(dir_out_a, pattern = "_gridmetrics\\.tif$", full.names = TRUE))
+            rast_b = terra::rast(list.files(dir_out_b, pattern = "_gridmetrics\\.tif$", full.names = TRUE))
+            nms_bands = intersect(names(rast_a), names(rast_b))
+            list_band_rows = list()
+            for(band_i in 1:length(nms_bands)){
+                nm_band = nms_bands[band_i]
+                rast_abs_diff = abs(rast_a[[nm_band]] - rast_b[[nm_band]])
+                rast_na_mismatch = is.na(rast_a[[nm_band]]) != is.na(rast_b[[nm_band]])
+                list_band_rows[[band_i]] = data.table::data.table(
+                    band = nm_band
+                    , max_abs_diff = terra::global(rast_abs_diff, "max", na.rm = TRUE)[1, 1]
+                    , n_na_mismatch = terra::global(rast_na_mismatch, "sum", na.rm = TRUE)[1, 1]
+                    , n_band_a = terra::nlyr(rast_a)
+                    , n_band_b = terra::nlyr(rast_b)
+                )
+            }
+            data.table::rbindlist(list_band_rows)
+        }
+
+```
+
+# Step 3: List the jobs and setups
+
+The 12 NAIP-CHM tiles of the earlier benchmarks (30 m cells, /zmult:0.01,
+/minht:2) and the two NAIP3D DSM land tiles with their DTM tiles (66 ft
+cells, /minht:6). The NAIP3D point cloud is left out: both changes apply to
+raster input only.
+
+```{r, jobs, eval=T}
+
+    # 1. NAIP-CHM tiles: one tile at each of 12 evenly spaced size quantiles
+        paths_wa_tiles = list.files(dir_naipchm, pattern = "^m_47.*_chm\\.tif$", full.names = TRUE)
+        dt_wa_tiles = data.table::data.table(path_input = paths_wa_tiles, size_mb = file.size(paths_wa_tiles) / 1e6)[order(size_mb)]
+        idx_quantile_tiles = round(seq(0.02, 0.98, length.out = 12) * (nrow(dt_wa_tiles) - 1)) + 1
+        dt_jobs_naipchm = dt_wa_tiles[idx_quantile_tiles, .(path_input)]
+        dt_jobs_naipchm[, dataset := "naipchm"]
+        dt_jobs_naipchm[, job := paste0("naipchm_", sprintf("%02d", .I))]
+        dt_jobs_naipchm[, options := "/cellsize:30 /zmult:0.01 /minht:2"]
+
+    # 2. NAIP3D DSM tiles with the DTM tile that covers each
+        dt_jobs_dsm = data.table::data.table(
+            path_input = file.path(
+                dir_naip3d_dsm
+                , c(
+                    "2023_hxip_wa_dsm_8099.tif"
+                    , "2023_hxip_wa_dsm_5160.tif"
+                )
+            )
+            , path_dtm = file.path(
+                dir_wa_dtm
+                , c(
+                    "tile_216.img"
+                    , "tile_128.img"
+                )
+            )
+        )
+        dt_jobs_dsm[, dataset := "naip3d_dsm"]
+        dt_jobs_dsm[, job := paste0("naip3d_dsm_", .I)]
+        dt_jobs_dsm[, options := paste0("/cellsize:66 /minht:6 /ground:", path_dtm)]
+
+    # 3. all jobs, and the four setups
+        dt_jobs = rbind(
+            dt_jobs_naipchm
+            , dt_jobs_dsm[, .(path_input, dataset, job, options)]
+        )
+        dt_setups = data.table::data.table(
+            setup = c("release_cpu", "rounded_cpu", "banded_cpu", "banded_cpu_zexact")
+            , dir_bin = c(dir_bin_release, dir_bin_rounded, dir_bin_banded, dir_bin_banded)
+            , flags = c("", "", "", "/zexact")
+        )
+
+    # 4. read every input once before timing, so no run pays for a cold read from K:
+        paths_all_inputs = c(dt_jobs$path_input, dt_jobs_dsm$path_dtm)
+        for(input_i in 1:length(paths_all_inputs)){
+            bytes_input = readBin(paths_all_inputs[input_i], "raw", file.size(paths_all_inputs[input_i]))
+            rm(bytes_input)
+        }
+
+```
+
+# Step 4: Time every setup
+
+Three repeats per job, the four setups in turn within each repeat.
+
+```{r, timed_runs, eval=T}
+
+    # 1. run every job, repeat, and setup
+        list_run_rows = list()
+        for(job_i in 1:nrow(dt_jobs)){
+            for(repeat_i in 1:3){
+                for(setup_i in 1:nrow(dt_setups)){
+                    dt_run_row = fn_run_setup(dt_jobs[job_i], dt_setups[setup_i], repeat_i)
+                    list_run_rows[[length(list_run_rows) + 1]] = dt_run_row
+                    cat(dt_jobs$job[job_i], repeat_i, dt_setups$setup[setup_i], round(dt_run_row$elapsed_seconds, 1), "s", dt_run_row$peak_mb, "MB\n")
+                }
+            }
+        }
+        dt_runs = data.table::rbindlist(list_run_rows, fill = TRUE)
+
+    # Validation 1 (STOP). confirm every run finished and reported its peak memory and stage times
+        dt_bad_runs = dt_runs[
+            is.na(exit_status) |
+            exit_status != 0 |
+            is.na(peak_mb) |
+            is.na(total_seconds)
+        ]
+        if(nrow(dt_bad_runs) > 0){
+            print(dt_bad_runs)
+            stop("A run failed, or its peak memory or stage times were not read.")
+        }
+
+```
+
+# Step 5: Check that the outputs did not change
+
+The new build must equal the rounded build exactly, and the new build with
+/zexact must equal the release build exactly.
+
+```{r, output_checks, eval=T}
+
+    # 1. compare both pairs for every job
+        dt_pairs = data.table::data.table(
+            check = c("banded_vs_rounded", "banded_zexact_vs_release")
+            , setup_a = c("rounded_cpu", "release_cpu")
+            , setup_b = c("banded_cpu", "banded_cpu_zexact")
+        )
+        list_check_rows = list()
+        for(job_i in 1:nrow(dt_jobs)){
+            for(pair_i in 1:nrow(dt_pairs)){
+                dt_band_diffs = fn_compare_bands(
+                    file.path(dir_banding, paste0(dt_jobs$job[job_i], "_", dt_pairs$setup_a[pair_i]))
+                    , file.path(dir_banding, paste0(dt_jobs$job[job_i], "_", dt_pairs$setup_b[pair_i]))
+                )
+                dt_band_diffs[, job := dt_jobs$job[job_i]]
+                dt_band_diffs[, check := dt_pairs$check[pair_i]]
+                list_check_rows[[length(list_check_rows) + 1]] = dt_band_diffs
+            }
+        }
+        dt_checks = data.table::rbindlist(list_check_rows)
+
+    # Validation 1 (STOP). confirm both pairs match exactly on every band of every job
+        dt_check_fail = dt_checks[max_abs_diff > 0 | n_na_mismatch > 0 | n_band_a != n_band_b]
+        if(nrow(dt_check_fail) > 0){
+            print(dt_check_fail)
+            stop("The new build changed an output.")
+        }
+        cat("All", nrow(dt_checks), "band comparisons match exactly.\n")
+
+```
+
+# Step 6: Summarize speed and memory
+
+Median of the three repeats per job and setup; totals and the speed-up
+against the release build per dataset; the median peak memory per tile.
+
+```{r, summary, eval=T}
+
+    # 1. median of the repeats per job and setup
+        dt_job_setup_medians = dt_runs[
+            , .(
+                elapsed_seconds = median(elapsed_seconds)
+                , total_seconds = median(total_seconds)
+                , read_seconds = median(read_seconds)
+                , binning_seconds = median(binning_seconds)
+                , metrics_seconds = median(metrics_seconds)
+                , peak_mb = median(peak_mb)
+            )
+            , by = .(dataset, job, setup)
+        ]
+
+    # 2. totals per dataset and setup, the speed-up against the release build, and peak memory per tile
+
+        # A. totals and median peak memory
+        dt_dataset_totals = dt_job_setup_medians[
+            , .(
+                n_job = .N
+                , total_seconds = sum(total_seconds)
+                , read_seconds = sum(read_seconds)
+                , binning_seconds = sum(binning_seconds)
+                , metrics_seconds = sum(metrics_seconds)
+                , median_peak_mb = median(peak_mb)
+                , max_peak_mb = max(peak_mb)
+            )
+            , by = .(dataset, setup)
+        ]
+
+        # B. speed-up against the release build
+        dt_reference = dt_dataset_totals[setup == "release_cpu", .(dataset, reference_seconds = total_seconds)]
+        dt_dataset_summary = merge(dt_dataset_totals, dt_reference, by = "dataset")
+        dt_dataset_summary[, speedup_vs_release := reference_seconds / total_seconds]
+        print(dt_dataset_summary[order(dataset, setup), .(
+            dataset
+            , setup
+            , total_seconds = round(total_seconds, 1)
+            , read_seconds = round(read_seconds, 1)
+            , binning_seconds = round(binning_seconds, 1)
+            , metrics_seconds = round(metrics_seconds, 1)
+            , speedup_vs_release = round(speedup_vs_release, 2)
+            , median_peak_mb = round(median_peak_mb)
+            , max_peak_mb = round(max_peak_mb)
+        )])
+
+    # 3. save the runs, the checks, and the summary
+        note_run = "banded metrics and row-column ground lookups vs rounded and release builds"
+        path_runs = RForInvt::file_version(file.path(dir_summary, "integer_heights_banding_runs.csv"), increment = TRUE, note = note_run)
+        data.table::fwrite(dt_runs, path_runs)
+        path_checks = RForInvt::file_version(file.path(dir_summary, "integer_heights_banding_checks.csv"), increment = TRUE, note = note_run)
+        data.table::fwrite(dt_checks, path_checks)
+        path_summary = RForInvt::file_version(file.path(dir_summary, "integer_heights_banding_summary.csv"), increment = TRUE, note = note_run)
+        data.table::fwrite(dt_dataset_summary, path_summary)
+
+```

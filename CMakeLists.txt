@@ -107,6 +107,7 @@ add_library(fusion_core STATIC
     src/libfusion_core/PolygonFeatureSet.cpp
     src/libfusion_core/SurfaceStats.cpp
     src/libfusion_core/PointCloudStats.cpp
+    src/libfusion_core/HeightRounding.cpp
     src/libfusion_core/SpectralChannels.cpp
     src/libfusion_core/COPCIndex.cpp
     src/libfusion_core/BatchPipeline.cpp
@@ -121,56 +122,15 @@ add_library(fusion_core STATIC
     src/libfusion_core/ChmSmoothing.cpp
     src/libfusion_core/GroundFilter.cpp
     src/libfusion_core/PointDensity.cpp
-    src/libfusion_core/CanopyModelCuda.cpp
-    src/libfusion_core/GridMetricsCuda.cpp
     deps/sqlite3_amalgamation/sqlite3.c
 )
 
-option(FUSION_ENABLE_CUDA "Enable CUDA GPU acceleration" ON)
-if(FUSION_ENABLE_CUDA)
-    include(CheckLanguage)
-    check_language(CUDA)
-    if(CMAKE_CUDA_COMPILER)
-        # Build for many GPU generations so one binary runs on many cards.
-        # Skipped when the caller already set CMAKE_CUDA_ARCHITECTURES.
-        # The list is explicit rather than "all-major", because "all-major"
-        # compiles only the x.0 generations and leaves out Turing (7.5,
-        # for example the Quadro RTX 5000), Ampere 8.6, and Ada 8.9 cards.
-        # Each "-real" entry is ready-to-run code for one generation:
-        #   75 Turing, 80 and 86 Ampere, 89 Ada, 90 Hopper,
-        #   100 and 120 Blackwell (data center and desktop).
-        # The final "120" adds portable GPU code (PTX) that the driver can
-        # compile for cards newer than this list.
-        # Needs CUDA 12.8 or newer, the first toolkit with 100 and 120.
-        if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-            set(CMAKE_CUDA_ARCHITECTURES "75-real;80-real;86-real;89-real;90-real;100-real;120-real;120")
-        endif()
-        enable_language(CUDA)
-        message(STATUS "CUDA architectures: ${CMAKE_CUDA_ARCHITECTURES}")
-        set(CMAKE_CUDA_STANDARD 17)
-        set(CMAKE_CUDA_STANDARD_REQUIRED ON)
-        target_compile_definitions(fusion_core PUBLIC FUSION_HAS_CUDA=1)
-        # fusion_core is created above, before this list is set, so the
-        # target does not pick it up on its own; set it on the target.
-        set_target_properties(fusion_core PROPERTIES
-            CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}"
-        )
-        target_sources(fusion_core PRIVATE
-            src/cuda/canopymodel_cuda.cu
-            src/cuda/gridmetrics_cell_sort_cuda.cu
-        )
-        # CUB (the CUDA sorting library gridmetrics /gpu uses) requires MSVC's
-        # standard-conforming preprocessor when MSVC is nvcc's host compiler
-        if(MSVC)
-            target_compile_options(fusion_core PRIVATE
-                $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>
-            )
-        endif()
-        message(STATUS "CUDA compiler found (${CMAKE_CUDA_COMPILER}) -- GPU acceleration enabled")
-    else()
-        message(STATUS "CUDA compiler (nvcc) not found -- building with CPU fallbacks")
-    endif()
-endif()
+# The project version, recorded in the metadata files the tools write
+# (set on the one file that writes them)
+set_source_files_properties(src/libfusion_core/HeightRounding.cpp PROPERTIES
+    COMPILE_DEFINITIONS "FUSION2_VERSION=\"${PROJECT_VERSION}\""
+)
+
 
 target_link_libraries(fusion_core PUBLIC GDAL::GDAL)
 
@@ -303,6 +263,7 @@ add_executable(fusion_tests
     tests/cpp/test_tile_cell.cpp
     tests/cpp/test_tile_point_source.cpp
     tests/cpp/test_pipeline_state.cpp
+    tests/cpp/test_height_rounding.cpp
 )
 target_link_libraries(fusion_tests PRIVATE fusion_core)
 add_test(NAME fusion_tests COMMAND fusion_tests)

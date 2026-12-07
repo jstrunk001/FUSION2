@@ -1,0 +1,2 @@
+"file","version","base_name","version_suffix","exist","id","date","npad","pad","markerVS","markerDT","sep","note"
+"tests/R/output/gridmetrics_ground_window_identity.csv","tests/R/output/gridmetrics_ground_window_identity.csv/gridmetrics_ground_window_identity_VS001_20261207105951.csv","gridmetrics_ground_window_identity.csv","/_VS001_20261207105951",FALSE,1,"20261207105951",3,"0","VS","","_","gridmetrics reading only the ground model under the tile: identity, single-tile time, and drive throughput"

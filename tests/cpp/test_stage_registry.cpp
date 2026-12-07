@@ -109,17 +109,17 @@ int RunStageRegistryTests() {
     CHECK(!fusion::batch::ValidateStageChain({"canopymodel", "canopymaxima"}, chainError, true), failures);
     CHECK(!fusion::batch::ValidateStageChain({"gridmetrics"}, chainError, true), failures);
 
-    //7. /gpu forwarding for canopymodel and gridmetrics
+    //7. flag forwarding: /slope reaches canopymodel, /first reaches gridmetrics
     const auto* cm = fusion::batch::FindStage("canopymodel");
     const auto* gm = fusion::batch::FindStage("gridmetrics");
     CHECK(cm != nullptr, failures);
     CHECK(gm != nullptr, failures);
     if (cm && gm) {
-        std::unordered_map<std::string, std::string> gpuOpts = {{"gpu", "true"}};
-        auto cmGpuArgs = cm->buildArgs(input, dem, outputPath, gpuOpts);
-        auto gmGpuArgs = gm->buildArgs(input, dem, outputPath, gpuOpts);
-        CHECK(HasArg(cmGpuArgs, "/gpu"), failures);
-        CHECK(HasArg(gmGpuArgs, "/gpu"), failures);
+        std::unordered_map<std::string, std::string> flagOpts = {{"slope", "true"}, {"first", "true"}};
+        auto cmFlagArgs = cm->buildArgs(input, dem, outputPath, flagOpts);
+        auto gmFlagArgs = gm->buildArgs(input, dem, outputPath, flagOpts);
+        CHECK(HasArg(cmFlagArgs, "/slope"), failures);
+        CHECK(HasArg(gmFlagArgs, "/first"), failures);
     }
 
     //8. /zmult, /zshift, /zmult_ground, /zshift_ground forwarding and double-transform prevention

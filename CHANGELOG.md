@@ -8,6 +8,68 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+- `gridmetrics` reads only the part of the ground raster under the input
+  (its extent plus one cell size and two ground cells on every side)
+  instead of the whole file. A ground model that is a VRT of several DTM
+  tiles is mostly outside one input tile: a NAIP3D DSM tile now reads
+  about 696 x 697 ground cells instead of up to 13,374 x 13,374. A lookup
+  outside that part reads its cell from the file, so the output is
+  identical to the bit (12 cases, point clouds and DSM tiles, at 1 and 8
+  threads). One DSM tile took 1.1 to 1.7 s instead of 1.9 to 5.4 s (8
+  threads, files in memory), and reading new DSM tiles from a RAID array
+  with 16 processes, 1.65 tiles per second instead of 1.04.
+  `GDALRaster::SetCacheWindow` and `SetCacheWindowForExtent` hold this
+  block; the bilinear samplers read from it.
+- The tools read GeoTIFFs compressed with ZSTD or LERC (GDAL and libtiff
+  are now built with both), and decode DEFLATE with libdeflate. On the
+  NAIP-CHM files as stored (DEFLATE), `gridmetrics`' read stage took 0.70 s
+  instead of 1.15 s on a 197 MB tile and 0.20 s instead of 0.50 s on a
+  small one (1 thread, file in memory). Output is identical to the bit on
+  the original files and on every lossless copy (ZSTD, LERC lossless,
+  DEFLATE, LZW, uncompressed). A LERC copy with a largest height error of
+  1/32 ft is not: most height percentiles move by at most 1/16 ft, but
+  cells near `/minht` gain or lose heights, and `elev_mode` and the
+  above-mode cover bands change in many cells (19% and 79% of cells on a
+  forested DSM tile).
+- `gridmetrics` with a single raster input splits the raster's pixels
+  among threads (`/threads`, default 4, which previously applied only to
+  batch/tiled mode). Each thread takes whole columns of cells, so every
+  cell gets its pixels from one thread in the raster's row order, and the
+  output is identical to the bit at any thread count (checked on 6 cases
+  at 1 to 16 threads). GDAL decompresses with the same number of threads
+  unless `GDAL_NUM_THREADS` is set. Each pixel's cell is found from tables
+  worked out once per raster row and column. On one NAIP-CHM tile the run
+  took 1.62 s at 1 thread, 0.77 s at 4, and 0.47 s at 16, against 1.94 s
+  before; on one NAIP3D DSM tile with a ground raster, 2.93 s at 4
+  threads against 6.22 s.
+- `gridmetrics` rounds heights before the height-distribution metrics by
+  default: each height is set to the middle of its 2 cm step (meters) or
+  1/16 ft step (feet), so no height moves by more than 1 cm and each
+  cell's heights are put in order by counting instead of sorting. Runs
+  took 22% less time on 12 NAIP-CHM tiles and 42% less on NAIP3D DSM tiles
+  with a ground raster. A 0.5-unit `elev_mode` bin is a whole number of
+  steps, so `elev_mode` is unchanged. `/minht`, `/heightcut`, `/strata`,
+  and `/outlier` compare unrounded heights, so cover, density, and counts
+  are unchanged. `/zexact` keeps heights unrounded. The units come from
+  the coordinate system, or from the new `/zunits:m|ft`. Every run writes
+  `<name>_gridmetrics_meta.json` (`gridmetrics_meta.json` in batch mode)
+  describing the rounding. `pipeline` forwards `/zexact` and `/zunits`.
+- `gridmetrics` looks up the ground raster faster, with the same values:
+  it reads the ground raster's band from memory directly and, for raster
+  input, computes the ground raster's column and row terms once per
+  column and once per row.
+- `gridmetrics` raster input in single-file mode computes each row of
+  cells as soon as the input has been read past it and frees that row's
+  heights, so only about one row of cells' heights is held in memory.
+- Single-file `gridmetrics` writes the `/surfstats`, `/strataraster`, and
+  `/rgbstrata` bands again; they were computed but not written.
+- The CUDA GPU code and `/gpu` are removed from `canopymodel`,
+  `gridmetrics`, and `pipeline`, and the standard build is MSVC with
+  static vcpkg libraries, CPU only. On the NAIP3D and NAIP-CHM benchmarks
+  `/gpu` was no faster than the CPU path once heights are rounded, and
+  many files run in parallel on the CPU outpace one shared GPU. The GPU
+  code is kept on the `gpu-cuda` branch.
+
 ## [0.0.5] - 2026-11-27
 
 - The `/nogpu` option is removed from `canopymodel`, `gridmetrics`, and

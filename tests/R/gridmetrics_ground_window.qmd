@@ -1,0 +1,529 @@
+---
+title: "FUSION2 gridmetrics: read only the ground model under the tile"
+author: "Jacob Strunk"
+date: today
+---
+
+<!--
+gridmetrics used to read the whole ground raster (every DTM tile a VRT
+joins) into memory before the first lookup, though one input tile covers a
+small part of it. It now reads only the block of ground cells under the
+input's extent, plus one cell size and two ground cells on every side; a
+lookup outside the block reads its cell from the file. This script checks
+and times the change against the previous build (same code otherwise).
+
+1. Identity: point clouds with a ground raster (the TC_1372 clip and full
+   tile, 3DEP DTM) and DSM tiles with ground-model VRTs of 1 to 4 WA DTM
+   tiles, with the previous and the new build at 1 and 8 threads. Every
+   band must be identical.
+2. Single-tile time, files in the file cache: elapsed time and the
+   "Setup & Other" share, where the ground load is counted.
+3. Throughput reading DSM tiles and their ground models from the K: drive:
+   tiles never read before, 16 processes at 4 threads, in four batches that
+   alternate between the builds.
+
+Pipeline-style script (r_coding_standards.md Section 19). Not rendered: run
+it chunk by chunk, or extract the code with knitr::purl() and run that.
+Rasters go to %LOCALAPPDATA%\FUSION2_build\ground_window, outside Box Sync;
+the tables go to tests/R/output through file_version().
+-->
+
+# Step 1: Set paths and load packages
+
+Sets the builds, the inputs, and the outputs.
+
+```{r, setup, eval=T}
+
+    # 1. load packages
+        library(data.table)
+        library(terra)
+
+    # 2. set the builds, inputs, and outputs
+
+        # A. previous build (whole ground raster in memory) and new build (only the part under the tile)
+        dir_build_root = file.path(Sys.getenv("LOCALAPPDATA"), "FUSION2_build")
+        path_gridmetrics_previous = file.path(dir_build_root, "bin_gdal_codecs", "gridmetrics.exe")
+        path_gridmetrics_new = file.path(dir_build_root, "bin_ground_window", "gridmetrics.exe")
+
+        # B. point clouds with their ground raster
+        dir_examples = "C:/Users/Jacob/Box/sync/coding/FUSION/FUSION2-examples/data/raw"
+        path_dtm_tc1372 = file.path(dir_examples, "lidar_dtm_examples", "site_tc_1372_forest", "usgs_3dep_dtm.tif")
+        paths_las = c(
+            file.path(dir_examples, "lidar", "TC_1372_forest200ft.laz")
+            , file.path(dir_examples, "lidar_full_tiles", "TC_1372.laz")
+        )
+
+        # C. DSM tiles and the ground-model VRTs written by the earlier throughput tests
+        dir_naip3d_dsm = "K:/naip3d/WA/WA_2023/2023_hxip_washington/dsm"
+        dir_wa_dtm = "K:/dtm/wa_img_20240422"
+        dir_vrt_julia = file.path(dir_build_root, "gridmetrics_throughput", "dtm_vrt")
+        dir_vrt_disk = file.path(dir_build_root, "gridmetrics_throughput_disk", "dtm_vrt")
+
+        # D. outputs
+        dir_ground_window = file.path(dir_build_root, "ground_window")
+        dir_dtm_vrt_new = file.path(dir_ground_window, "dtm_vrt")
+        dir_summary = file.path("tests", "R", "output")
+        dir.create(dir_dtm_vrt_new, recursive = TRUE, showWarnings = FALSE)
+
+        # E. drive test: tiles per batch, processes, threads, and the sample seed
+        n_tiles_per_drive_batch = 64
+        n_drive_batches_per_build = 2
+        n_workers_drive = 16
+        n_threads_drive = 4
+        seed_drive_sample = 20261207
+
+    # Validation 2 (STOP). confirm the builds and inputs exist
+        paths_needed = c(
+            path_gridmetrics_previous
+            , path_gridmetrics_new
+            , path_dtm_tc1372
+            , paths_las
+        )
+        if(!all(file.exists(paths_needed))){
+            stop("Missing: ", paste(paths_needed[!file.exists(paths_needed)], collapse = ", "))
+        }
+
+```
+
+# Step 2: Define helper functions
+
+Runs gridmetrics on one input, compares two metrics rasters band by band,
+and runs a batch of tiles with several processes at once.
+
+```{r, helpers, eval=T}
+
+    # 1. define the function that runs gridmetrics on one input and returns its exit status and stage times
+        fn_run_gridmetrics = function(
+            path_exe
+            , path_input
+            , options_tool
+            , dir_run_out
+        ){
+
+            # A. a fresh output folder and the tool's arguments
+            dir.create(dir_run_out, recursive = TRUE, showWarnings = FALSE)
+            args_tool = c(
+                path_input
+                , strsplit(options_tool, " ")[[1]]
+                , "/profile"
+                , paste0("/outdir:", dir_run_out)
+            )
+
+            # B. run it, timing the whole process
+            time_start = proc.time()[["elapsed"]]
+            result_run = processx::run(
+                path_exe
+                , args_tool
+                , error_on_status = FALSE
+            )
+            seconds_elapsed = proc.time()[["elapsed"]] - time_start
+            writeLines(result_run$stdout, file.path(dir_run_out, "run_log.txt"))
+
+            # C. the exit status, elapsed time, and the profile's setup-and-other time
+            lines_tool_output = strsplit(result_run$stdout, "\r?\n")[[1]]
+            line_other = grep("Setup & Other", lines_tool_output, fixed = TRUE, value = TRUE)
+            seconds_other = NA_real_
+            if(length(line_other) == 1){
+                seconds_other = as.numeric(sub(".*?([0-9.]+) s.*", "\\1", line_other))
+            }
+            data.table::data.table(
+                exit_status = result_run$status
+                , elapsed_seconds = seconds_elapsed
+                , setup_other_seconds = seconds_other
+            )
+        }
+
+    # 2. define the function that compares the metrics raster of two run folders, band by band
+        fn_compare_metrics = function(dir_reference, dir_other){
+
+            # A. the metrics raster of each run
+            path_reference_tif = list.files(dir_reference, pattern = "_gridmetrics\\.tif$", full.names = TRUE)
+            path_other_tif = list.files(dir_other, pattern = "_gridmetrics\\.tif$", full.names = TRUE)
+            if(length(path_reference_tif) != 1 || length(path_other_tif) != 1){
+                return(data.table::data.table(n_bands = NA_integer_, n_bands_identical = NA_integer_))
+            }
+
+            # B. count the bands with identical values (no-data cells included)
+            values_reference = terra::values(terra::rast(path_reference_tif), mat = TRUE)
+            values_other = terra::values(terra::rast(path_other_tif), mat = TRUE)
+            n_bands_identical = 0
+            for(band_i in 1:ncol(values_reference)){
+                if(identical(values_reference[, band_i], values_other[, band_i])){
+                    n_bands_identical = n_bands_identical + 1
+                }
+            }
+            data.table::data.table(
+                n_bands = ncol(values_reference)
+                , n_bands_identical = n_bands_identical
+            )
+        }
+
+    # 3. define the function that runs a list of tiles with n processes at once and times the batch
+        fn_run_batch = function(
+            path_exe
+            , dt_batch_jobs
+            , n_workers
+            , dir_batch
+        ){
+
+            # A. one slot per running process, and a record of each tile's exit status
+            n_jobs = nrow(dt_batch_jobs)
+            list_running = list()
+            exit_status_jobs = rep(NA_integer_, n_jobs)
+            next_job_i = 1
+
+            # B. keep n processes running until every tile is done
+            time_start = proc.time()[["elapsed"]]
+            while(next_job_i <= n_jobs || length(list_running) > 0){
+
+                # start tiles while there are free slots
+                while(next_job_i <= n_jobs && length(list_running) < n_workers){
+                    dir_run_out = file.path(dir_batch, dt_batch_jobs$job[next_job_i])
+                    dir.create(dir_run_out, recursive = TRUE, showWarnings = FALSE)
+                    args_tool = c(
+                        dt_batch_jobs$path_input[next_job_i]
+                        , strsplit(dt_batch_jobs$options[next_job_i], " ")[[1]]
+                        , paste0("/outdir:", dir_run_out)
+                    )
+                    process_tile = processx::process$new(
+                        path_exe
+                        , args_tool
+                        , stdout = file.path(dir_run_out, "run_log.txt")
+                        , stderr = file.path(dir_run_out, "run_log.txt.err")
+                    )
+                    list_running[[as.character(next_job_i)]] = process_tile
+                    next_job_i = next_job_i + 1
+                }
+
+                # record and remove the processes that have finished
+                for(running_key in names(list_running)){
+                    process_tile = list_running[[running_key]]
+                    if(!process_tile$is_alive()){
+                        exit_status_jobs[as.integer(running_key)] = process_tile$get_exit_status()
+                        list_running[[running_key]] = NULL
+                    }
+                }
+                Sys.sleep(0.05)
+            }
+            seconds_batch = proc.time()[["elapsed"]] - time_start
+
+            # C. one row per batch
+            data.table::data.table(
+                n_tiles = n_jobs
+                , n_failed = sum(is.na(exit_status_jobs) | exit_status_jobs != 0)
+                , batch_seconds = seconds_batch
+                , input_gb = sum(dt_batch_jobs$input_mb) / 1000
+            )
+        }
+
+```
+
+# Step 3: List the identity cases
+
+Two point clouds and ten DSM tiles with ground models of one to four DTM
+tiles, each run at 1 and 8 threads.
+
+```{r, cases, eval=T}
+
+    # 1. point clouds with the 3DEP ground raster
+        dt_cases_las = data.table::data.table(
+            case = c("las_tc1372_clip", "las_tc1372_full")
+            , path_input = paths_las
+            , options = paste0("/cellsize:30 /minht:2 /ground:", path_dtm_tc1372)
+        )
+
+    # 2. DSM tiles with ground-model VRTs: the Julia pilot's tile 10011 (plain and with
+    #    extra options) and 8 tiles of the drive test, preferring VRTs that join several DTM tiles
+
+        # A. tile 10011
+        path_vrt_10011 = file.path(dir_vrt_julia, "2023_hxip_wa_dsm_10011_dtm.vrt")
+        path_dsm_10011 = file.path(dir_naip3d_dsm, "2023_hxip_wa_dsm_10011.tif")
+
+        # B. the drive-test VRTs, with the number of DTM tiles each joins
+        paths_vrt_disk = list.files(dir_vrt_disk, pattern = "_dtm\\.vrt$", full.names = TRUE)
+        n_dtm_per_vrt = integer(length(paths_vrt_disk))
+        for(vrt_i in 1:length(paths_vrt_disk)){
+            lines_vrt = readLines(paths_vrt_disk[vrt_i], warn = FALSE)
+            n_dtm_per_vrt[vrt_i] = length(grep("SourceFilename", lines_vrt))
+        }
+        dt_vrt_disk = data.table::data.table(
+            path_vrt = paths_vrt_disk
+            , n_dtm = n_dtm_per_vrt
+        )
+
+        # C. 4 VRTs joining the most DTM tiles and 4 joining one
+        dt_vrt_many = dt_vrt_disk[order(-n_dtm)][1:4]
+        dt_vrt_one = dt_vrt_disk[n_dtm == 1][1:4]
+        dt_vrt_chosen = rbind(dt_vrt_many, dt_vrt_one)
+        dt_vrt_chosen[, path_input := file.path(dir_naip3d_dsm, sub("_dtm\\.vrt$", ".tif", basename(path_vrt)))]
+
+        # D. the DSM cases
+        dt_cases_dsm = data.table::data.table(
+            case = c(
+                "dsm_10011"
+                , "dsm_10011_options"
+                , paste0("dsm_", sub("^2023_hxip_wa_dsm_", "", tools::file_path_sans_ext(basename(dt_vrt_chosen$path_input))), "_dtm", dt_vrt_chosen$n_dtm)
+            )
+            , path_input = c(path_dsm_10011, path_dsm_10011, dt_vrt_chosen$path_input)
+            , options = c(
+                paste0("/cellsize:66 /minht:6 /ground:", path_vrt_10011)
+                , paste0("/cellsize:66 /minht:6 /ground:", path_vrt_10011, " /strata:6,20,50,100 /strataraster /outlier:-10,250 /surfstats")
+                , paste0("/cellsize:66 /minht:6 /ground:", dt_vrt_chosen$path_vrt)
+            )
+        )
+
+    # 3. all identity cases
+        dt_cases = rbind(dt_cases_las, dt_cases_dsm)
+
+    # Validation 3 (STOP). confirm every case's input exists
+        if(!all(file.exists(dt_cases$path_input))){
+            stop("Missing inputs: ", paste(dt_cases$path_input[!file.exists(dt_cases$path_input)], collapse = ", "))
+        }
+
+    # Validation 3b (INSPECT). confirm the cases look right
+        print(dt_cases[, .(case, options = substr(options, 1, 60))])
+
+```
+
+# Step 4: Check that the output is identical, and time single tiles
+
+Each case with both builds at 1 and 8 threads. The 8-thread runs come right
+after the 1-thread runs, so their files are in the file cache, and give the
+single-tile times.
+
+```{r, identity, eval=T}
+
+    # 1. run every case with both builds at 1 and 8 threads
+        dt_builds = data.table::data.table(
+            build = c("previous", "new")
+            , path_exe = c(path_gridmetrics_previous, path_gridmetrics_new)
+        )
+        n_threads_identity = c(1, 8)
+        list_run_rows = list()
+        list_compare_rows = list()
+        for(case_i in 1:nrow(dt_cases)){
+            dt_case = dt_cases[case_i]
+            for(threads_i in 1:length(n_threads_identity)){
+                n_threads = n_threads_identity[threads_i]
+                dirs_run = character(nrow(dt_builds))
+                for(build_i in 1:nrow(dt_builds)){
+
+                    # A. run one build
+                    dirs_run[build_i] = file.path(dir_ground_window, "identity", dt_case$case, paste0(dt_builds$build[build_i], "_threads", n_threads))
+                    dt_run = fn_run_gridmetrics(
+                        dt_builds$path_exe[build_i]
+                        , dt_case$path_input
+                        , paste0(dt_case$options, " /threads:", n_threads)
+                        , dirs_run[build_i]
+                    )
+                    dt_run[, case := dt_case$case]
+                    dt_run[, build := dt_builds$build[build_i]]
+                    dt_run[, n_threads := n_threads]
+                    list_run_rows[[length(list_run_rows) + 1]] = dt_run
+                }
+
+                # B. compare the new build's output with the previous build's
+                dt_compare = fn_compare_metrics(dirs_run[1], dirs_run[2])
+                dt_compare[, case := dt_case$case]
+                dt_compare[, n_threads := n_threads]
+                list_compare_rows[[length(list_compare_rows) + 1]] = dt_compare
+            }
+            message(dt_case$case, " done")
+        }
+        dt_identity_runs = data.table::rbindlist(list_run_rows)
+        dt_identity = data.table::rbindlist(list_compare_rows)
+
+    # Validation 1a (STOP). confirm every run succeeded
+        if(any(dt_identity_runs$exit_status != 0)){
+            print(dt_identity_runs[exit_status != 0])
+            stop("Some identity runs failed.")
+        }
+
+    # Validation 1b (STOP). confirm every band of every case is identical
+        dt_identity_failed = dt_identity[is.na(n_bands) | n_bands_identical != n_bands]
+        if(nrow(dt_identity_failed) > 0){
+            print(dt_identity_failed)
+            stop(nrow(dt_identity_failed), " cases differ from the previous build.")
+        }
+
+    # Validation 1c (INSPECT). confirm the new build read only part of each ground raster
+        for(case_i in 1:nrow(dt_cases)){
+            path_log_new = file.path(dir_ground_window, "identity", dt_cases$case[case_i], "new_threads8", "run_log.txt")
+            line_window = grep("of the ground raster", readLines(path_log_new, warn = FALSE), value = TRUE)
+            message(dt_cases$case[case_i], ": ", line_window)
+        }
+
+    # 2. single-tile times: the 8-thread runs, files cached
+        dt_single_tile = data.table::dcast(
+            dt_identity_runs[n_threads == 8]
+            , case ~ build
+            , value.var = c("elapsed_seconds", "setup_other_seconds")
+        )
+
+    # Validation 2 (INSPECT). confirm the single-tile times look plausible
+        print(dt_single_tile)
+
+```
+
+# Step 5: Throughput reading from the K: drive
+
+DSM tiles never read by any earlier test, with a ground-model VRT each,
+16 processes at 4 threads. Four batches of 64 tiles alternate between the
+builds (previous, new, previous, new), each batch on its own tiles.
+
+```{r, drive, eval=T}
+
+    # 1. the tiles every earlier test read (they may be in the file cache)
+
+        # A. names from the Julia list and from every earlier run log
+        names_used_tiles = sub("_dtm\\.vrt$", ".tif", c(list.files(dir_vrt_julia), list.files(dir_vrt_disk)))
+        paths_earlier_logs = Sys.glob(file.path(dir_build_root, "*", "*", "*", "run_log.txt"))
+        for(log_i in seq_len(length(paths_earlier_logs))){
+            lines_log = readLines(paths_earlier_logs[log_i], n = 5, warn = FALSE)
+            line_input = grep("\\.tif", lines_log, value = TRUE)
+            names_tif_in_log = regmatches(line_input, regexpr("[^ /\\\\:]+\\.tif", line_input))
+            names_used_tiles = c(names_used_tiles, names_tif_in_log)
+        }
+        names_used_tiles = unique(names_used_tiles)
+
+    # 2. sample the new tiles
+
+        # A. list the unused DSM tiles and draw the sample
+        n_tiles_drive = n_tiles_per_drive_batch * n_drive_batches_per_build * 2
+        paths_dsm_all = list.files(dir_naip3d_dsm, pattern = "\\.tif$", full.names = TRUE)
+        paths_dsm_unused = paths_dsm_all[!basename(paths_dsm_all) %in% names_used_tiles]
+        set.seed(seed_drive_sample)
+        paths_dsm_sample = sample(paths_dsm_unused, round(n_tiles_drive * 1.1))
+
+        # B. each tile's extent (header only)
+        list_dsm_rows = list()
+        for(dsm_i in 1:length(paths_dsm_sample)){
+            rast_dsm_i = terra::rast(paths_dsm_sample[dsm_i])
+            ext_dsm_i = as.vector(terra::ext(rast_dsm_i))
+            list_dsm_rows[[dsm_i]] = data.table::data.table(
+                path_input = paths_dsm_sample[dsm_i]
+                , xmin = ext_dsm_i[["xmin"]]
+                , xmax = ext_dsm_i[["xmax"]]
+                , ymin = ext_dsm_i[["ymin"]]
+                , ymax = ext_dsm_i[["ymax"]]
+                , input_mb = file.size(paths_dsm_sample[dsm_i]) / 1e6
+            )
+        }
+        dt_dsm_sample = data.table::rbindlist(list_dsm_rows)
+
+    # 3. a ground-model VRT per sampled tile, from the WA DTM tiles that overlap it
+
+        # A. the DTM tiles' extents (header only)
+        paths_dtm = list.files(dir_wa_dtm, pattern = "\\.img$", full.names = TRUE)
+        list_dtm_rows = list()
+        for(dtm_i in 1:length(paths_dtm)){
+            ext_dtm_i = as.vector(terra::ext(terra::rast(paths_dtm[dtm_i])))
+            list_dtm_rows[[dtm_i]] = data.table::data.table(
+                path_dtm = paths_dtm[dtm_i]
+                , xmin = ext_dtm_i[["xmin"]]
+                , xmax = ext_dtm_i[["xmax"]]
+                , ymin = ext_dtm_i[["ymin"]]
+                , ymax = ext_dtm_i[["ymax"]]
+            )
+        }
+        dt_dtm_tiles = data.table::rbindlist(list_dtm_rows)
+
+        # B. one VRT per sampled DSM tile
+        dt_dsm_sample[, path_dtm_vrt := NA_character_]
+        for(dsm_i in 1:nrow(dt_dsm_sample)){
+            dt_dsm_row = dt_dsm_sample[dsm_i]
+            is_dtm_overlap = dt_dtm_tiles$xmin < dt_dsm_row$xmax &
+                dt_dtm_tiles$xmax > dt_dsm_row$xmin &
+                dt_dtm_tiles$ymin < dt_dsm_row$ymax &
+                dt_dtm_tiles$ymax > dt_dsm_row$ymin
+            paths_dtm_overlap = dt_dtm_tiles$path_dtm[is_dtm_overlap]
+            if(length(paths_dtm_overlap) == 0){
+                next
+            }
+            path_dtm_vrt = file.path(dir_dtm_vrt_new, paste0(tools::file_path_sans_ext(basename(dt_dsm_row$path_input)), "_dtm.vrt"))
+            if(!file.exists(path_dtm_vrt)){
+                terra::vrt(
+                    paths_dtm_overlap
+                    , filename = path_dtm_vrt
+                    , overwrite = TRUE
+                )
+            }
+            data.table::set(
+                dt_dsm_sample
+                , i = dsm_i
+                , j = "path_dtm_vrt"
+                , value = path_dtm_vrt
+            )
+        }
+
+    # 4. the jobs: the first n_tiles_drive tiles with a ground model, split into the four batches
+        dt_drive_jobs = dt_dsm_sample[!is.na(path_dtm_vrt)][1:n_tiles_drive]
+        dt_drive_jobs[, job := tools::file_path_sans_ext(basename(path_input))]
+        dt_drive_jobs[, options := paste0("/cellsize:66 /minht:6 /threads:", n_threads_drive, " /ground:", path_dtm_vrt)]
+        dt_drive_jobs[, batch_i := rep(1:(n_drive_batches_per_build * 2), each = n_tiles_per_drive_batch)]
+
+    # Validation 4 (STOP). confirm the job list is complete and holds no earlier tile
+        if(anyNA(dt_drive_jobs$path_input) || any(basename(dt_drive_jobs$path_input) %in% names_used_tiles)){
+            stop("The drive-test job list is incomplete or holds a tile used before.")
+        }
+
+    # 5. run the four batches, alternating previous and new
+        list_drive_rows = list()
+        for(drive_batch_i in 1:(n_drive_batches_per_build * 2)){
+            is_new_build = drive_batch_i %% 2 == 0
+            nm_build = if(is_new_build){
+                "new"
+            }else{
+                "previous"
+            }
+            path_exe = if(is_new_build){
+                path_gridmetrics_new
+            }else{
+                path_gridmetrics_previous
+            }
+            dt_batch_row = fn_run_batch(
+                path_exe
+                , dt_drive_jobs[batch_i == drive_batch_i]
+                , n_workers_drive
+                , file.path(dir_ground_window, "drive", paste0("batch", drive_batch_i, "_", nm_build))
+            )
+            dt_batch_row[, build := nm_build]
+            dt_batch_row[, batch_i := drive_batch_i]
+            list_drive_rows[[drive_batch_i]] = dt_batch_row
+            message("drive batch ", drive_batch_i, " (", nm_build, "): ", round(dt_batch_row$batch_seconds, 1), " s")
+        }
+        dt_drive = data.table::rbindlist(list_drive_rows)
+        dt_drive[, tiles_per_second := n_tiles / batch_seconds]
+
+    # Validation 5a (STOP). confirm every drive-test tile ran successfully
+        if(any(dt_drive$n_failed > 0)){
+            print(dt_drive)
+            stop("Some drive-test tiles failed.")
+        }
+
+    # Validation 5b (INSPECT). confirm the drive throughput of each build
+        print(dt_drive)
+        print(dt_drive[, .(tiles_per_second = sum(n_tiles) / sum(batch_seconds)), by = build])
+
+    # 6. save the identity table, the single-tile times, and the drive batches
+        note_run = "gridmetrics reading only the ground model under the tile: identity, single-tile time, and drive throughput"
+        path_identity = RForInvt::file_version(
+            file.path(dir_summary, "gridmetrics_ground_window_identity.csv")
+            , increment = TRUE
+            , note = note_run
+        )
+        data.table::fwrite(dt_identity, path_identity)
+        path_single = RForInvt::file_version(
+            file.path(dir_summary, "gridmetrics_ground_window_single_tile.csv")
+            , increment = TRUE
+            , note = note_run
+        )
+        data.table::fwrite(dt_single_tile, path_single)
+        path_drive = RForInvt::file_version(
+            file.path(dir_summary, "gridmetrics_ground_window_drive.csv")
+            , increment = TRUE
+            , note = note_run
+        )
+        data.table::fwrite(dt_drive, path_drive)
+
+```

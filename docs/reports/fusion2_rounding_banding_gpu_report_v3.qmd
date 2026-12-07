@@ -1,0 +1,1497 @@
+---
+title: "gridmetrics speed on raster input"
+subtitle: "Rounding, threads, the ground model, the disk, compression, and the GPU (FUSION2 branch integer-heights)"
+author: "Jacob Strunk"
+date: 2026-12-07
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-location: left
+    toc-depth: 2
+    number-sections: true
+    embed-resources: true
+    fig-dpi: 150
+    include-after-body: list_of_figures_pane.html
+    include-in-header:
+      text: |
+        <style>
+          body { font-size: 1.02rem; line-height: 1.6; }
+          h1.title { font-weight: 600; letter-spacing: -0.01em; }
+          h2 { margin-top: 2.2rem; padding-bottom: 0.3rem; border-bottom: 1px solid #e3e3e3; }
+          .callout { font-size: 0.97rem; }
+          figcaption, .figure-caption, caption { color: #555; font-size: 0.92rem; }
+          .dataTables_wrapper { font-size: 0.86rem; }
+        </style>
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r, setup, eval=T}
+
+    # 1. load packages
+        library(data.table)
+        library(ggplot2)
+
+    # 2. set the result folder, the labels, and the colors
+
+        # A. benchmark tables written by tests/R/*.qmd through RForInvt::file_version()
+        dir_results = file.path("..", "..", "tests", "R", "output")
+
+        # B. display names of the builds and datasets
+        labels_build = c(
+            release_cpu = "release"
+            , rounded_cpu = "rounded"
+            , banded_cpu = "banded"
+            , banded_cpu_zexact = "banded, /zexact"
+        )
+        labels_dataset = c(
+            naipchm = "NAIP-CHM"
+            , naip3d_dsm = "NAIP3D DSM"
+            , naip3d_laz = "NAIP3D point cloud"
+        )
+
+        # C. one fixed color per build, dataset, program, and source of the files, used in every figure
+        colors_build = c(
+            "release" = "#257de0"
+            , "rounded" = "#f47230"
+            , "banded" = "#00b894"
+            , "banded, /zexact" = "#f2a600"
+        )
+        colors_dataset = c(
+            "NAIP3D DSM" = "#257de0"
+            , "NAIP-CHM" = "#f47230"
+        )
+        colors_program = c(
+            "FUSION2 (C++, CPU only)" = "#257de0"
+            , "Julia, CPU" = "#f2a600"
+            , "Julia, GPU" = "#f47230"
+        )
+        colors_read_from = c(
+            "K: drive" = "#6a4ce2"
+            , "second run" = "#9fb4c7"
+        )
+        colors_gdal_build = c(
+            "previous build" = "#9fb4c7"
+            , "new build" = "#257de0"
+        )
+
+```
+
+```{r, helpers, eval=T}
+
+    # 1. define the function that reads the latest version of a result table
+    #    (the highest _VSnnn file in the table's folder; read directly rather than
+    #    through RForInvt::file_version(), which rewrites the folder's _tracking.csv)
+        fn_read_latest = function(name_table){
+
+            # A. every version of the table, newest last
+            paths_versions = sort(list.files(file.path(dir_results, name_table), pattern = "_VS[0-9]+_.*\\.csv$", full.names = TRUE))
+
+            # B. read the newest
+            path_latest = paths_versions[length(paths_versions)]
+            data.table::fread(path_latest)
+        }
+
+    # 2. define the plot theme shared by every figure: light grid, no minor lines
+        fn_theme_report = function(){
+            theme_minimal(base_size = 12) +
+                theme(
+                    panel.grid.minor = element_blank()
+                    , panel.grid.major.y = element_blank()
+                    , strip.text = element_text(face = "bold", hjust = 0)
+                    , legend.position = "top"
+                    , legend.justification = "left"
+                    , plot.margin = margin(5, 15, 5, 5)
+                )
+        }
+
+    # 3. define the functions that format numbers for text and labels
+        fn_format_seconds = function(seconds){
+            paste0(formatC(seconds, format = "f", digits = 1), " s")
+        }
+        fn_round_text = function(value, digits = 1){
+            formatC(value, format = "f", digits = digits, big.mark = ",")
+        }
+
+    # 4. define the function that shows an appendix table as a sortable, filterable HTML table
+        fn_datatable = function(dt_print){
+            DT::datatable(
+                dt_print
+                , filter = "top"
+                , rownames = FALSE
+                , class = "compact stripe hover"
+                , options = list(
+                    pageLength = 15
+                    , scrollX = TRUE
+                    , autoWidth = FALSE
+                )
+            )
+        }
+
+```
+
+```{r, data_banding, eval=T}
+
+    # 1. read the banding benchmark runs and take the median of the repeats per tile and build
+
+        # A. runs
+        dt_banding_runs = fn_read_latest("integer_heights_banding_runs.csv")
+
+        # B. median per tile and build
+        dt_tile_medians = dt_banding_runs[
+            , .(
+                total_seconds = median(total_seconds)
+                , read_seconds = median(read_seconds)
+                , binning_seconds = median(binning_seconds)
+                , metrics_seconds = median(metrics_seconds)
+                , write_seconds = median(write_seconds)
+                , peak_mb = median(peak_mb)
+            )
+            , by = .(dataset, job, setup)
+        ]
+
+    # 2. sum the tiles of each dataset and compute the speed-up against the release build
+
+        # A. totals per dataset and build
+        dt_build_totals = dt_tile_medians[
+            , .(
+                n_tile = .N
+                , total_seconds = sum(total_seconds)
+                , read_seconds = sum(read_seconds)
+                , binning_seconds = sum(binning_seconds)
+                , metrics_seconds = sum(metrics_seconds)
+                , write_seconds = sum(write_seconds)
+                , median_peak_mb = median(peak_mb)
+                , max_peak_mb = max(peak_mb)
+            )
+            , by = .(dataset, setup)
+        ]
+
+        # B. the release build's time as the reference
+        dt_release_seconds = dt_build_totals[setup == "release_cpu", .(dataset, release_seconds = total_seconds)]
+        dt_build_speedup = merge(dt_build_totals, dt_release_seconds, by = "dataset")
+        dt_build_speedup[, speedup := release_seconds / total_seconds]
+
+        # C. display names in a fixed order
+        dt_build_speedup[, build := factor(labels_build[setup], levels = labels_build)]
+        dt_build_speedup[, dataset_name := factor(labels_dataset[dataset], levels = labels_dataset)]
+        dt_tile_medians[, build := factor(labels_build[setup], levels = labels_build)]
+        dt_tile_medians[, dataset_name := factor(labels_dataset[dataset], levels = labels_dataset)]
+
+    # Validation 2 (STOP). confirm every dataset has all four builds
+        if(nrow(dt_build_speedup) != 4 * length(unique(dt_build_speedup$dataset))){
+            stop("A dataset is missing a build in the banding benchmark.")
+        }
+
+```
+
+```{r, data_threads, eval=T}
+
+    # 1. single-tile times of the threaded pixel loop (files in memory, median of 3)
+
+        # A. speed table, with the case named by dataset
+        dt_threads_speed = fn_read_latest("gridmetrics_raster_threads_speed.csv")
+        labels_threads_case = c(
+            chm = "NAIP-CHM"
+            , dsm_ground = "NAIP3D DSM"
+        )
+        dt_threads_speed[, dataset_name := factor(labels_threads_case[case], levels = c("NAIP3D DSM", "NAIP-CHM"))]
+
+        # B. values quoted in the text
+        threads_reference = dt_threads_speed[build == "reference"]
+        threads_one = dt_threads_speed[build == "new_threads_01"]
+        threads_four = dt_threads_speed[build == "new_threads_04"]
+        threads_sixteen = dt_threads_speed[build == "new_threads_16"]
+
+    # 2. identity of the threaded loop against the unchanged code
+        dt_threads_identity = fn_read_latest("gridmetrics_raster_threads_identity.csv")
+        n_threads_identity_runs = nrow(dt_threads_identity)
+        n_threads_identity_differing = sum(dt_threads_identity$n_bands_differing > 0 | dt_threads_identity$n_tables_differing > 0)
+
+    # Validation 2 (STOP). confirm every identity run matched the unchanged code
+        if(n_threads_identity_differing > 0){
+            stop("A threaded run differs from the unchanged code.")
+        }
+
+    # 3. throughput at combinations of processes and threads per process (files in memory)
+
+        # A. combination table
+        dt_combinations = fn_read_latest("gridmetrics_threads_throughput_summary.csv")
+        dt_combinations[, dataset_name := factor(labels_dataset[dataset], levels = labels_dataset)]
+        dt_combinations[, label_combination := paste0(n_workers, " x ", n_threads)]
+
+        # B. the best combination of each dataset, and the 48 x 1 batch for reference
+        dt_combinations_best = dt_combinations[, .SD[which.max(tiles_per_second)], by = dataset]
+        best_combo_dsm = dt_combinations_best[dataset == "naip3d_dsm"]
+        best_combo_chm = dt_combinations_best[dataset == "naipchm"]
+        single_thread_dsm = dt_combinations[dataset == "naip3d_dsm" & n_workers == 48 & n_threads == 1]
+        single_thread_chm = dt_combinations[dataset == "naipchm" & n_workers == 48 & n_threads == 1]
+
+```
+
+```{r, data_drive, eval=T}
+
+    # 1. reading new tiles from the K: drive, then the same tiles again (single-thread build)
+
+        # A. batch table
+        dt_drive = fn_read_latest("gridmetrics_throughput_disk_summary.csv")
+        dt_drive[, dataset_name := factor(labels_dataset[dataset], levels = labels_dataset)]
+        dt_drive[, read_from_name := factor(data.table::fifelse(read_from == "memory", "second run", "K: drive"), levels = names(colors_read_from))]
+
+        # B. the best drive batch of each dataset, and the tile sizes
+        dt_drive_only = dt_drive[read_from == "K: drive"]
+        dt_drive_best = dt_drive_only[, .SD[which.max(tiles_per_second)], by = dataset]
+        drive_best_dsm = dt_drive_best[dataset == "naip3d_dsm"]
+        drive_best_chm = dt_drive_best[dataset == "naipchm"]
+        drive_48_dsm = dt_drive_only[dataset == "naip3d_dsm" & n_workers == 48]
+        drive_48_chm = dt_drive_only[dataset == "naipchm" & n_workers == 48]
+        dt_drive_runs = fn_read_latest("gridmetrics_throughput_disk_runs.csv")
+        mean_mb_dsm = mean(dt_drive_runs[dataset == "naip3d_dsm"]$input_mb)
+        mean_mb_chm = mean(dt_drive_runs[dataset == "naipchm"]$input_mb)
+
+```
+
+```{r, data_ground_window, eval=T}
+
+    # 1. reading only the ground model under the tile
+
+        # A. identity against the previous build
+        dt_ground_identity = fn_read_latest("gridmetrics_ground_window_identity.csv")
+        n_ground_cases = length(unique(dt_ground_identity$case))
+        n_ground_identical = sum(dt_ground_identity$n_bands_identical == dt_ground_identity$n_bands, na.rm = TRUE)
+
+        # B. single-tile times at 8 threads, files in memory
+        dt_ground_single = fn_read_latest("gridmetrics_ground_window_single_tile.csv")
+        dt_ground_single[, is_dsm := grepl("^dsm_", case)]
+        dt_ground_single_dsm = dt_ground_single[is_dsm == TRUE]
+        median_elapsed_previous_dsm = median(dt_ground_single_dsm$elapsed_seconds_previous)
+        median_elapsed_new_dsm = median(dt_ground_single_dsm$elapsed_seconds_new)
+        median_other_previous_dsm = median(dt_ground_single_dsm$setup_other_seconds_previous)
+        median_other_new_dsm = median(dt_ground_single_dsm$setup_other_seconds_new)
+
+        # C. drive batches, alternating builds
+        dt_ground_drive = fn_read_latest("gridmetrics_ground_window_drive.csv")
+        dt_ground_drive_build = dt_ground_drive[
+            , .(
+                tiles_per_second = sum(n_tiles) / sum(batch_seconds)
+                , input_gb_per_second = sum(input_gb) / sum(batch_seconds)
+                , n_tiles = sum(n_tiles)
+            )
+            , by = build
+        ]
+        drive_ground_previous = dt_ground_drive_build[build == "previous"]
+        drive_ground_new = dt_ground_drive_build[build == "new"]
+
+    # Validation 1 (STOP). confirm every ground-window case matched the previous build
+        if(n_ground_identical != nrow(dt_ground_identity)){
+            stop("A ground-window case differs from the previous build.")
+        }
+
+```
+
+```{r, data_compression, eval=T}
+
+    # 1. read the compression summary (QGIS GDAL decode times) and name the types
+        dt_compression = fn_read_latest("geotiff_compression_summary.csv")
+        labels_compression = c(
+            original_deflate = "as stored: DEFLATE, no predictor"
+            , original_none = "as stored: uncompressed"
+            , original = "as stored"
+            , none = "uncompressed"
+            , deflate_pred2 = "DEFLATE + predictor"
+            , lzw_pred2 = "LZW + predictor"
+            , zstd1_pred2 = "ZSTD level 1 + predictor"
+            , zstd9_pred2 = "ZSTD level 9 + predictor"
+            , deflate_pred3 = "DEFLATE + float predictor"
+            , zstd1_pred3 = "ZSTD level 1 + float predictor"
+            , zstd9_pred3 = "ZSTD level 9 + float predictor"
+            , lerc_zstd_lossless = "LERC + ZSTD, lossless"
+            , lerc_zstd_1_32ft = "LERC + ZSTD, error up to 1/32 ft"
+        )
+        dt_compression[, type_name := labels_compression[compression_type]]
+        dt_compression[, dataset_name := factor(labels_dataset[dataset], levels = labels_dataset)]
+
+    # 2. values quoted in the text: the large NAIP-CHM tile and DSM tile 8099
+        chm_large = dt_compression[tile == "m_4709002_se_15_030_20230819_20240209_chm"]
+        chm_as_stored = chm_large[compression_type == "original_deflate"]
+        chm_zstd1 = chm_large[compression_type == "zstd1_pred2"]
+
+    # 3. gridmetrics' read stage with the previous and the new GDAL build
+        dt_codec_times = fn_read_latest("gridmetrics_gdal_codecs_times.csv")
+        dt_codec_times[, type_name := labels_compression[compression]]
+        dt_codec_times[, build_name := factor(data.table::fifelse(build == "new", "new build", "previous build"), levels = names(colors_gdal_build))]
+        labels_codec_tile = c(
+            "m_4709764_nw_14_060_20230919_20231116_chm" = "NAIP-CHM, small tile"
+            , "m_4709002_se_15_030_20230819_20240209_chm" = "NAIP-CHM, large tile"
+            , "2023_hxip_wa_dsm_8099" = "DSM 8099"
+            , "2023_hxip_wa_dsm_5160" = "DSM 5160"
+        )
+        dt_codec_times[, tile_name := factor(labels_codec_tile[name_tile], levels = labels_codec_tile)]
+        codec_chm_large_previous = dt_codec_times[name_tile == "m_4709002_se_15_030_20230819_20240209_chm" & compression == "original" & build == "previous" & n_threads == 1]
+        codec_chm_large_new = dt_codec_times[name_tile == "m_4709002_se_15_030_20230819_20240209_chm" & compression == "original" & build == "new" & n_threads == 1]
+        codec_chm_small_previous = dt_codec_times[name_tile == "m_4709764_nw_14_060_20230919_20231116_chm" & compression == "original" & build == "previous" & n_threads == 1]
+        codec_chm_small_new = dt_codec_times[name_tile == "m_4709764_nw_14_060_20230919_20231116_chm" & compression == "original" & build == "new" & n_threads == 1]
+
+    # 4. identity of every lossless copy, and the LERC band differences
+        dt_codec_comparisons = fn_read_latest("gridmetrics_gdal_codecs_comparisons.csv")
+        dt_codec_lossless = dt_codec_comparisons[is_lossless == TRUE]
+        n_codec_lossless_identical = sum(dt_codec_lossless$n_bands_identical == dt_codec_lossless$n_bands)
+        dt_lerc_bands = fn_read_latest("gridmetrics_gdal_codecs_lerc_bands.csv")
+        lerc_mode_forest = dt_lerc_bands[name_tile == "2023_hxip_wa_dsm_5160" & band == "elev_mode"]
+        lerc_above_mode_forest = dt_lerc_bands[name_tile == "2023_hxip_wa_dsm_5160" & band == "allabovemode"]
+        lerc_p50_forest = dt_lerc_bands[name_tile == "2023_hxip_wa_dsm_5160" & band == "elev_p50"]
+        lerc_stddev_forest = dt_lerc_bands[name_tile == "2023_hxip_wa_dsm_5160" & band == "elev_stddev"]
+
+    # Validation 4 (STOP). confirm every lossless comparison was identical
+        if(n_codec_lossless_identical != nrow(dt_codec_lossless)){
+            stop("A lossless copy changed gridmetrics' output.")
+        }
+
+```
+
+```{r, data_julia, eval=T}
+
+    # 1. Julia speeds as reported by the 2026_RasterMetrics project (not rerun here); Julia tiles are
+    #    the same 10,000 ft NAIP3D DSM tiles (106 million 1 ft pixels each, as the project reports them)
+    #    sources: docs/speed_comparison_chart.md (rows 2-5), docs/pilot_benchmark_results.md (kernel
+    #    and end-to-end block), docs/gpu_metrics_statewide_and_national_throughput_report.qmd (production)
+        million_pixels_julia_tile = 106
+        million_pixels_dsm_tile = 104.9
+        dt_julia = data.table::data.table(
+            program = c(
+                "Julia, CPU"
+                , "Julia, GPU"
+                , "Julia, GPU"
+                , "Julia, GPU"
+                , "Julia, GPU"
+                , "Julia, GPU"
+            )
+            , setup = c(
+                "5 CPU processes, sorted percentiles"
+                , "1 CPU thread + GPU histogram kernel"
+                , "8 CPU threads + GPU, tiles queued in RAM"
+                , "8 CPU threads + fused GPU kernel, tiles queued in RAM"
+                , "pilot block, 30 tiles (disk, stitching, GPU)"
+                , "statewide production, median of 752 blocks"
+            )
+            , million_pixels_per_second = c(
+                million_pixels_julia_tile / 13.5
+                , million_pixels_julia_tile / 7.2
+                , million_pixels_julia_tile / 0.90
+                , million_pixels_julia_tile / 0.42
+                , 1852 / 81.17
+                , 24.4
+            )
+            , what_is_timed = c(
+                "files in memory"
+                , "files in memory"
+                , "files in memory"
+                , "files in memory"
+                , "from disk"
+                , "from disk"
+            )
+        )
+        million_pixels_per_second_julia_kernel = 1852 / 1.81
+
+    # 2. FUSION2 on the same kind of tiles: the best in-memory combination, and the best rate reading
+    #    new tiles and their ground models from the K: drive
+        dt_fusion2_rows = data.table::data.table(
+            program = "FUSION2 (C++, CPU only)"
+            , setup = c(
+                paste0(best_combo_dsm$n_workers, " processes x ", best_combo_dsm$n_threads, " threads")
+                , paste0(drive_best_dsm$n_workers, " processes, new tiles off the K: drive")
+                , "16 processes x 4 threads, new tiles off the K: drive, ground window"
+            )
+            , million_pixels_per_second = c(
+                best_combo_dsm$million_pixels_per_second
+                , drive_best_dsm$million_pixels_per_second
+                , drive_ground_new$tiles_per_second * million_pixels_dsm_tile
+            )
+            , what_is_timed = c("files in memory", "from disk", "from disk")
+        )
+        dt_speed_comparison = rbind(dt_fusion2_rows, dt_julia)
+        dt_speed_comparison[, label_setup := paste0(program, ": ", setup)]
+
+```
+
+::: {.callout-note appearance="simple"}
+**Setup.** Machine: two Intel Xeon Gold 6252 processors (96 logical
+processors), 256 GB of memory, one NVIDIA Quadro RTX 5000 (16 GB, PCIe 3.0
+x16), and a 15-disk RAID 6 array (K:) that the Julia project measured at
+2.2 to 2.7 GB/s for whole-file reads. NAIP3D DSM tiles are 10,000 ft
+squares of 1 ft pixels (104.9 million pixels, 419 MB uncompressed), run with
+a ground model at 66 ft cells; NAIP-CHM tiles are 0.6 m pixels (about 100
+million) at 30 m cells. Every number in the text is computed from the result
+tables listed in @sec-tests. Comparisons are made within one test run, on
+one day (@sec-limitations).
+:::
+
+# Summary
+
+- **Where things stand.** On the current branch, the full machine computes
+  `r fn_round_text(best_combo_dsm$tiles_per_second, 2)` NAIP3D DSM tiles per
+  second and `r fn_round_text(best_combo_chm$tiles_per_second, 1)` NAIP-CHM
+  tiles per second when the files are already in memory
+  (@fig-combinations). Reading new tiles from the K: drive, the DSM rate
+  falls to `r fn_round_text(drive_ground_new$tiles_per_second, 2)` tiles per
+  second: for DSM, the disk is now the limit, not the processors
+  (@fig-drive-ground).
+- **Height rounding and banded metrics** make the branch 1.37 times faster
+  than the release build on NAIP-CHM and 2.48 times faster on DSM tiles, one
+  process at a time, and cut peak memory on large NAIP-CHM tiles from 729 MB
+  to 283 MB (@fig-build-times).
+- **The per-pixel loop now runs on several threads**, with output identical
+  to the bit at any thread count. One NAIP-CHM tile takes
+  `r fn_format_seconds(threads_four[case == "chm"]$elapsed_seconds)` at 4
+  threads against
+  `r fn_format_seconds(threads_reference[case == "chm"]$elapsed_seconds)`
+  before (@fig-threads-single). With many tiles at once, threads add
+  `r fn_round_text(100 * (best_combo_dsm$tiles_per_second / single_thread_dsm$tiles_per_second - 1), 0)`%
+  (DSM) and
+  `r fn_round_text(100 * (best_combo_chm$tiles_per_second / single_thread_chm$tiles_per_second - 1), 0)`%
+  (NAIP-CHM) to the tiles per second of 48 single-thread processes.
+- **The ground model is now read only under the tile.** A DSM tile used to
+  read every DTM tile its ground model joins, about 180 MB each, in full.
+  Now it reads the part under the tile, with output identical to the bit
+  (@sec-ground). This saves disk reads, which matters because the disk
+  limits DSM runs.
+- **Compression.** FUSION2's GDAL now reads ZSTD and LERC, and decodes
+  DEFLATE with libdeflate: the NAIP-CHM files as stored read in
+  `r fn_format_seconds(codec_chm_large_new$read_seconds)` instead of
+  `r fn_format_seconds(codec_chm_large_previous$read_seconds)` on a large
+  tile, with no change to the files. Lossless ZSTD halves the DSM files.
+  Lossy LERC is not safe for these metrics: an error of 1/32 ft changed
+  `elev_mode` in `r fn_round_text(lerc_mode_forest$pct_cells_changed, 0)`%
+  of the cells of a forested tile (@fig-lerc).
+- **The GPU did not pay off, and the case for one has weakened.** The CUDA
+  builds matched the CPU's output and sped up the per-cell metrics before
+  rounding; rounding then made that step cheap, and the GPU code was set
+  aside on the `gpu-cuda` branch. Since then, the threaded CPU loop exceeds
+  the speed estimated for a GPU design that would move the whole per-pixel
+  loop to the card, and real runs are limited by the disk, which a GPU does
+  not help (@sec-gpu-open).
+
+# Rounding and banding
+
+The two changes are independent. Rounding changes *what* is computed;
+banding changes *when* it is computed and how long the data are kept.
+
+## Height rounding (default; `/zexact` turns it off)
+
+Every height is moved to the middle of its 2 cm step (coordinate systems in
+meters) or 1/16 ft step (in feet) before metrics are computed. A height of
+12.347 m becomes 12.35 m; any height from 12.34 m up to, but not including,
+12.36 m becomes 12.35 m. No height moves by more than 1 cm.
+
+**Why this is faster.** To compute percentiles, the median, and the
+L-moments, each cell's heights have to be put in order. In general that
+means a comparison sort, whose cost grows faster than the number of heights.
+Once the heights are whole numbers of steps, the program can instead count
+how many heights fall on each step and read the order straight off the
+counts (a counting sort), like sorting coins by dropping each into the slot
+for its value instead of comparing coins with one another. On NAIP-CHM this
+cut the metric step from 20.3 s to 7.4 s over 12 tiles (@fig-stage-times).
+
+**What changes in the output.** The height statistics move by less than
+half a step, and the shape statistics (skewness, kurtosis, L-moment ratios)
+change slightly (@tbl-rounding-changes). The mode, cover, density, and
+count bands do not change. Rounding to the *middle* of a step, rather than
+to the nearest step, keeps `elev_mode` unchanged: its 0.5 unit bins are a
+whole number of steps wide, so every height stays in its original bin. A
+`<name>_gridmetrics_meta.json` file beside each output records the rule,
+the step, and how to turn it off.
+
+## Banded metrics (always on; output unchanged)
+
+`gridmetrics` reads a raster from top to bottom and drops each pixel's
+height into the list of the output cell it falls in. In the release build,
+every cell's list was kept until the whole tile had been read, and only
+then were the metrics computed: for a large NAIP-CHM tile, about 107
+million heights held at once. With banding, as soon as the reading has
+moved past the last raster row of a row of output cells, those cells cannot
+receive any more heights, so their metrics are computed right away and
+their lists freed. The heights and the arithmetic are the same, so the
+output is identical to the bit: all 1,596 band comparisons in the benchmark
+matched exactly. Peak memory on large NAIP-CHM tiles fell from 729 MB to
+283 MB (@fig-peak-memory), which sets how many processes fit on the machine
+at once.
+
+## The two together
+
+```{r, fig-build-times, eval=T, fig.cap="Summed time over the tiles of each dataset, by build, one process at a time. Labels give the time and the speed-up against the release build.", fig.width=8, fig.height=4.6}
+
+    # 1. bars of total time per build, one panel per dataset, labelled with time and speed-up
+
+        # A. label text
+        dt_build_speedup[, label_time := paste0(fn_format_seconds(total_seconds), "  (", formatC(speedup, format = "f", digits = 2), "x)")]
+
+        # B. the plot
+        plot_build_times = ggplot(dt_build_speedup, aes(x = total_seconds, y = build, fill = build)) +
+            geom_col(width = 0.62) +
+            geom_text(aes(label = label_time), hjust = -0.08, size = 3.4, color = "#333333") +
+            facet_wrap(~dataset_name, ncol = 1, scales = "free") +
+            scale_fill_manual(values = colors_build, guide = "none") +
+            scale_x_continuous(expand = expansion(mult = c(0, 0.32))) +
+            scale_y_discrete(limits = rev) +
+            labs(x = "Time summed over tiles (s)", y = NULL) +
+            fn_theme_report()
+        plot_build_times
+
+```
+
+```{r, fig-stage-times, eval=T, fig.cap="Where the time goes on NAIP-CHM: each stage summed over the 12 tiles, by build. Rounding shrinks the metric step; banding shortens binning.", fig.width=8, fig.height=4.2}
+
+    # 1. stage times of the NAIP-CHM builds, side by side per stage
+
+        # A. long table of the four stages
+        dt_naipchm_stages = data.table::melt(
+            dt_build_speedup[dataset == "naipchm"]
+            , id.vars = "build"
+            , measure.vars = c("read_seconds", "binning_seconds", "metrics_seconds", "write_seconds")
+            , variable.name = "stage"
+            , value.name = "seconds"
+        )
+        labels_stage = c(
+            read_seconds = "Read and decompress"
+            , binning_seconds = "Per-pixel loop (binning)"
+            , metrics_seconds = "Metrics"
+            , write_seconds = "Write"
+        )
+        dt_naipchm_stages[, stage_name := factor(labels_stage[as.character(stage)], levels = labels_stage)]
+
+        # B. the plot
+        plot_stage_times = ggplot(dt_naipchm_stages, aes(x = stage_name, y = seconds, fill = build)) +
+            geom_col(position = position_dodge(width = 0.8), width = 0.74, color = "white", linewidth = 0.6) +
+            geom_text(
+                aes(label = formatC(seconds, format = "f", digits = 1))
+                , position = position_dodge(width = 0.8)
+                , vjust = -0.5
+                , size = 3
+                , color = "#333333"
+            ) +
+            scale_fill_manual(values = colors_build, name = NULL) +
+            scale_y_continuous(expand = expansion(mult = c(0, 0.1))) +
+            labs(x = NULL, y = "Seconds, summed over 12 tiles") +
+            fn_theme_report() +
+            theme(panel.grid.major.x = element_blank(), panel.grid.major.y = element_line(color = "#ececec"))
+        plot_stage_times
+
+```
+
+```{r, fig-peak-memory, eval=T, fig.cap="Peak memory of each tile, release build against banded build. Tiles are ordered by the release build's peak.", fig.width=8, fig.height=4.4}
+
+    # 1. peak memory per tile for the release and banded builds
+
+        # A. the two builds, tiles ordered by the release peak
+        dt_peak_tiles = dt_tile_medians[setup %in% c("release_cpu", "banded_cpu")]
+        dt_release_order = dt_peak_tiles[setup == "release_cpu"][order(dataset, peak_mb)]
+        dt_peak_tiles[, tile := factor(job, levels = dt_release_order$job)]
+        dt_peak_tiles[, build := droplevels(build)]
+
+        # B. the plot
+        plot_peak_memory = ggplot(dt_peak_tiles, aes(x = tile, y = peak_mb, color = build, group = build)) +
+            geom_line(linewidth = 0.7, alpha = 0.6) +
+            geom_point(size = 2.8) +
+            facet_grid(~dataset_name, scales = "free_x", space = "free_x") +
+            scale_color_manual(values = colors_build, name = NULL) +
+            scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.06))) +
+            labs(x = "Tile", y = "Peak memory (MB)") +
+            fn_theme_report() +
+            theme(
+                axis.text.x = element_text(angle = 45, hjust = 1, size = 8)
+                , panel.grid.major.y = element_line(color = "#ececec")
+                , panel.grid.major.x = element_blank()
+            )
+        plot_peak_memory
+
+```
+
+The DSM speed-up is larger because those runs also look up a ground height
+for every pixel, and the branch replaced the general lookup with one that
+works out the interpolation weights once per raster row and once per
+column. Times and peak memory per build are in @tbl-build-summary, and the
+bands most changed by rounding in @tbl-rounding-changes.
+
+# The per-pixel loop on several threads {#sec-threads}
+
+After rounding, the largest stage was the per-pixel loop: for every pixel,
+find its output cell, look up and subtract the ground height, and add the
+height to the cell's list. It ran on one thread at about 20 ns per pixel.
+
+**What changed.**
+
+- In a raster, every pixel of one row falls in the same row of output cells,
+  and every pixel of one column in the same column of cells. Each column's
+  and each row's cell is now worked out once per raster, with the same
+  arithmetic as before, instead of once per pixel.
+- The grid's columns of cells are split into chunks, and the threads
+  (`/threads`, default 4) each take the next free chunk. Every cell belongs to
+  one chunk, so it receives its pixels from one thread, in the raster's row
+  order. That is why the output cannot depend on the number of threads.
+- GDAL decompresses blocks with the same number of threads, unless
+  `GDAL_NUM_THREADS` is set.
+
+**Identical output.** Against a build of the unchanged code, all
+`r n_threads_identity_runs` runs matched in every band: six cases (a DSM
+with a ground model, the same with strata, outlier limits, and surface
+statistics, a DSM without ground at a cell size that does not divide the
+tile, NAIP-CHM with its edge no-data pixels, NAIP-CHM with `/zexact` and
+`/nodata-as-zero`, and NAIP-CHM with `/exp`), each at 1, 2, 3, 4, 8, and 16
+threads. The `/exp` metrics table, compared separately at 16 threads, was
+identical byte for byte.
+
+```{r, fig-threads-single, eval=T, fig.cap="Time of one tile against the number of threads, files in memory, median of 3 runs. The dashed line is the unchanged code (one thread).", fig.width=8, fig.height=4.2}
+
+    # 1. elapsed time per thread count, one panel per dataset, with the unchanged code as a dashed line
+
+        # A. the new build's runs and the reference line
+        dt_threads_new = dt_threads_speed[build != "reference"]
+        dt_threads_reference_line = dt_threads_speed[build == "reference", .(dataset_name, elapsed_seconds)]
+
+        # B. the plot
+        plot_threads_single = ggplot(dt_threads_new, aes(x = n_threads, y = elapsed_seconds, color = dataset_name)) +
+            geom_hline(data = dt_threads_reference_line, aes(yintercept = elapsed_seconds), linetype = "dashed", color = "#888888") +
+            geom_line(linewidth = 0.8) +
+            geom_point(size = 2.8) +
+            geom_text(aes(label = fn_round_text(elapsed_seconds, 2)), vjust = -0.9, size = 3, color = "#333333") +
+            facet_wrap(~dataset_name, scales = "free_y") +
+            scale_color_manual(values = colors_dataset, guide = "none") +
+            scale_x_continuous(breaks = c(1, 2, 3, 4, 8, 16)) +
+            scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.15))) +
+            labs(x = "Threads", y = "Seconds per tile") +
+            fn_theme_report() +
+            theme(panel.grid.major.y = element_line(color = "#ececec"))
+        plot_threads_single
+
+```
+
+- At one thread, the lookup tables alone make a NAIP-CHM tile
+  `r fn_round_text(threads_one[case == "chm"]$speedup_elapsed, 2)` times
+  faster. A DSM tile is unchanged at one thread
+  (`r fn_format_seconds(threads_one[case == "dsm_ground"]$elapsed_seconds)`
+  against `r fn_format_seconds(threads_reference[case == "dsm_ground"]$elapsed_seconds)`),
+  because there the ground lookup costs more than finding the cell did.
+- At 16 threads, the per-pixel loop itself runs
+  `r fn_round_text(threads_sixteen[case == "chm"]$speedup_binning, 1)` times
+  (NAIP-CHM) and
+  `r fn_round_text(threads_sixteen[case == "dsm_ground"]$speedup_binning, 1)`
+  times (DSM) faster than before. The whole tile gains less, because reading
+  the files and loading the ground model do not split among the loop's
+  threads (@sec-ground).
+
+Single-tile times by thread count are in @tbl-threads-speed.
+
+# Reading only the ground model under the tile {#sec-ground}
+
+A DSM tile's ground model is a VRT that joins the WA DTM tiles overlapping
+it, about 180 MB each. `gridmetrics` read every one of them in full into
+memory before the first lookup, though a DSM tile covers a small part of
+them. It now reads only the block of ground cells under the input, plus one
+output cell and two ground cells on every side. A lookup that falls outside
+that block (none should) reads its cell from the file, so every value is the
+same as with the whole ground model in memory. The same applies to point
+clouds with a ground raster.
+
+**Identical output.** Every band of all `r n_ground_cases` cases matched the
+previous build, at 1 and 8 threads: two point clouds with a 3DEP ground
+raster (a 200 ft clip and a full tile), and ten DSM tiles whose ground
+models join one to four DTM tiles, one of them also with strata, outlier
+limits, and surface statistics.
+
+```{r, fig-ground-single, eval=T, fig.cap="Time of one tile before and after reading only the ground model under it, 8 threads, files in memory. Each line joins the two builds for one case.", fig.width=8, fig.height=4.6}
+
+    # 1. elapsed seconds per case, previous against new build
+
+        # A. long table, cases ordered by the previous build's time
+        dt_ground_single_long = data.table::melt(
+            dt_ground_single
+            , id.vars = "case"
+            , measure.vars = c("elapsed_seconds_previous", "elapsed_seconds_new")
+            , variable.name = "build"
+            , value.name = "elapsed_seconds"
+        )
+        dt_ground_single_long[, build_name := factor(data.table::fifelse(build == "elapsed_seconds_new", "new build", "previous build"), levels = names(colors_gdal_build))]
+
+        # B. readable case names: "DSM 12721, 4 DTM tiles", "point cloud, full tile"
+        fn_case_label = function(case_code){
+            label_case = sub("^dsm_([0-9]+)_dtm([0-9]+)$", "DSM \\1, \\2 DTM tiles", case_code)
+            label_case = sub("^dsm_10011_options$", "DSM 10011, extra options", label_case)
+            label_case = sub("^dsm_10011$", "DSM 10011", label_case)
+            label_case = sub("^las_tc1372_clip$", "point cloud, 200 ft clip", label_case)
+            label_case = sub("^las_tc1372_full$", "point cloud, full tile", label_case)
+            sub(" 1 DTM tiles$", " 1 DTM tile", label_case)
+        }
+        dt_case_order = dt_ground_single[order(elapsed_seconds_previous)]
+        dt_ground_single_long[, case_name := factor(fn_case_label(case), levels = fn_case_label(dt_case_order$case))]
+
+        # C. the plot
+        plot_ground_single = ggplot(dt_ground_single_long, aes(x = elapsed_seconds, y = case_name)) +
+            geom_line(aes(group = case_name), color = "#c8c8c8", linewidth = 0.9) +
+            geom_point(aes(color = build_name), size = 3) +
+            scale_color_manual(values = colors_gdal_build, name = NULL) +
+            scale_x_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.06))) +
+            labs(x = "Seconds per tile", y = NULL) +
+            fn_theme_report() +
+            theme(panel.grid.major.x = element_line(color = "#ececec"), axis.text.y = element_text(size = 9))
+        plot_ground_single
+
+```
+
+On the DSM cases, with files in memory, the median tile took
+`r fn_format_seconds(median_elapsed_new_dsm)` against
+`r fn_format_seconds(median_elapsed_previous_dsm)` before, and the part of
+the run outside the timed stages, where the ground model is loaded, fell
+from `r fn_format_seconds(median_other_previous_dsm)` to
+`r fn_format_seconds(median_other_new_dsm)`. The larger effect is on disk
+reads: each DSM tile no longer reads whole DTM tiles off the array. Reading
+new DSM tiles and their ground models from the K: drive, 16 processes at 4
+threads, the previous build finished
+`r fn_round_text(drive_ground_previous$tiles_per_second, 2)` tiles per
+second and the new build
+`r fn_round_text(drive_ground_new$tiles_per_second, 2)` (@fig-drive-ground).
+
+# Throughput: processes and threads {#sec-throughput}
+
+Production runs process thousands of tiles, so the measure that matters is
+tiles per second for the whole machine. Each process can now also use
+several threads, so the question is how to divide the 96 logical processors
+between processes and threads. `tests/R/gridmetrics_threads_throughput.qmd`
+ran eight combinations on the Julia pilot's 25 DSM tiles and 48 NAIP-CHM
+tiles, files in memory, at least 192 tiles per batch, each combination in
+two rounds in a new random order.
+
+```{r, fig-combinations, eval=T, fig.cap="Tiles per second for each combination of processes at once and threads per process, files in memory. Bars show the mean of two rounds; whiskers span the two rounds.", fig.width=8.5, fig.height=4.6}
+
+    # 1. one bar per combination, ordered by processes then threads, one panel per dataset
+
+        # A. order of the combinations
+        dt_combination_order = unique(dt_combinations[order(-n_workers, n_threads), .(label_combination)])
+        dt_combinations[, combination_name := factor(label_combination, levels = rev(dt_combination_order$label_combination))]
+
+        # B. the plot
+        plot_combinations = ggplot(dt_combinations, aes(x = tiles_per_second, y = combination_name, fill = dataset_name)) +
+            geom_col(width = 0.66) +
+            geom_errorbarh(aes(xmin = tiles_per_second_min, xmax = tiles_per_second_max), height = 0.25, color = "#555555") +
+            geom_text(aes(x = tiles_per_second_max, label = fn_round_text(tiles_per_second, 2)), hjust = -0.25, size = 3, color = "#333333") +
+            facet_wrap(~dataset_name, scales = "free_x") +
+            scale_fill_manual(values = colors_dataset, guide = "none") +
+            scale_x_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.2))) +
+            labs(x = "Tiles per second", y = "Processes x threads") +
+            fn_theme_report()
+        plot_combinations
+
+```
+
+- **DSM:** the best combination was `r best_combo_dsm$label_combination`,
+  `r fn_round_text(best_combo_dsm$tiles_per_second, 2)` tiles per second,
+  against `r fn_round_text(single_thread_dsm$tiles_per_second, 2)` for 48
+  single-thread processes.
+- **NAIP-CHM:** the best combination was `r best_combo_chm$label_combination`,
+  `r fn_round_text(best_combo_chm$tiles_per_second, 2)` tiles per second,
+  against `r fn_round_text(single_thread_chm$tiles_per_second, 2)`.
+- A few processes with many threads lose: 6 processes at 16 threads were the
+  slowest combination on both datasets, because reading, the ground load,
+  and writing do not split among threads.
+- The default of 4 threads gives the largest single-tile gain and the best
+  DSM rate. For NAIP-CHM at 48 processes, `/threads:2` is about 9% faster.
+
+The combinations are in @tbl-combinations.
+
+# Reading from the K: drive {#sec-drive}
+
+The throughput above was measured with files already in memory. In
+production every tile is read once from the RAID array.
+`tests/R/gridmetrics_throughput_disk.qmd` gave each batch its own tiles,
+drawn at random from tiles no earlier test had read, and then ran the same
+tiles again; the second run reads mostly from memory, so the difference is
+the cost of the drive. It used the single-thread build, before the changes
+of @sec-threads and @sec-ground.
+
+```{r, fig-drive, eval=T, fig.cap="Tiles per second reading new tiles from the K: drive, and running the same tiles again straight afterwards (mostly from memory), single-thread build. DSM tiles are 419 MB plus their ground model; NAIP-CHM tiles average about 104 MB.", fig.width=8, fig.height=4.4}
+
+    # 1. tiles per second against processes, drive and second run, one panel per dataset;
+    #    values are labelled on the drive line only, from 8 processes on, so labels do not overlap
+        dt_drive_labels = dt_drive[read_from == "K: drive" & n_workers >= 8]
+        plot_drive = ggplot(dt_drive, aes(x = n_workers, y = tiles_per_second, color = read_from_name)) +
+            geom_line(linewidth = 0.8) +
+            geom_point(size = 2.8) +
+            geom_text(data = dt_drive_labels, aes(label = fn_round_text(tiles_per_second, 2)), vjust = 1.9, size = 2.9, color = "#333333", show.legend = FALSE) +
+            facet_wrap(~dataset_name, scales = "free_y") +
+            scale_color_manual(values = colors_read_from, name = NULL) +
+            scale_x_continuous(breaks = c(1, 8, 16, 32, 48)) +
+            scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.18))) +
+            labs(x = "gridmetrics processes at once", y = "Tiles per second") +
+            fn_theme_report() +
+            theme(panel.grid.major.y = element_line(color = "#ececec"))
+        plot_drive
+
+```
+
+- **DSM tiles are limited by the drive from 16 processes on.** The best rate
+  from the drive was `r fn_round_text(drive_best_dsm$tiles_per_second, 2)`
+  tiles per second at `r drive_best_dsm$n_workers` processes; at 48 it was
+  `r fn_round_text(drive_48_dsm$tiles_per_second, 2)`. More processes do
+  not help, because the array spends its time moving between dozens of files
+  at once. Each tile needed its 419 MB DSM plus whole DTM tiles: about
+  0.7 GB/s off the array at the best rate, against the 2.2 to 2.7 GB/s it
+  gives one file read straight through.
+- **NAIP-CHM tiles lose little to the drive up to 32 processes**, where the
+  rate was `r fn_round_text(drive_best_chm$tiles_per_second, 2)` tiles per
+  second, `r fn_round_text(100 * drive_best_chm$fraction_of_memory_rate, 0)`%
+  of the second run's. At 48 processes it fell to
+  `r fn_round_text(drive_48_chm$tiles_per_second, 2)`. The files are about
+  four times smaller than DSM tiles (`r fn_round_text(mean_mb_chm, 0)` MB
+  against `r fn_round_text(mean_mb_dsm, 0)` MB) and need no ground model.
+- The second runs of the DSM batches slowed as processes were added (their
+  read stage went from 0.4 s to 6.7 s per tile), so part of those runs came
+  off the drive again. They are a lower bound on the in-memory rate, not a
+  measure of it; @fig-combinations gives the in-memory rates.
+
+```{r, fig-drive-ground, eval=T, fig.cap="Tiles per second reading new DSM tiles and their ground models from the K: drive, 16 processes at 4 threads, four batches of 64 tiles that alternate between the builds. The new build reads only the ground model under each tile.", fig.width=8, fig.height=3.4}
+
+    # 1. one bar per batch, colored by build
+        dt_ground_drive[, build_name := factor(data.table::fifelse(build == "new", "new build", "previous build"), levels = names(colors_gdal_build))]
+        dt_ground_drive[, batch_name := factor(paste0("batch ", batch_i), levels = rev(paste0("batch ", sort(batch_i))))]
+        plot_drive_ground = ggplot(dt_ground_drive, aes(x = tiles_per_second, y = batch_name, fill = build_name)) +
+            geom_col(width = 0.62) +
+            geom_text(aes(label = fn_round_text(tiles_per_second, 2)), hjust = -0.2, size = 3.2, color = "#333333") +
+            scale_fill_manual(values = colors_gdal_build, name = NULL) +
+            scale_x_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.15))) +
+            labs(x = "Tiles per second", y = NULL) +
+            fn_theme_report()
+        plot_drive_ground
+
+```
+
+Every batch of the drive tests is in @tbl-drive.
+
+# Compression and the GDAL build {#sec-compression}
+
+`tests/R/geotiff_compression_decode.qmd` rewrote two NAIP-CHM tiles and two
+DSM tiles with several compression types (512 x 512 blocks) and timed their
+decoding in GDAL. `tests/R/gridmetrics_gdal_codecs.qmd` then ran
+`gridmetrics` on every copy with the previous build and with the new one,
+whose GDAL reads ZSTD and LERC and decodes DEFLATE with libdeflate.
+
+```{r, fig-compression, eval=T, fig.cap="File size against one-thread decode time (QGIS's GDAL 3.8.3) for each compression type, two tiles of each dataset. Lower left is better: smaller files and faster decoding.", fig.width=8.5, fig.height=4.8}
+
+    # 1. size as % of raw against one-thread decode seconds, labelled by type
+
+        # A. short labels for the points
+        dt_compression[, label_short := sub(" \\+ (float )?predictor", "+P", type_name)]
+        dt_compression[, label_short := sub("as stored: ", "stored ", label_short)]
+
+        # B. the plot
+        plot_compression = ggplot(dt_compression, aes(x = gdal_decode_s_1thread, y = 100 * size_vs_raw, color = dataset_name)) +
+            geom_point(size = 2.6) +
+            geom_text(aes(label = label_short), hjust = -0.08, vjust = 0.4, size = 2.6, color = "#444444", check_overlap = TRUE) +
+            facet_wrap(~dataset_name) +
+            scale_color_manual(values = colors_dataset, guide = "none") +
+            scale_x_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.45))) +
+            scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.06))) +
+            labs(x = "Decode time, one thread (s)", y = "File size, % of uncompressed") +
+            fn_theme_report() +
+            theme(panel.grid.major.y = element_line(color = "#ececec"))
+        plot_compression
+
+```
+
+```{r, fig-codec-read, eval=T, fig.cap="gridmetrics' read stage for each compression type, previous and new GDAL build, one thread, files in memory, median of 3. A missing bar means the previous build cannot open the file.", fig.width=8.5, fig.height=6.2}
+
+    # 1. read seconds per type and build, one panel per tile
+        dt_codec_one_thread = dt_codec_times[n_threads == 1]
+        plot_codec_read = ggplot(dt_codec_one_thread, aes(x = read_seconds, y = type_name, fill = build_name)) +
+            geom_col(position = position_dodge(width = 0.8, preserve = "single"), width = 0.74) +
+            facet_wrap(~tile_name, scales = "free", ncol = 2) +
+            scale_fill_manual(values = colors_gdal_build, name = NULL) +
+            scale_x_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.06))) +
+            labs(x = "Read stage, one thread (s)", y = NULL) +
+            fn_theme_report() +
+            theme(axis.text.y = element_text(size = 8), panel.grid.major.x = element_line(color = "#ececec"))
+        plot_codec_read
+
+```
+
+- **The files as stored read faster with no change to them.** libdeflate
+  cut the read stage of the NAIP-CHM tiles, which use DEFLATE, from
+  `r fn_format_seconds(codec_chm_large_previous$read_seconds)` to
+  `r fn_format_seconds(codec_chm_large_new$read_seconds)` on the large tile
+  and from `r fn_format_seconds(codec_chm_small_previous$read_seconds)` to
+  `r fn_format_seconds(codec_chm_small_new$read_seconds)` on the small one.
+- **Identical output.** On every original file, the new build's output
+  matched the previous build's in every band, and all
+  `r nrow(dt_codec_lossless[comparison == "copy vs original, new build"])`
+  lossless copies (ZSTD, LERC lossless, DEFLATE, LZW, uncompressed) gave
+  output identical to their originals. Four threads gave the same output as
+  one on every file.
+- **NAIP-CHM.** ZSTD level 1 with a predictor keeps
+  `r fn_round_text(100 * chm_zstd1$size_vs_raw, 0)`% of the raw size, against
+  `r fn_round_text(100 * chm_as_stored$size_vs_raw, 0)`% as stored, and
+  reads at least as fast.
+- **DSM.** The tiles are stored uncompressed (419 MB). Lossless ZSTD or
+  DEFLATE with the floating-point predictor halve them. Decoding then costs
+  about 1.5 s per tile on one thread and about 0.5 s on four, against about
+  0.35 s to read the uncompressed file from memory. Since the drive limits
+  DSM runs (@sec-drive), halving the bytes read per tile is worth that
+  processor time.
+
+**Lossy compression is not safe for these metrics.** LERC with a largest
+height error of 1/32 ft, half of `gridmetrics`' 1/16 ft rounding step,
+brings DSM tiles to 19 to 29% of their raw size, but it changes the output
+(@fig-lerc). On the forested tile nearly every band moves slightly in
+nearly every cell (`elev_stddev` in
+`r fn_round_text(lerc_stddev_forest$pct_cells_changed, 0)`% of cells, by
+`r fn_round_text(lerc_stddev_forest$p99_difference, 2)` ft at the 99th
+percentile); what matters is how far. Most height percentiles move by at
+most 1/16 ft
+(`elev_p50` changed in
+`r fn_round_text(lerc_p50_forest$pct_cells_changed, 0)`% of the cells of
+the forested tile, with a 99th-percentile difference of
+`r fn_round_text(lerc_p50_forest$p99_difference, 2)` ft). Two kinds of band
+change more:
+
+- **Thresholds.** A cell whose heights sat just below the 6 ft `/minht`
+  gains or loses a height just above it, so its height bands jump between 0
+  and about 6 ft.
+- **The mode and the bands built on it.** `elev_mode` is the most common
+  0.5 ft height bin in the cell. In forest, several bins often hold nearly
+  the same number of pixels, so moving a few heights across a bin edge can
+  move the mode to a different peak entirely. On the forested tile it
+  changed in `r fn_round_text(lerc_mode_forest$pct_cells_changed, 0)`% of
+  the cells, by up to `r fn_round_text(lerc_mode_forest$largest_difference, 0)`
+  ft, and the proportion of returns above the mode in
+  `r fn_round_text(lerc_above_mode_forest$pct_cells_changed, 0)`%.
+
+```{r, fig-lerc, eval=T, fig.cap="Effect of storing a DSM tile with LERC at a largest height error of 1/32 ft, for selected bands. Bars: percent of cells whose value changed. Labels: the 99th percentile of the change, in the band's own units (feet for heights, percentage points for the above-mode band). DSM 5160 is forested; DSM 8099 is mostly open ground.", fig.width=8.5, fig.height=4.6}
+
+    # 1. selected bands, in a fixed order: the mode-based bands first, then the height statistics
+
+        # A. the bands and their order
+        nms_lerc_bands = c(
+            "elev_mode"
+            , "allabovemode"
+            , "elev_mad_mode"
+            , "elev_max"
+            , "elev_p90"
+            , "elev_p50"
+            , "elev_mean"
+            , "elev_stddev"
+        )
+        dt_lerc_selected = dt_lerc_bands[band %in% nms_lerc_bands]
+        dt_lerc_selected[, band_name := factor(band, levels = rev(nms_lerc_bands))]
+        dt_lerc_selected[, tile_name := factor(labels_codec_tile[name_tile], levels = labels_codec_tile)]
+
+        # B. label: the 99th percentile of the change
+        dt_lerc_selected[, label_change := paste0("99th pct: ", signif(p99_difference, 2))]
+
+        # C. the plot
+        plot_lerc = ggplot(dt_lerc_selected, aes(x = pct_cells_changed, y = band_name)) +
+            geom_col(width = 0.66, fill = "#6a4ce2") +
+            geom_text(aes(label = label_change), hjust = -0.08, size = 2.8, color = "#333333") +
+            facet_wrap(~tile_name) +
+            scale_x_continuous(limits = c(0, 100), expand = expansion(mult = c(0, 0.42))) +
+            labs(x = "Cells changed (%)", y = NULL) +
+            fn_theme_report() +
+            theme(panel.grid.major.x = element_line(color = "#ececec"))
+        plot_lerc
+
+```
+
+The same sensitivity applies beyond compression: `elev_mode` and the
+above-mode bands can change between surveys or processing runs for small
+reasons, which is worth keeping in mind when they are used as model
+predictors. Read times are in @tbl-codec-times and the band differences in
+@tbl-lerc-bands.
+
+# GPU findings
+
+## What was built and tested
+
+- A static CUDA 13.5 build targeting the Quadro RTX 5000.
+- `gridmetrics /gpu` sorted every cell's heights on the GPU and computed the
+  per-cell metrics there, the step that dominated the run before rounding.
+  Reading the raster, looking up the ground, and placing each pixel in its
+  cell stayed on the CPU. `canopymodel /gpu` found the highest point in each
+  cell and applied the smoothing filter on the GPU.
+- Testing found and fixed three GPU bugs: a sign error in the ground lookup,
+  an incorrect floating-point comparison in the highest-point search, and a
+  different summation order in smoothing. After the fixes the GPU output
+  matched the CPU exactly in all 18 comparisons (@tbl-gpu-before),
+  including a 126.9 million cell canopy model.
+
+## Before and after rounding
+
+```{r, fig-gpu-ratio, eval=T, fig.cap="GPU speed-up on 12 NAIP-CHM tiles before height rounding (CPU time divided by GPU time; above 1 means the GPU was faster), for the whole run and for the metric step alone.", fig.width=8, fig.height=4.2}
+
+    # 1. GPU speed-up against tile size
+
+        # A. tile table, long form with one row per measure
+        dt_gpu_tiles = fn_read_latest("gpu_speedup_naipchm_tiles.csv")
+        dt_gpu_ratios = data.table::melt(
+            dt_gpu_tiles
+            , id.vars = "size_mb"
+            , measure.vars = c("elapsed_cpu_to_gpu", "metrics_cpu_to_gpu")
+            , variable.name = "measure"
+            , value.name = "ratio"
+        )
+        labels_measure = c(
+            elapsed_cpu_to_gpu = "whole run"
+            , metrics_cpu_to_gpu = "metric step"
+        )
+        dt_gpu_ratios[, measure_name := factor(labels_measure[as.character(measure)], levels = labels_measure)]
+
+        # B. the plot
+        plot_gpu_ratio = ggplot(dt_gpu_ratios, aes(x = size_mb, y = ratio, color = measure_name)) +
+            geom_hline(yintercept = 1, color = "#888888", linewidth = 0.5, linetype = "dashed") +
+            geom_line(linewidth = 0.7) +
+            geom_point(size = 2.8) +
+            annotate(
+                "text"
+                , x = max(dt_gpu_ratios$size_mb)
+                , y = 0.9
+                , label = "below this line the GPU was slower"
+                , hjust = 1
+                , size = 3.2
+                , color = "#666666"
+            ) +
+            scale_color_manual(values = c("whole run" = "#257de0", "metric step" = "#f47230"), name = NULL) +
+            scale_x_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.04))) +
+            scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.06))) +
+            labs(x = "Tile file size (MB)", y = "CPU time / GPU time") +
+            fn_theme_report() +
+            theme(panel.grid.major.y = element_line(color = "#ececec"))
+        plot_gpu_ratio
+
+```
+
+- Before rounding, the GPU was slower on 4 of the 7 NAIP-CHM tiles up to
+  80 MB: starting the GPU and moving data to it costs a fixed amount per
+  run. On the 5 tiles of 120 MB and more, the whole run was 1.40 to 1.63
+  times faster and the metric step 2.2 to 2.9 times faster.
+- Rounding replaced the comparison sort with counting, which the CPU does in
+  about the time the GPU took to sort. After that, every part of the run the
+  GPU sped up was already cheap on the CPU (@tbl-gpu-after).
+- The GPU build had moved one stage, the per-cell metrics, to the GPU. The
+  per-pixel loop, which became the largest stage after rounding, was never
+  on the GPU. That loop now runs on several CPU threads (@sec-threads).
+
+## Comparison with the Julia GPU investigation
+
+The Julia project (2026_RasterMetrics) reported a 119 times GPU speed-up.
+That figure compares its fastest GPU setup with single-threaded R; against
+Julia's own CPU code the same setup is about 32 times faster. @fig-julia
+puts every reported Julia speed and FUSION2's on one scale, in million
+pixels per second, on the same kind of 10,000 ft NAIP3D DSM tiles.
+
+```{r, fig-julia, eval=T, fig.cap="Million pixels per second on 10,000 ft NAIP3D DSM tiles with a ground model, by whether the files were already in memory or read from disk. Julia speeds are as reported by the 2026_RasterMetrics project (not rerun here, measured on other days). Julia computes 21 metrics per cell with histogram percentiles; FUSION2 computes 57 bands with exact percentiles and L-moments.", fig.width=8.5, fig.height=5}
+
+    # 1. one bar per setup, ordered by speed within each panel, colored by program
+
+        # A. order and label text
+        dt_speed_plot = dt_speed_comparison[order(million_pixels_per_second)]
+        dt_speed_plot[, label_setup := factor(label_setup, levels = unique(label_setup))]
+        dt_speed_plot[, timed_name := factor(what_is_timed, levels = c("files in memory", "from disk"))]
+
+        # B. the plot
+        plot_julia = ggplot(dt_speed_plot, aes(x = million_pixels_per_second, y = label_setup, fill = program)) +
+            geom_col(width = 0.66) +
+            geom_text(aes(label = fn_round_text(million_pixels_per_second, 0)), hjust = -0.15, size = 3, color = "#333333") +
+            facet_grid(timed_name ~ ., scales = "free_y", space = "free_y") +
+            scale_fill_manual(values = colors_program, name = NULL) +
+            scale_x_continuous(expand = expansion(mult = c(0, 0.12))) +
+            labs(x = "Million pixels per second", y = NULL) +
+            fn_theme_report() +
+            theme(
+                axis.text.y = element_text(size = 8.5)
+                , strip.text.y = element_text(angle = 0)
+                , legend.position = "bottom"
+                , legend.justification = "center"
+            )
+        plot_julia
+
+```
+
+Four differences explain the gap between the Julia GPU result and FUSION2:
+
+1. **What was timed.** The Julia GPU kernel alone ran at about
+   `r fn_round_text(million_pixels_per_second_julia_kernel, 0)` million pixels
+   per second, and the 0.42 and 0.90 s per tile figures were measured with
+   tiles already queued in memory. Reading from disk, the same pilot block
+   ran at about 23 million pixels per second and the statewide production
+   run at 24.4. In practice, reading and moving data set the Julia speed, as
+   they now set FUSION2's DSM speed (@sec-drive).
+2. **The baseline.** Julia's CPU path, five processes at about
+   `r fn_round_text(dt_julia[program == "Julia, CPU"]$million_pixels_per_second)`
+   million pixels per second together, is slower than one single-thread
+   FUSION2 process. A GPU looks impressive next to slow CPU code; next to
+   FUSION2's C++ code with rounding and threads, there was little left for it
+   to remove.
+3. **Work per cell.** Julia computes 21 metrics, with percentiles read from a
+   2,048-bin histogram. FUSION2 computes 57 bands, including exact
+   percentiles, moments, and L-moments.
+4. **Which work was on the GPU.** Julia's fused kernel did the per-pixel
+   work on the GPU: ground interpolation, finding each pixel's cell, and
+   filling the histograms. FUSION2's GPU build left exactly that work on the
+   CPU.
+
+## Decision
+
+The GPU build added a CUDA installation, a larger and more complex build,
+and a lock in `pipeline` that let only one GPU stage run at a time, for no
+gain after rounding. The CUDA code, the `/gpu` options, the CMake CUDA
+section, and the CUDA detection in `build.ps1` were removed from the main
+build, which is now MSVC with vcpkg static libraries, CPU only. Everything
+is kept on the `gpu-cuda` branch (commit `77bbc82`, the release build with
+all GPU fixes).
+
+## Where a GPU could still help {#sec-gpu-open}
+
+One design has not been built: **integer rasters, with the whole per-pixel
+loop on the GPU** (ground lookup, finding each pixel's cell, counting per
+height step, and every band computed from the counts, with FUSION2's exact
+metrics). At the Julia kernel's speed, about one billion pixels per second,
+one card would finish about 9 NAIP-CHM tiles per second if nothing else
+limited it. The measurements since make that design hard to justify:
+
+- **The CPU already exceeds that estimate.** The threaded loop reaches
+  `r fn_round_text(best_combo_chm$tiles_per_second, 1)` NAIP-CHM tiles per
+  second with files in memory (@sec-throughput).
+- **Real runs are limited by the disk.** Reading new tiles, the best rates
+  were `r fn_round_text(drive_best_chm$tiles_per_second, 1)` NAIP-CHM and
+  `r fn_round_text(drive_ground_new$tiles_per_second, 2)` DSM tiles per
+  second, below what the processors can compute. A GPU computes faster; it
+  does not read the disk faster.
+- **Measuring a gain needs care.** The same CPU setup gave throughput up to
+  about 20% apart on different days (@sec-limitations), so a GPU would have
+  to be compared with the CPU in the same session, on the same tiles, to
+  show a real gain.
+
+A GPU would make sense only for data already in memory and limited by
+computing, which is not how these tiles are processed.
+
+# Recommended next steps {#sec-next}
+
+1. **Store DSM products with lossless ZSTD** (floating-point predictor).
+   It halves the bytes per tile, and the bytes off the array limit DSM runs.
+   Do not use lossy LERC for data that feed these metrics.
+2. **Run DSM tiles from the array at about 16 to 24 processes with 4
+   threads each**, not 48 single-thread processes, and process tiles in map
+   order so neighboring tiles find their ground cells already in memory.
+3. **For NAIP-CHM, use 48 processes with `/threads:2`**; the files as
+   stored already gain from libdeflate, and ZSTD with a predictor would make
+   them a third smaller.
+4. **Measure a full-state run** with the current build, to confirm the
+   per-tile rates above over thousands of tiles.
+
+# Study limitations {#sec-limitations}
+
+- **Day-to-day variation.** The same setup gave different throughput on
+  different days: 48 single-thread DSM processes, files in memory, finished
+  3.59 tiles per second on 2026-12-03 and 2.86 on 2026-12-04, while one tile
+  took the same time with both builds. Every comparison in this report is
+  therefore made within one test run. Julia's speeds were measured on other
+  days, with different metrics and with different parts of the work timed
+  (@fig-julia).
+- **The drive test** used the single-thread build, before the threaded loop
+  and the ground-model change; its second runs of DSM tiles partly read from
+  the drive again. The ground-model drive test used 256 DSM tiles in four
+  batches at one setting (16 processes, 4 threads).
+- **Process limit.** Batches were limited to 48 processes: an earlier test
+  with one R session per `gridmetrics` process ran the Windows session out
+  of process resources at 64.
+- **Sample sizes.** The thread tests used one DSM tile and one NAIP-CHM tile
+  for single-tile times, and the compression tests two tiles per dataset.
+  The rounding characterization covers 12 NAIP-CHM tiles, 2 DSM tiles, and 1
+  point cloud, all from 2023.
+- **GPU.** The GPU tests used one card (Quadro RTX 5000, PCIe 3.0), and
+  @tbl-gpu-after was measured with the first version of rounding (to the
+  nearest step); the current mid-step version uses the same counting method.
+  The GPU estimate in @sec-gpu-open is a projection, not a measurement.
+- **Decode times** in @fig-compression are from QGIS's GDAL 3.8.3; the read
+  times in @fig-codec-read are from FUSION2's own GDAL 3.12.4 build.
+
+# Appendix: tables {#sec-appendix}
+
+```{r, tbl-build-summary, eval=T, `tbl-cap`="Time and peak memory by dataset and build, one process at a time. Time is summed over the tiles of each dataset; peak memory is per process."}
+
+    # 1. table of time, speed-up, and peak memory
+        dt_build_table = dt_build_speedup[order(dataset_name, build)]
+        dt_build_table_print = dt_build_table[
+            , .(
+                Dataset = as.character(dataset_name)
+                , Tiles = n_tile
+                , Build = as.character(build)
+                , `Time (s)` = round(total_seconds, 1)
+                , `Speed-up` = round(speedup, 2)
+                , `Median peak (MB)` = round(median_peak_mb)
+                , `Largest peak (MB)` = round(max_peak_mb)
+            )
+        ]
+        fn_datatable(dt_build_table_print)
+
+```
+
+```{r, tbl-rounding-changes, eval=T, `tbl-cap`="Bands changed by rounding, compared cell by cell with unrounded output (12 NAIP-CHM tiles, 2 NAIP3D DSM tiles, 1 NAIP3D point cloud). Change as % of spread is the mean absolute change divided by the band's standard deviation across cells."}
+
+    # 1. every band that changed, by dataset
+        dt_rounding_changes = fn_read_latest("integer_heights_output_changes.csv")
+        dt_rounding_print = dt_rounding_changes[
+            pct_cells_changed > 0
+            , .(
+                Dataset = labels_dataset[dataset]
+                , Band = band
+                , `Cells changed (%)` = round(pct_cells_changed, 1)
+                , `Change as % of spread` = round(mean_change_pct_of_sd, 2)
+                , Correlation = round(correlation, 4)
+            )
+        ][order(Dataset, -`Change as % of spread`)]
+        fn_datatable(dt_rounding_print)
+
+```
+
+```{r, tbl-threads-speed, eval=T, `tbl-cap`="Single-tile times of the threaded pixel loop, files in memory, median of 3 runs. Reference is the unchanged code."}
+
+    # 1. one row per dataset and build
+        dt_threads_print = dt_threads_speed[
+            order(dataset_name, n_threads, build != "reference")
+            , .(
+                Dataset = as.character(dataset_name)
+                , Build = data.table::fifelse(build == "reference", "unchanged code", "threaded loop")
+                , Threads = n_threads
+                , `Elapsed (s)` = round(elapsed_seconds, 2)
+                , `Read (s)` = round(read_seconds, 2)
+                , `Pixel loop (s)` = round(binning_seconds, 2)
+                , `Metrics (s)` = round(metrics_seconds, 2)
+                , `Speed-up, whole tile` = round(speedup_elapsed, 2)
+                , `Speed-up, pixel loop` = round(speedup_binning, 2)
+            )
+        ]
+        fn_datatable(dt_threads_print)
+
+```
+
+```{r, tbl-combinations, eval=T, `tbl-cap`="Tiles per second for each combination of processes and threads per process, files in memory: mean, lowest, and highest of two rounds."}
+
+    # 1. one row per dataset and combination
+        dt_combinations_print = dt_combinations[
+            order(dataset_name, -tiles_per_second)
+            , .(
+                Dataset = as.character(dataset_name)
+                , Processes = n_workers
+                , Threads = n_threads
+                , `Tiles/s` = round(tiles_per_second, 2)
+                , `Lowest round` = round(tiles_per_second_min, 2)
+                , `Highest round` = round(tiles_per_second_max, 2)
+                , `Million px/s` = round(million_pixels_per_second)
+            )
+        ]
+        fn_datatable(dt_combinations_print)
+
+```
+
+```{r, tbl-drive, eval=T, `tbl-cap`="Drive tests. Upper part: new tiles from the K: drive and the same tiles again, single-thread build. Lower part: the ground-model test, alternating builds, 16 processes at 4 threads."}
+
+    # 1. the single-thread drive test batches
+        dt_drive_print = dt_drive[
+            order(dataset_name, n_workers, read_from_name)
+            , .(
+                Test = "drive vs second run"
+                , Dataset = as.character(dataset_name)
+                , Build = "single-thread"
+                , Processes = n_workers
+                , `Read from` = as.character(read_from_name)
+                , Tiles = n_tiles
+                , `Tiles/s` = round(tiles_per_second, 2)
+                , `Input GB/s` = round(input_gb_per_second, 2)
+            )
+        ]
+
+    # 2. the ground-model drive batches
+        dt_ground_drive_print = dt_ground_drive[
+            order(batch_i)
+            , .(
+                Test = paste0("ground window, batch ", batch_i)
+                , Dataset = "NAIP3D DSM"
+                , Build = as.character(build_name)
+                , Processes = 16
+                , `Read from` = "K: drive"
+                , Tiles = n_tiles
+                , `Tiles/s` = round(tiles_per_second, 2)
+                , `Input GB/s` = round(input_gb / batch_seconds, 2)
+            )
+        ]
+        fn_datatable(rbind(dt_drive_print, dt_ground_drive_print))
+
+```
+
+```{r, tbl-ground-single, eval=T, `tbl-cap`="Single-tile times before and after reading only the ground model under the tile, 8 threads, files in memory. Setup and other is the part of the run outside the timed stages, where the ground model is loaded."}
+
+    # 1. one row per case
+        dt_ground_single_print = dt_ground_single[
+            order(case)
+            , .(
+                Case = case
+                , `Previous (s)` = round(elapsed_seconds_previous, 2)
+                , `New (s)` = round(elapsed_seconds_new, 2)
+                , `Setup and other, previous (s)` = round(setup_other_seconds_previous, 2)
+                , `Setup and other, new (s)` = round(setup_other_seconds_new, 2)
+            )
+        ]
+        fn_datatable(dt_ground_single_print)
+
+```
+
+```{r, tbl-codec-times, eval=T, `tbl-cap`="gridmetrics' read stage and total time for every compression type, previous and new GDAL build, 1 and 4 threads, files in memory, median of 3. Blank: the previous build cannot open the file."}
+
+    # 1. one row per tile, type, and thread count, the two builds side by side
+        dt_codec_wide = data.table::dcast(
+            dt_codec_times
+            , tile_name + type_name + size_mb + n_threads ~ build
+            , value.var = c("read_seconds", "total_seconds")
+        )
+        dt_codec_print = dt_codec_wide[
+            order(tile_name, n_threads, size_mb)
+            , .(
+                Tile = as.character(tile_name)
+                , Compression = type_name
+                , `Size (MB)` = round(size_mb)
+                , Threads = n_threads
+                , `Read, previous (s)` = round(read_seconds_previous, 2)
+                , `Read, new (s)` = round(read_seconds_new, 2)
+                , `Total, previous (s)` = round(total_seconds_previous, 2)
+                , `Total, new (s)` = round(total_seconds_new, 2)
+            )
+        ]
+        fn_datatable(dt_codec_print)
+
+```
+
+```{r, tbl-lerc-bands, eval=T, `tbl-cap`="Every band of the two DSM tiles stored with LERC at a largest error of 1/32 ft, compared cell by cell with the original."}
+
+    # 1. one row per tile and band
+        dt_lerc_print = dt_lerc_bands[
+            order(name_tile, -pct_cells_changed)
+            , .(
+                Tile = labels_codec_tile[name_tile]
+                , Band = band
+                , `Cells changed (%)` = round(pct_cells_changed, 1)
+                , `Largest difference` = signif(largest_difference, 3)
+                , `99th percentile difference` = signif(p99_difference, 3)
+                , `Median value` = signif(median_value, 3)
+            )
+        ]
+        fn_datatable(dt_lerc_print)
+
+```
+
+```{r, tbl-gpu-before, eval=T, `tbl-cap`="GPU against CPU before height rounding, release build with the GPU fixes, one process at a time. Every comparison matched the CPU output exactly."}
+
+    # 1. the GPU-versus-CPU check table
+        dt_gpu_check = fn_read_latest("gpu_vs_cpu_naip_check.csv")
+        dt_gpu_check_print = dt_gpu_check[
+            , .(
+                Tool = tool
+                , Input = sub("\\.(tif|laz)$", "", input)
+                , Setting = gsub("_", " ", setting)
+                , `CPU (s)` = cpu_seconds
+                , `GPU (s)` = gpu_seconds
+                , Ratio = cpu_to_gpu_ratio
+                , Identical = data.table::fifelse(is_match & max_abs_diff == 0, "yes", "no")
+            )
+        ]
+        fn_datatable(dt_gpu_check_print)
+
+```
+
+```{r, tbl-gpu-after, eval=T, `tbl-cap`="Summed time with and without /gpu, before and after height rounding (12 NAIP-CHM tiles, 2 NAIP3D DSM tiles, 1 NAIP3D point cloud; elapsed time, median of repeats, one process at a time)."}
+
+    # 1. the four CPU and GPU setups of the integer-heights benchmark
+
+        # A. summary table
+        dt_speedup_summary = fn_read_latest("integer_heights_speedup_summary.csv")
+        labels_gpu_setup = c(
+            baseline_cpu = "release, CPU"
+            , baseline_gpu = "release, /gpu"
+            , new_cpu = "rounded, CPU"
+            , new_gpu = "rounded, /gpu"
+        )
+        dt_gpu_after = dt_speedup_summary[setup %in% names(labels_gpu_setup)]
+
+        # B. one column per setup
+        dt_gpu_after[, setup_name := factor(labels_gpu_setup[setup], levels = labels_gpu_setup)]
+        dt_gpu_after[, dataset_name := factor(labels_dataset[dataset], levels = labels_dataset)]
+        dt_gpu_after_wide = data.table::dcast(dt_gpu_after, dataset_name ~ setup_name, value.var = "elapsed_seconds")
+        cols_seconds = as.character(labels_gpu_setup)
+        dt_gpu_after_wide[, (cols_seconds) := lapply(.SD, round, 1), .SDcols = cols_seconds]
+        data.table::setnames(dt_gpu_after_wide, "dataset_name", "Dataset")
+        fn_datatable(dt_gpu_after_wide)
+
+```
+
+## Tests behind this report {#sec-tests}
+
+```{r, tbl-tests, eval=T, `tbl-cap`="Every speed and accuracy test of this branch, what it measured, and where its results are (scripts in tests/R unless noted; tables in tests/R/output)."}
+
+    # 1. one row per test script
+        dt_tests = data.table::data.table(
+            Test = c(
+                "integer_heights_speedup.qmd"
+                , "integer_heights_banding.qmd"
+                , "gpu_speedup_naipchm.qmd"
+                , "gpu_vs_cpu_naip_check.qmd"
+                , "gridmetrics_throughput.qmd"
+                , "gridmetrics_throughput_disk.qmd"
+                , "gridmetrics_raster_threads.qmd"
+                , "gridmetrics_threads_throughput.qmd"
+                , "gridmetrics_ground_window.qmd"
+                , "geotiff_compression_decode.qmd (with tests/python/time_geotiff_decode.py)"
+                , "gridmetrics_gdal_codecs.qmd"
+            )
+            , Measures = c(
+                "First version of rounding against the release build, with and without /gpu; cell-by-cell output changes"
+                , "Release, rounded, banded, and banded /zexact builds: stage times, peak memory, band-by-band equality"
+                , "/gpu against CPU on 12 NAIP-CHM tiles before rounding"
+                , "GPU output equal to CPU output, gridmetrics and canopymodel, 18 comparisons"
+                , "Tiles per second with 1 to 48 single-thread processes, files in memory (2026-12-03; day-to-day reference only)"
+                , "New tiles from the K: drive, then the same tiles again, 1 to 48 single-thread processes"
+                , "Threaded pixel loop against the unchanged code: identity in 6 cases at 1 to 16 threads, single-tile times"
+                , "Tiles per second for 8 combinations of processes and threads, two rounds in random order"
+                , "Reading only the ground model under the tile: identity in 12 cases, single-tile times, drive throughput"
+                , "Size and decode time of 11 compression types (QGIS GDAL)"
+                , "New GDAL build (ZSTD, LERC, libdeflate) against the previous: identity, read times, LERC band differences"
+            )
+            , `Result tables` = c(
+                "integer_heights_speedup_runs, _summary, integer_heights_band_checks, integer_heights_output_changes"
+                , "integer_heights_banding_runs, _checks, _summary"
+                , "gpu_speedup_naipchm_runs, _tiles"
+                , "gpu_vs_cpu_naip_check, gpu_vs_cpu_gridmetrics_band_diffs"
+                , "gridmetrics_throughput_runs, _summary"
+                , "gridmetrics_throughput_disk_runs, _summary"
+                , "gridmetrics_raster_threads_identity, _speed"
+                , "gridmetrics_threads_throughput_batches, _summary"
+                , "gridmetrics_ground_window_identity, _single_tile, _drive"
+                , "geotiff_compression_decode_times, _gridmetrics_runs, _summary"
+                , "gridmetrics_gdal_codecs_runs, _comparisons, _times, _lerc_bands"
+            )
+            , `In this report` = c(
+                "Table: rounding changes; Table: GPU after rounding"
+                , "Figures: build times, stage times, peak memory; Table: build summary"
+                , "Figure: GPU speed-up"
+                , "Table: GPU before rounding"
+                , "Study limitations"
+                , "Figure: drive; Table: drive"
+                , "Figure: threads, single tile; Table: threads"
+                , "Figure: combinations; Table: combinations"
+                , "Figures: ground window, single tile and drive; Tables: drive, ground window"
+                , "Figure: compression"
+                , "Figures: codec read times, LERC bands; Tables: codec times, LERC bands"
+            )
+        )
+        fn_datatable(dt_tests)
+
+```
+
+The GPU code is on branch `gpu-cuda`.

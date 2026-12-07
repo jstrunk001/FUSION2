@@ -96,6 +96,42 @@ public:
 
     std::optional<double> GetElevation(double x, double y, SampleMethod method = SampleMethod::Bilinear, int band = 1) const;
     std::optional<double> GetCellValue(int col, int row, int band = 1) const;
+
+    // The band's in-memory copy, read from the file on first use; nullptr
+    // when the band cannot be read. It holds the cache window (see
+    // GetCacheWindow: the whole raster unless SetCacheWindow was called),
+    // width * height values, row by row. Values are as stored: the caller
+    // handles the NoData value.
+    const float* GetCachedBandData(int band = 1) const;
+
+    // The block of pixels the in-memory copy covers
+    struct CacheWindow {
+        int colOffset{0};
+        int rowOffset{0};
+        int width{0};
+        int height{0};
+    };
+
+    // Limits the in-memory copy of each band to the block of pixels starting
+    // at (colOffset, rowOffset), cols wide and rows high, clamped to the
+    // raster, so a run that samples only part of a large raster (the ground
+    // model under one tile) reads only that part. Call it after Open() and
+    // before a band is first read; returns false if the raster is not open,
+    // a band is already in memory, or the block misses the raster. A cell
+    // outside the block is read from the file on its own when asked for, so
+    // every value is the same as with the whole band in memory.
+    bool SetCacheWindow(int colOffset, int rowOffset, int cols, int rows);
+
+    // SetCacheWindow for the block of pixels under a map extent, plus
+    // marginCells pixels on every side (bilinear sampling reads one pixel
+    // past the point's own; two keeps every neighbor inside the block)
+    bool SetCacheWindowForExtent(double minX, double minY, double maxX, double maxY, int marginCells = 2);
+
+    // The cache window: the whole raster unless SetCacheWindow was called
+    CacheWindow GetCacheWindow() const;
+
+    // The inverse of the raster's geotransform (map x, y to column, row)
+    const double* GetInverseGeotransform() const;
     bool SetCellValue(int col, int row, double value, int band = 1);
 
     bool SetBandDescription(int band, const std::string& description);
@@ -137,11 +173,92 @@ private:
     RasterInfo m_info;
 
     // Populates the in-memory cache for the given (1-based) band, via a
-    // single bulk RasterIO read, if it isn't already cached. GetCellValue
-    // uses this instead of issuing one RasterIO call per cell -- see
-    // GDALRaster.cpp for why. Returns false if the band can't be cached
-    // (raster not open, band out of range, or the read itself fails).
+    // single bulk RasterIO read of the cache window, if it isn't already
+    // cached. GetCellValue uses this instead of issuing one RasterIO call
+    // per cell -- see GDALRaster.cpp for why. Returns false if the band
+    // can't be cached (raster not open, band out of range, or the read
+    // itself fails).
     bool EnsureBandCached(int bandIdx) const;
+
+    // Reads one cell from the file (a cell outside the cache window); safe
+    // to call from several threads at once
+    std::optional<float> ReadCellFromFile(int col, int row, int bandIdx) const;
+};
+
+// Bilinear sampling of band 1 of a raster, for the many-millions-of-calls
+// case such as subtracting a ground raster from every pixel of a 1 ft DSM.
+// Sample(x, y) returns exactly what GetElevation(x, y, SampleMethod::Bilinear)
+// returns: it computes the same pixel position with the same arithmetic,
+// but reads the four neighboring cells directly from the band's in-memory
+// copy instead of through GetCellValue(), whose per-call checks dominated
+// the time. When a neighbor is NoData, or the band could not be read, it
+// calls GetElevation() itself, so edges and gaps behave as before.
+class BilinearSampler {
+public:
+    explicit BilinearSampler(const GDALRaster& raster);
+
+    std::optional<double> Sample(double x, double y) const;
+
+private:
+    const GDALRaster* m_raster;
+    const float* m_values;
+    const double* m_inverseGeotransform;
+    int m_width;
+    int m_height;
+    bool m_hasNoData;
+    double m_noDataValue;
+    GDALRaster::CacheWindow m_window;   // the block m_values holds
+};
+
+// Bilinear sampling of band 1 of a source raster (such as a 15 ft DTM) at
+// every pixel center of a target grid (such as a 1 ft DSM), row by row.
+// When neither raster is rotated, a pixel's source column position depends
+// only on its target column, and its source row position only on its target
+// row, so the column terms are computed once per target column and the row
+// terms once per row (SetRow), leaving four reads and a blend per pixel.
+// Sample(col) returns exactly what GetElevation(PixelCentreX(target, col),
+// PixelCentreY(target, row), SampleMethod::Bilinear) returns, NoData
+// neighbors and edges included. For rotated rasters it uses BilinearSampler.
+class GridBilinearSampler {
+public:
+    GridBilinearSampler(const GDALRaster& source, const RasterInfo& targetInfo);
+
+    // Prepares the row terms for one target row; call before Sample()
+    void SetRow(int targetRow);
+
+    std::optional<double> Sample(int targetCol) const;
+
+private:
+    // where one target column (or row) falls in the source raster
+    struct AxisTerms {
+        bool isInRange = false;   // within one cell of the source raster
+        int index0 = 0;           // first neighbor, clamped to the raster
+        int index1 = 0;           // second neighbor, clamped to the raster
+        double weight = 0.0;      // weight of the second neighbor
+        bool isInWindow = false;  // both neighbors inside the in-memory window
+        int local0 = 0;           // first neighbor, counted from the window's edge
+        int local1 = 0;           // second neighbor, counted from the window's edge
+    };
+
+    // the terms GetElevation() derives from one position (column or row),
+    // with the neighbors' places in the in-memory window [windowOffset,
+    // windowOffset + windowSize)
+    static AxisTerms TermsFor(double position, int size, int windowOffset, int windowSize);
+
+    const GDALRaster* m_source;
+    BilinearSampler m_fallback;
+    const float* m_values;
+    int m_width;
+    int m_height;
+    bool m_hasNoData;
+    double m_noDataValue;
+    bool m_isSeparable;
+    GDALRaster::CacheWindow m_window;   // the block m_values holds
+    RasterInfo m_targetInfo;
+    std::vector<double> m_targetX;
+    std::vector<AxisTerms> m_colTerms;
+    AxisTerms m_rowTerms;
+    double m_targetY = 0.0;
 };
 
 } // namespace fusion::raster

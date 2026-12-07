@@ -9,20 +9,15 @@ Usage:
                                  and delete the previous release
   .\build.ps1 -VcpkgRoot "C:\vcpkg"   # pass a vcpkg toolchain file
   .\build.ps1 -LocalRoot "G:\FUSION2_build"   # use a different local drive
-  .\build.ps1 -Toolchain mingw   # force the MinGW/Rtools build (no GPU code)
+  .\build.ps1 -Toolchain mingw   # force the MinGW/Rtools build
   .\build.ps1 -Toolchain msvc    # require the MSVC build; stop if its tools are missing
 
 Toolchain (-Toolchain auto, the default):
   The standard build uses Microsoft's C++ compiler (MSVC) with static GDAL,
   PROJ, and LASzip from vcpkg (triplet x64-windows-static), so every exe is
-  self-contained. nvcc, the CUDA compiler, works only with MSVC on Windows,
-  so this is the only build that can include GPU code. Fallbacks:
-    - MSVC, CMake, and vcpkg present, plus the CUDA Toolkit 12.8 or newer
-      and its Visual Studio plug-in: MSVC build with GPU code (/gpu works).
-    - MSVC, CMake, and vcpkg present, no usable CUDA Toolkit: MSVC build
-      without GPU code (/gpu prints a notice and runs on the CPU).
-    - MSVC or vcpkg missing: the MinGW/Rtools build with the minimal GDAL
-      in deps/, without GPU code.
+  self-contained. With MSVC or vcpkg missing, it falls back to the
+  MinGW/Rtools build with the minimal GDAL in deps/. Both are CPU only; the
+  CUDA GPU code is kept on the gpu-cuda branch.
   The MSVC build uses build_msvc/ and the MinGW build uses build/, so the
   two never share a CMake cache.
 
@@ -219,7 +214,7 @@ function Find-MsvcInstall {
         ForEach-Object { $_.FullName })
 
     # C. keep the first install that has cl.exe and a known CMake generator,
-    #    trying Visual Studio 2022 first because CUDA supports it longest
+    #    trying Visual Studio 2022 first
     $generator_by_folder = @{
         "2022" = "Visual Studio 17 2022"
         "18" = "Visual Studio 18 2026"
@@ -243,38 +238,7 @@ function Find-MsvcInstall {
     return $null
 }
 
-# finds the newest CUDA Toolkit that has nvcc.exe; returns $null when none
-function Find-CudaToolkit {
-    # A. the system-wide CUDA_PATH the installer sets, which a terminal opened
-    #    before the install does not yet see, then this session's own value
-    $candidate_dirs = @(@(
-        [Environment]::GetEnvironmentVariable("CUDA_PATH", "Machine")
-        $env:CUDA_PATH
-    ) | Where-Object { $_ })
-
-    # B. every toolkit in the standard install folder, newest version first
-    $toolkit_root = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA"
-    $candidate_dirs += @(Get-ChildItem $toolkit_root -Directory -Filter "v*" -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match '^v\d+\.\d+$' } |
-        Sort-Object { [version]$_.Name.Substring(1) } -Descending |
-        ForEach-Object { $_.FullName })
-
-    # C. return the first one with nvcc.exe, with its version from the folder name
-    foreach ($candidate_dir in $candidate_dirs) {
-        $nvcc_exe = Join-Path $candidate_dir "bin\nvcc.exe"
-        $folder_name = Split-Path $candidate_dir -Leaf
-        if ((Test-Path $nvcc_exe) -and $folder_name -match '^v(\d+\.\d+)$') {
-            return @{
-                Path = $candidate_dir.TrimEnd('\')
-                Version = $Matches[1]
-                NvccExe = $nvcc_exe
-            }
-        }
-    }
-    return $null
-}
-
-#2. choose the compiler toolchain: MSVC + vcpkg (standard, GPU-capable) or
+#2. choose the compiler toolchain: MSVC + vcpkg (standard) or
 #   the MinGW/Rtools fallback -- see "Toolchain" in the header for the rules
 
     # A. find vcpkg: -VcpkgRoot / VCPKG_ROOT first, then the usual C:\vcpkg
@@ -305,63 +269,45 @@ function Find-CudaToolkit {
         throw "-Toolchain msvc was requested, but these are missing: $($missing_msvc_tools -join '; ')"
     }
     if ($Toolchain -eq "auto" -and -not $use_msvc) {
-        Write-Warning "MSVC build not possible (missing: $($missing_msvc_tools -join '; ')). Falling back to the MinGW/Rtools build, which has no GPU code."
+        Write-Warning "MSVC build not possible (missing: $($missing_msvc_tools -join '; ')). Falling back to the MinGW/Rtools build."
     }
 
-    # D. for MSVC, decide whether the GPU code can be built: the toolkit must
-    #    be 12.8 or newer (the first with every architecture CMakeLists.txt
-    #    lists) and its plug-in must be installed in this Visual Studio
-    $use_cuda = $false
-    $cuda_toolkit = $null
-    if ($use_msvc) {
-        $cuda_toolkit = Find-CudaToolkit
-        if (-not $cuda_toolkit) {
-            Write-Warning "CUDA Toolkit not found -- building MSVC tools without GPU code. Install the CUDA Toolkit (winget install Nvidia.CUDA) for /gpu support."
-        } elseif ([version]$cuda_toolkit.Version -lt [version]"12.8") {
-            Write-Warning "CUDA Toolkit $($cuda_toolkit.Version) is older than 12.8 -- building without GPU code."
-        } else {
-            $cuda_plugin_pattern = Join-Path $msvc_install.InstallPath "MSBuild\Microsoft\VC\*\BuildCustomizations\CUDA $($cuda_toolkit.Version).props"
-            if (-not (Get-ChildItem $cuda_plugin_pattern -ErrorAction SilentlyContinue)) {
-                Write-Warning "CUDA $($cuda_toolkit.Version) is installed, but its Visual Studio plug-in is not in $($msvc_install.InstallPath) -- building without GPU code. Re-run the CUDA installer after Visual Studio to add it."
-            } else {
-                $use_cuda = $true
-            }
-        }
-    }
-
-    # E. pick the build folder for the chosen toolchain, unless -BuildDir was given
+    # D. pick the build folder for the chosen toolchain, unless -BuildDir was given
     if (-not $BuildDir) {
         $build_folder_name = if ($use_msvc) { "build_msvc" } else { "build" }
         $BuildDir = Join-Path $LocalRoot $build_folder_name
     }
-    $build_mode = if ($use_cuda) { "msvc-cuda" } elseif ($use_msvc) { "msvc-cpu" } else { "mingw" }
+    $build_mode = if ($use_msvc) { "msvc" } else { "mingw" }
     Write-Host "Toolchain: $build_mode   build folder: $BuildDir"
     if ($use_msvc) {
         Write-Host "  MSVC: $($msvc_install.ClExe)"
         Write-Host "  vcpkg: $VcpkgRoot"
     }
-    if ($use_cuda) {
-        Write-Host "  CUDA $($cuda_toolkit.Version): $($cuda_toolkit.NvccExe)"
-    }
 
 #2a. MSVC: install vcpkg's static GDAL and LASzip if they are not there yet
-#    (about 15 minutes the first time; later builds reuse them)
+#    (about 15 minutes the first time; later builds reuse them). GDAL and
+#    its TIFF library are built with ZSTD and LERC, so the tools read GeoTIFFs
+#    compressed with either, and TIFF uses libdeflate, a faster DEFLATE decoder.
 $vcpkg_triplet = "x64-windows-static"
 $vcpkg_triplet_dir = $null
 if ($use_msvc) {
     $vcpkg_triplet_dir = Join-Path $VcpkgRoot "installed\$vcpkg_triplet"
     $has_vcpkg_gdal = Test-Path (Join-Path $vcpkg_triplet_dir "share\gdal\GDALConfig.cmake")
     $has_vcpkg_laszip = Test-Path (Join-Path $vcpkg_triplet_dir "lib\laszip3.lib")
-    if (-not $has_vcpkg_gdal -or -not $has_vcpkg_laszip) {
+    $has_vcpkg_codecs = (Test-Path (Join-Path $vcpkg_triplet_dir "lib\zstd.lib")) -and
+        (Test-Path (Join-Path $vcpkg_triplet_dir "lib\Lerc.lib")) -and
+        (Test-Path (Join-Path $vcpkg_triplet_dir "lib\deflatestatic.lib"))
+    if (-not $has_vcpkg_gdal -or -not $has_vcpkg_laszip -or -not $has_vcpkg_codecs) {
         # run from vcpkg's own folder in classic mode, so vcpkg does not pick
-        # up this repo's vcpkg.json and build into the Box-synced repo
-        Write-Host "Installing static GDAL and LASzip with vcpkg ($vcpkg_triplet)..."
+        # up this repo's vcpkg.json and build into the Box-synced repo;
+        # --recurse rebuilds an existing GDAL and TIFF that lack the codecs
+        Write-Host "Installing static GDAL (with ZSTD and LERC) and LASzip with vcpkg ($vcpkg_triplet)..."
         Push-Location $VcpkgRoot
-        & $vcpkg_exe install "gdal[core]" laszip --triplet $vcpkg_triplet --classic
+        & $vcpkg_exe install "gdal[core,zstd,lerc]" "tiff[zstd,lerc,libdeflate]" laszip --triplet $vcpkg_triplet --classic --recurse
         $vcpkg_exit = $LASTEXITCODE
         Pop-Location
         if ($vcpkg_exit -ne 0) {
-            throw "vcpkg install of gdal[core] and laszip failed (exit code $vcpkg_exit) -- see the output above."
+            throw "vcpkg install of gdal[core,zstd,lerc], tiff[zstd,lerc,libdeflate], and laszip failed (exit code $vcpkg_exit) -- see the output above."
         }
     }
 }
@@ -427,21 +373,12 @@ $cache_path = Join-Path $BuildDir "CMakeCache.txt"
 if ($Reconfigure -and (Test-Path $BuildDir)) {
     Remove-Item -Recurse -Force $BuildDir -Confirm:$false
 }
-#   - the build mode (msvc-cuda, msvc-cpu, mingw) is saved beside the cache;
-#     when it changes (for example the CUDA Toolkit was installed or
-#     removed), the cache is rebuilt with --fresh, because the Visual Studio
-#     CUDA setting (-T cuda=...) cannot change in an existing cache
+#   - the build mode (msvc, mingw) is saved beside the cache; when it
+#     changes, including from the older msvc-cuda and msvc-cpu modes, the
+#     cache is rebuilt with --fresh so no setting of the old mode carries over
 $build_mode_path = Join-Path $BuildDir "fusion_build_mode.txt"
 $is_mode_changed = (Test-Path $cache_path) -and (Test-Path $build_mode_path) -and
     ((Get-Content $build_mode_path -Raw).Trim() -ne $build_mode)
-if ($use_cuda) {
-    # the Visual Studio CUDA plug-in finds the toolkit through these
-    # variables; a terminal opened before the CUDA install does not have them
-    $env:CUDA_PATH = $cuda_toolkit.Path
-    $cuda_version_variable = "CUDA_PATH_V" + $cuda_toolkit.Version.Replace(".", "_")
-    Set-Item -Path "env:$cuda_version_variable" -Value $cuda_toolkit.Path
-    $env:Path = "$(Join-Path $cuda_toolkit.Path 'bin');$env:Path"
-}
 if (-not (Test-Path $cache_path) -or $is_mode_changed) {
     if ($use_msvc) {
         # CMAKE_BUILD_TYPE is set here although Visual Studio builds are
@@ -457,11 +394,6 @@ if (-not (Test-Path $cache_path) -or $is_mode_changed) {
           , "-DVCPKG_TARGET_TRIPLET=$vcpkg_triplet"
           , "-DVCPKG_MANIFEST_MODE=OFF"
           )
-        if ($use_cuda) {
-            $configure_args += @("-T", "cuda=$($cuda_toolkit.Path)", "-DFUSION_ENABLE_CUDA=ON")
-        } else {
-            $configure_args += "-DFUSION_ENABLE_CUDA=OFF"
-        }
     } else {
         $configure_args = @("-S", ".", "-B", $BuildDir, "-G", "Unix Makefiles", "-DCMAKE_BUILD_TYPE=Release")
         if ($gdal_dir_override) {
@@ -482,14 +414,6 @@ if (-not (Test-Path $cache_path) -or $is_mode_changed) {
         throw "CMake configure failed -- see the output above."
     }
     [System.IO.File]::WriteAllText($build_mode_path, $build_mode)
-}
-
-#3a. confirm the configured build matches the chosen mode: CMakeLists.txt
-#    falls back to CPU code without saying so loudly when nvcc is not found
-$cache_text = Get-Content $cache_path -Raw
-$is_cuda_configured = $cache_text -match '(?m)^CMAKE_CUDA_COMPILER:[A-Z]+=.*nvcc'
-if ($use_cuda -and -not $is_cuda_configured) {
-    throw "CUDA was found, but the CMake cache in $BuildDir has no CUDA compiler -- re-run with -Reconfigure."
 }
 
 #4. compile all 15 tool executables and the unit tests in Release mode
@@ -581,29 +505,21 @@ if ($strip_cmd) {
     }
 }
 
-#5ab0. record how this bundle was built, so a user can tell whether their
-#      copy has GPU code; the file goes into the zip beside the exes
-$cuda_architectures_match = [regex]::Match($cmake_text, 'set\(CMAKE_CUDA_ARCHITECTURES\s+"([^"]+)"\)')
+#5ab0. record how this bundle was built; the file goes into the zip beside the exes
 $compiler_line = if ($use_msvc) {
     "Compiler: MSVC ($($msvc_install.Generator)), static GDAL/PROJ/LASzip from vcpkg $vcpkg_triplet"
 } else {
     "Compiler: MinGW (Rtools), static GDAL from $gdal_dir_override"
 }
-$gpu_line = if ($use_cuda) {
-    "GPU code: yes -- CUDA $($cuda_toolkit.Version), architectures $($cuda_architectures_match.Groups[1].Value). /gpu needs an NVIDIA card and driver; without one the tools run on the CPU."
-} else {
-    "GPU code: no -- /gpu prints a notice and the tools run on the CPU."
-}
 $build_info_lines = @(
     "FUSION2 tools v$bundle_version"
     "Build mode: $build_mode"
     $compiler_line
-    $gpu_line
     "Built: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 )
 $build_info_path = Join-Path $bin_dir "build_info.txt"
 [System.IO.File]::WriteAllLines($build_info_path, [string[]]$build_info_lines)
-Write-Host $gpu_line
+Write-Host $compiler_line
 
 #5aa. mirror executables and proj_data to the repo's own bin/ folder as well
 $repo_bin_dir = Join-Path $repo_root "bin"
@@ -746,7 +662,7 @@ if ($Publish) {
     } else {
         "Automated build bundle of all $($tool_names.Count) CLI executables ($($tool_names -join ', ')) and documentation manual."
     }
-    $release_notes += "`n`n### Build`n`n$compiler_line`n`n$gpu_line"
+    $release_notes += "`n`n### Build`n`n$compiler_line"
 
     & gh release create $release_tag @release_assets `
         --title "FUSION2 v$bundle_version" `

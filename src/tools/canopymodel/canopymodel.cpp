@@ -4,7 +4,6 @@
 #include "fusion/cli/ZTransform.h"
 #include "fusion/raster/GDALRaster.h"
 #include "fusion/raster/ChmSmoothing.h"
-#include "fusion/cuda/CanopyModelCuda.h"
 #include "fusion/lidar/InputResolver.h"
 #include "fusion/lidar/MergedPointCloudReader.h"
 #include "fusion/lidar/LASPointCloud.h"
@@ -25,7 +24,6 @@ int main(int argc, char* argv[]) {
     parser.AddOption("output", "Output GeoTIFF CHM file path");
     parser.AddFlag("slope", "Normalize heights perpendicular to local terrain slope plane");
     parser.AddOption("smooth", "Spatial smoothing window size (e.g. 3 for 3x3 filter)", "");
-    parser.AddFlag("gpu", "Take the per-cell maximum and /smooth on an NVIDIA GPU (CUDA builds); results are identical to the CPU path, and runs fall back to the CPU without a GPU");
     fusion::lidar::PointFilter::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterGroundOptions(parser);
@@ -105,11 +103,9 @@ int main(int argc, char* argv[]) {
     fusion::cli::ZTransform zTransform = fusion::cli::ZTransform::FromParser(parser);
     fusion::cli::ZTransform groundTransform = fusion::cli::ZTransform::FromGroundParser(parser);
 
-    // Computes one point's grid cell and canopy height. Both the CPU and the
-    // GPU path call this, so /gpu changes only where the per-cell maximum and
-    // the smoothing run, never which points count or what height they get.
-    // Returns false when the point falls outside the grid or has no ground
-    // value under it.
+    // Computes one point's grid cell and canopy height (ground lookup at the
+    // point, /slope, /zmult, /zshift). Returns false when the point falls
+    // outside the grid or has no ground value under it.
     auto computePointCell = [&](const fusion::lidar::PointRecord& pt, size_t& cellIdx, float& cellHeight) -> bool {
         int col = static_cast<int>((pt.x - header.minX) / cellSize);
         int row = static_cast<int>((header.maxY - pt.y) / cellSize);
@@ -147,89 +143,25 @@ int main(int argc, char* argv[]) {
     };
 
     constexpr float kChmNodata = -9999.0f;
-    bool wantGpu = parser.HasFlag("gpu");
-    bool isGpuAvailable = wantGpu && fusion::cuda::IsCudaAvailable();
-    if (wantGpu && !isGpuAvailable) {
-        std::cout << "[CanopyModel] Notice: /gpu requested but CUDA is not available (not compiled into this build, or no NVIDIA device and driver). Using the CPU.\n";
-    }
-
-    // GPU path: cells and heights on the CPU, per-cell maximum and smoothing on the GPU
-    bool gpuExecuted = false;
-    if (isGpuAvailable) {
-        fusion::cuda::GpuChmBuilder gpuBuilder;
-        bool isGpuOk = gpuBuilder.Begin(cols, rows);
-
-        // 1. send points to the GPU in batches; only heights the CPU path
-        //    would store (above the nodata value, not NaN) are sent
-        constexpr size_t kGpuBatchPoints = size_t{1} << 23;
-        std::vector<uint32_t> batchCells;
-        std::vector<float> batchHeights;
-        batchCells.reserve(kGpuBatchPoints);
-        batchHeights.reserve(kGpuBatchPoints);
-        size_t numPointsSent = 0;
-        fusion::lidar::PointRecord pt;
-        while (isGpuOk && reader.ReadNextPoint(pt)) {
-            if (!pointFilter.Keep(pt)) continue;
-            size_t cellIdx = 0;
-            float cellHeight = 0.0f;
-            if (!computePointCell(pt, cellIdx, cellHeight)) continue;
-            if (!(cellHeight > kChmNodata)) continue;
-            batchCells.push_back(static_cast<uint32_t>(cellIdx));
-            batchHeights.push_back(cellHeight);
-            if (batchHeights.size() == kGpuBatchPoints) {
-                isGpuOk = gpuBuilder.AddPoints(batchCells, batchHeights);
-                numPointsSent += batchHeights.size();
-                batchCells.clear();
-                batchHeights.clear();
-            }
-        }
-        if (isGpuOk && !batchHeights.empty()) {
-            isGpuOk = gpuBuilder.AddPoints(batchCells, batchHeights);
-            numPointsSent += batchHeights.size();
-        }
-        reader.Close();
-
-        // 2. per-cell maximum to heights, with smoothing when requested
-        if (isGpuOk) {
-            if (smoothWidth >= 3) {
-                if (smoothWidth % 2 == 0) smoothWidth += 1; // Ensure odd window size
-                std::cout << "[CanopyModel] Applying " << smoothWidth << "x" << smoothWidth << " spatial smoothing filter on the GPU...\n";
-            }
-            isGpuOk = gpuBuilder.Finish(kChmNodata, smoothWidth, maxElevGrid);
-        }
-
-        // 3. on any GPU failure, reopen the input for the CPU path below
-        if (isGpuOk) {
-            gpuExecuted = true;
-            std::cout << "[CanopyModel] GPU per-cell maximum of " << numPointsSent << " points completed successfully.\n";
-        } else {
-            std::cerr << "[CanopyModel] Warning: GPU processing failed -- falling back to CPU.\n";
-            std::fill(maxElevGrid.begin(), maxElevGrid.end(), kChmNodata);
-            reader.Open(inputFiles);
+    // per-cell maximum height, then smoothing
+    fusion::lidar::PointRecord pt;
+    while (reader.ReadNextPoint(pt)) {
+        if (!pointFilter.Keep(pt)) continue;
+        size_t cellIdx = 0;
+        float cellHeight = 0.0f;
+        if (!computePointCell(pt, cellIdx, cellHeight)) continue;
+        if (cellHeight > maxElevGrid[cellIdx]) {
+            maxElevGrid[cellIdx] = cellHeight;
         }
     }
+    reader.Close();
 
-    // CPU path
-    if (!gpuExecuted) {
-        fusion::lidar::PointRecord pt;
-        while (reader.ReadNextPoint(pt)) {
-            if (!pointFilter.Keep(pt)) continue;
-            size_t cellIdx = 0;
-            float cellHeight = 0.0f;
-            if (!computePointCell(pt, cellIdx, cellHeight)) continue;
-            if (cellHeight > maxElevGrid[cellIdx]) {
-                maxElevGrid[cellIdx] = cellHeight;
-            }
-        }
-        reader.Close();
-
-        // Apply spatial smoothing filter if requested -- see ChmSmoothing.cpp for
-        // why the separable two-pass box sum matches the brute-force WxW average.
-        if (smoothWidth >= 3) {
-            if (smoothWidth % 2 == 0) smoothWidth += 1; // Ensure odd window size
-            std::cout << "[CanopyModel] Applying " << smoothWidth << "x" << smoothWidth << " spatial smoothing filter...\n";
-            maxElevGrid = fusion::raster::SmoothNodataAwareBox(maxElevGrid, cols, rows, smoothWidth, kChmNodata);
-        }
+    // Apply spatial smoothing filter if requested -- see ChmSmoothing.cpp for
+    // why the separable two-pass box sum matches the brute-force WxW average.
+    if (smoothWidth >= 3) {
+        if (smoothWidth % 2 == 0) smoothWidth += 1; // Ensure odd window size
+        std::cout << "[CanopyModel] Applying " << smoothWidth << "x" << smoothWidth << " spatial smoothing filter...\n";
+        maxElevGrid = fusion::raster::SmoothNodataAwareBox(maxElevGrid, cols, rows, smoothWidth, kChmNodata);
     }
 
     double geotransform[6] = { header.minX, cellSize, 0.0, header.maxY, 0.0, -cellSize };

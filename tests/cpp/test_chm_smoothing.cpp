@@ -1,5 +1,4 @@
 #include "fusion/raster/ChmSmoothing.h"
-#include "fusion/cuda/CanopyModelCuda.h"
 #include "test_assert.h"
 
 #include <cmath>
@@ -128,54 +127,6 @@ int RunChmSmoothingTests() {
         std::vector<float> grid(cols * rows, kNodata);
         auto smoothed = fusion::raster::SmoothNodataAwareBox(grid, cols, rows, 3, kNodata);
         for (float v : smoothed) CHECK(v == kNodata, failures);
-    }
-
-    // The GPU canopy height model equals the CPU one: per-cell maximum with
-    // negative heights and repeated cells, without and with 3x3 smoothing.
-    // Without a CUDA device, every builder call must fail cleanly instead.
-    {
-        // 1. random points over a 40 x 30 grid, heights from -20 to 60, some cells left empty
-        int cols = 40, rows = 30;
-        std::mt19937 rng(11);
-        std::uniform_int_distribution<int> cellDist(0, cols * rows - 1);
-        std::uniform_real_distribution<float> heightDist(-20.0f, 60.0f);
-        std::vector<uint32_t> cellIndices;
-        std::vector<float> heights;
-        for (int i = 0; i < 3000; ++i) {
-            int cell = cellDist(rng);
-            if (cell % 7 == 0) continue;
-            cellIndices.push_back(static_cast<uint32_t>(cell));
-            heights.push_back(heightDist(rng));
-        }
-
-        // 2. the CPU result: per-cell maximum starting from nodata, as canopymodel does
-        std::vector<float> cpuGrid(cols * rows, kNodata);
-        for (size_t i = 0; i < heights.size(); ++i) {
-            if (heights[i] > cpuGrid[cellIndices[i]]) cpuGrid[cellIndices[i]] = heights[i];
-        }
-        auto cpuSmoothed = fusion::raster::SmoothNodataAwareBox(cpuGrid, cols, rows, 3, kNodata);
-
-        // 3. the GPU result, in two batches, without and with smoothing
-        for (int smoothWidth : {0, 3}) {
-            fusion::cuda::GpuChmBuilder builder;
-            size_t half = heights.size() / 2;
-            std::vector<uint32_t> cellsA(cellIndices.begin(), cellIndices.begin() + half);
-            std::vector<uint32_t> cellsB(cellIndices.begin() + half, cellIndices.end());
-            std::vector<float> heightsA(heights.begin(), heights.begin() + half);
-            std::vector<float> heightsB(heights.begin() + half, heights.end());
-            std::vector<float> gpuGrid;
-            bool ok = builder.Begin(cols, rows) &&
-                builder.AddPoints(cellsA, heightsA) &&
-                builder.AddPoints(cellsB, heightsB) &&
-                builder.Finish(kNodata, smoothWidth, gpuGrid);
-            if (fusion::cuda::IsCudaAvailable()) {
-                CHECK(ok, failures);
-                const auto& expected = (smoothWidth >= 3) ? cpuSmoothed : cpuGrid;
-                CHECK(ok && gpuGrid == expected, failures);
-            } else {
-                CHECK(!ok, failures);
-            }
-        }
     }
 
     std::cout << (failures == 0 ? "  all passed\n" : ("  " + std::to_string(failures) + " failure(s)\n"));

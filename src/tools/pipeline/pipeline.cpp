@@ -63,10 +63,10 @@ static std::string NowTimestamp() {
 static const std::vector<std::string> kForwardableOptions = {
     "cellsize", "minht", "heightcut", "outlier", "class", "strata", "intstrata",
     "ground", "window-a", "window-b", "smooth", "minz", "maxz", "return",
-    "zmult", "zshift", "zmult_ground", "zshift_ground"
+    "zmult", "zshift", "zmult_ground", "zshift_ground", "zunits"
 };
 static const std::vector<std::string> kForwardableFlags = {
-    "first", "nointensity", "slope", "gpu"
+    "first", "nointensity", "slope", "zexact"
 };
 
 static std::unordered_map<std::string, std::string> BuildForwardedOptions(const fusion::cli::ArgumentParser& parser) {
@@ -466,17 +466,6 @@ int main(int argc, char* argv[]) {
                     (stage->acceptsGround ? groundDemBufferedPath : std::nullopt),
                     subprocessOutputPath,
                     tileForwardedOptions);
-
-                // If a stage requests GPU acceleration, throttle concurrent GPU stages
-                // to avoid device VRAM contention across worker threads.
-                static std::mutex s_gpuMutex;
-                bool isGpuStage = (stageName == "canopymodel" || stageName == "gridmetrics") &&
-                                  (tileForwardedOptions.find("gpu") != tileForwardedOptions.end() && tileForwardedOptions.at("gpu") == "true");
-
-                std::unique_lock<std::mutex> gpuLock(s_gpuMutex, std::defer_lock);
-                if (isGpuStage) {
-                    gpuLock.lock();
-                }
 
                 auto procResult = fusion::batch::RunProcess(toolsDir / stage->exeName, args, logPath);
                 bool ok = procResult.launched && procResult.exitCode == 0;

@@ -1,0 +1,2 @@
+"file","version","base_name","version_suffix","exist","id","date","npad","pad","markerVS","markerDT","sep","note"
+"tests/R/output/geotiff_compression_decode_times.csv","tests/R/output/geotiff_compression_decode_times.csv/geotiff_compression_decode_times_VS001_20261203131638.csv","geotiff_compression_decode_times.csv","/_VS001_20261203131638",FALSE,1,"20261203131638",3,"0","VS","","_","GeoTIFF compression types: size, GDAL decode time, gridmetrics read time, output check"

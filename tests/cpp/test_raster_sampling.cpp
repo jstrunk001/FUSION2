@@ -1,5 +1,4 @@
 #include "fusion/raster/GDALRaster.h"
-#include "fusion/cuda/GridMetricsCuda.h"
 #include "test_assert.h"
 
 #include <algorithm>
@@ -149,40 +148,6 @@ int RunRasterSamplingTests() {
         double xLast = fusion::raster::PixelCentreX(info, 0);
         double yLast = fusion::raster::PixelCentreY(info, kRows - 1);
         CHECK(std::abs(lastRow[0] - Plane(xLast, yLast)) < kTolerance, failures);
-    }
-
-    //14. gridmetrics /gpu per-cell sort: each cell's run of heights comes back
-    //    sorted exactly as std::sort leaves it, empty cells included; without
-    //    a CUDA device the call fails and leaves every cell's values in place
-    {
-        // A. random cells of 0 to 300 heights each, packed one run per cell
-        std::mt19937 rng(5);
-        std::uniform_int_distribution<int> countDist(0, 300);
-        std::uniform_real_distribution<float> heightDist(-5.0f, 80.0f);
-        std::vector<int64_t> cellOffsets = {0};
-        std::vector<float> packed;
-        for (int cell = 0; cell < 500; ++cell) {
-            int count = (cell % 9 == 0) ? 0 : countDist(rng);
-            for (int k = 0; k < count; ++k) packed.push_back(heightDist(rng));
-            cellOffsets.push_back(static_cast<int64_t>(packed.size()));
-        }
-
-        // B. the expected result: std::sort on each run
-        std::vector<float> expected = packed;
-        for (size_t cell = 0; cell + 1 < cellOffsets.size(); ++cell) {
-            std::sort(expected.begin() + cellOffsets[cell], expected.begin() + cellOffsets[cell + 1]);
-        }
-
-        // C. the GPU result
-        std::vector<float> sortedOnGpu = packed;
-        bool ok = fusion::cuda::SortSegmentsOnGpu(sortedOnGpu, cellOffsets);
-        if (fusion::cuda::IsCudaAvailable()) {
-            CHECK(ok, failures);
-            CHECK(ok && sortedOnGpu == expected, failures);
-        } else {
-            CHECK(!ok, failures);
-            CHECK(sortedOnGpu == packed, failures);
-        }
     }
 
     raster.Close();

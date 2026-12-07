@@ -16,9 +16,9 @@
 #include "fusion/metrics/SurfaceStats.h"
 #include "fusion/metrics/SentinelPolicy.h"
 #include "fusion/metrics/PointCloudStats.h"
+#include "fusion/metrics/HeightRounding.h"
 #include "fusion/metrics/SpectralChannels.h"
 #include "fusion/table/TableWriter.h"
-#include "fusion/cuda/GridMetricsCuda.h"
 
 #include <iostream>
 #include <fstream>
@@ -36,6 +36,11 @@
 #include <limits>
 #include <memory>
 #include <chrono>
+#include <thread>
+#include <atomic>
+#include <exception>
+
+#include "cpl_conv.h"
 
 struct CellAccumulator {
     std::vector<float> elevations;
@@ -283,7 +288,8 @@ static bool ForEachTilePixel(const std::string& rasterPath, const fusion::batch:
 // /rgbstrata values go to /output-table only.
 static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::filesystem::path& inputDir,
                               const std::filesystem::path& outDir, const fusion::lidar::PointFilter& pointFilter,
-                              const std::string& groundPath, bool isRasterInput, bool nodataAsZero) {
+                              const std::string& groundPath, bool isRasterInput, bool nodataAsZero,
+                              const std::string& commandLine) {
     // Raster input (a folder of rasters, or one raster/VRT run with /tilesize):
     // a folder is mosaicked into one VRT file in the output folder, and every
     // tile reads its own window of that raster.
@@ -447,12 +453,28 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
         }
     }
 
+    // Height rounding for the elev_* metrics (see HeightRounding.h): units
+    // from /zunits or the CRS, off with /zexact
+    fusion::metrics::HeightRounding heightRounding;
+    std::string roundingError;
+    if (!fusion::metrics::ResolveHeightRounding(parser.HasFlag("zexact"), parser.GetOption("zunits").value_or(""),
+                                                jobOpts.projectionWKT, heightRounding, roundingError)) {
+        std::cerr << "Error: " << roundingError << "\n";
+        return 1;
+    }
+    if (heightRounding.isEnabled) {
+        std::cout << "[GridMetrics] Rounding heights to 1/" << heightRounding.multiplier << " " << heightRounding.units
+                  << " for the elev_* metrics (units from " << heightRounding.unitsSource << "; /zexact turns this off).\n";
+    } else {
+        std::cout << "[GridMetrics] Heights are not rounded: " << heightRounding.disabledReason << ".\n";
+    }
+
     fusion::batch::StatusMessenger::Instance().SetLogFile(jobOpts.outputDir / "gridmetrics_batch.log");
     fusion::batch::StatusMessenger::Instance().SendStatus("Initializing gridmetrics batch/tiled pipeline...");
 
     fusion::batch::BatchPipeline pipeline(gridSpec, jobOpts);
 
-    auto tileTask = [gridSpec, pointFilter, isRasterInput, rasterInputPath, nodataAsZero](const fusion::batch::TileInfo& tile, const fusion::batch::PipelineJobOptions& opts) -> bool {
+    auto tileTask = [gridSpec, pointFilter, isRasterInput, rasterInputPath, nodataAsZero, heightRounding](const fusion::batch::TileInfo& tile, const fusion::batch::PipelineJobOptions& opts) -> bool {
         std::filesystem::path outTif = opts.outputDir / (tile.name + ".tif");
 
         double res = gridSpec.resolution;
@@ -480,6 +502,10 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
             if (!groundRaster.Open(opts.groundPath)) return false;
             hasGround = true;
         }
+
+        // ground lookups read the ground raster's in-memory band directly
+        // (same values as GetElevation(), see BilinearSampler)
+        fusion::raster::BilinearSampler groundSampler(groundRaster);
 
         fusion::metrics::SpectralChannelSelection spectralSelection;
         if (!opts.rgb.empty()) {
@@ -524,7 +550,7 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
                 // a /nodata-as-zero pixel already is zero height above ground
                 bool isZeroFillPixel = isRasterInput && pt.synthetic;
                 if (hasGround && !isZeroFillPixel) {
-                    auto gz = groundRaster.GetElevation(pt.x, pt.y);
+                    auto gz = groundSampler.Sample(pt.x, pt.y);
                     if (!gz) {
                         return;
                     }
@@ -574,7 +600,7 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
 
                 if (elevation >= opts.minHt) {
                     cell.returnsAboveMinHt++;
-                    cell.elevations.push_back(static_cast<float>(elevation));
+                    cell.elevations.push_back(heightRounding.Round(elevation));
                     if (!opts.noIntensity) {
                         cell.intensities.push_back(static_cast<float>(pt.intensity));
                     }
@@ -638,7 +664,14 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
             if (cell.totalReturns == 0) continue;
 
             if (!cell.elevations.empty()) {
-                fusion::metrics::PointStatBundle bundle = fusion::metrics::ComputePointStatBundle(cell.elevations);
+                // rounded heights are put in order by counting, not by a general sort
+                fusion::metrics::PointStatBundle bundle;
+                if (heightRounding.isEnabled) {
+                    fusion::metrics::SortRoundedHeights(cell.elevations, heightRounding.multiplier);
+                    bundle = fusion::metrics::ComputePointStatBundleFromSorted(cell.elevations);
+                } else {
+                    bundle = fusion::metrics::ComputePointStatBundle(cell.elevations);
+                }
                 std::vector<float> vals = fusion::metrics::PointStatBundleAsVector(bundle);
                 for (size_t k = 0; k < vals.size(); ++k) elevBands[k][i] = vals[k];
                 elevProfileArea[i] = fusion::metrics::ComputeProfileArea(bundle);
@@ -933,6 +966,13 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
     };
 
     bool ok = pipeline.ExecutePipeline(tileTask);
+
+    // describe the height rounding beside the tile rasters
+    std::filesystem::path metaPath = outDir / "gridmetrics_meta.json";
+    if (!fusion::metrics::WriteHeightRoundingMetadata(metaPath, heightRounding, "gridmetrics", commandLine, {outDir})) {
+        std::cerr << "Warning: could not write " << metaPath.string() << ".\n";
+    }
+
     if (ok) {
         fusion::batch::StatusMessenger::Instance().SendStatus("gridmetrics batch/tiled processing completed successfully.");
     } else {
@@ -974,14 +1014,15 @@ int main(int argc, char* argv[]) {
     parser.AddFlag("noraster", "Skip writing the GeoTIFF raster(s) -- only valid together with /output-table, since a run must produce at least one output");
     parser.AddFlag("nodata-as-zero", "Raster input only: count missing-data pixels (NaN or the raster's NoData value) as zero-height returns instead of skipping them -- for canopy height models where missing pixels are bare ground, so cover and density include them");
     parser.AddFlag("profile", "Report high-resolution wall-clock timing breakdown across decompression, binning, metric computation, and I/O");
-    parser.AddFlag("gpu", "Sort each cell's heights on an NVIDIA GPU (CUDA builds); results are identical to the CPU path, and runs fall back to the CPU without a GPU");
+    parser.AddFlag("zexact", "Keep heights unrounded for the elev_* metrics. By default each height is set to the middle of its 2 cm (meters) or 1/16 ft (feet) step first, which moves no height by more than 1 cm, leaves elev_mode unchanged, and makes the metrics faster to compute");
+    parser.AddOption("zunits", "Units of the output heights for rounding: m or ft. Default: the linear unit of the input's CRS. Needed when heights are not in that unit (for example NAIP-CHM centimeters converted with /zmult:0.01 are meters)");
 
     // Batch/tiled mode options (used only when the positional input is a directory --
     // see RunBatchTiledMode above). Ignored in single-file mode.
     parser.AddOption("extent", "Batch/tiled mode: project extent LLX,LLY,URX,URY (default: the extent of the input files, snapped to the cell size)");
     parser.AddOption("tilesize", "Batch/tiled mode: tile width,height in project units", "1000,1000");
     parser.AddOption("buffer", "Batch/tiled mode: tile buffer distance", "50");
-    parser.AddOption("threads", "Batch/tiled mode: number of parallel worker threads", "4");
+    parser.AddOption("threads", "Number of worker threads. Batch/tiled mode: tiles processed at once. A single raster input: threads sharing the raster's pixels (and GDAL's decompression, unless GDAL_NUM_THREADS is set); the output does not depend on the thread count", "4");
     parser.AddFlag("vrt", "Batch/tiled mode: generate a GDAL Virtual Raster (.vrt) across tile rasters (on by default)");
     parser.AddFlag("merge", "Batch/tiled mode: merge the VRT into a single global GeoTIFF file");
 
@@ -1003,6 +1044,14 @@ int main(int argc, char* argv[]) {
 
     std::filesystem::path inputPath = posArgs[0];
     std::filesystem::path outDir = parser.GetOption("outdir").value_or(".");
+
+    // the full command line, recorded in the metadata file written with the outputs
+    std::string commandLine;
+    for (int arg_i = 0; arg_i < argc; ++arg_i) {
+        std::string arg = argv[arg_i];
+        bool isQuoted = arg.find(' ') != std::string::npos;
+        commandLine += (arg_i == 0 ? "" : " ") + (isQuoted ? "\"" + arg + "\"" : arg);
+    }
     fusion::lidar::PointFilter pointFilter = fusion::lidar::PointFilter::FromParser(parser);
     fusion::cli::ZTransform zTransform = fusion::cli::ZTransform::FromParser(parser);
     fusion::cli::ZTransform groundTransform = fusion::cli::ZTransform::FromGroundParser(parser);
@@ -1030,11 +1079,11 @@ int main(int argc, char* argv[]) {
                              parser.WasExplicit("tilesize");
     if (isRasterFolder || isRasterFileTiled) {
         std::filesystem::create_directories(outDir);
-        return RunBatchTiledMode(parser, inputPath, outDir, pointFilter, groundPathStr, true, nodataAsZero);
+        return RunBatchTiledMode(parser, inputPath, outDir, pointFilter, groundPathStr, true, nodataAsZero, commandLine);
     }
     if (std::filesystem::is_directory(inputPath)) {
         std::filesystem::create_directories(outDir);
-        return RunBatchTiledMode(parser, inputPath, outDir, pointFilter, groundPathStr, false, false);
+        return RunBatchTiledMode(parser, inputPath, outDir, pointFilter, groundPathStr, false, false, commandLine);
     }
 
     double cellSize = std::stod(parser.GetOption("cellsize").value_or("10.0"));
@@ -1067,7 +1116,6 @@ int main(int argc, char* argv[]) {
     std::string outputMode = parser.GetOption("output-mode").value_or("multiband");
     bool firstOnly = parser.HasFlag("first");
     bool noIntensity = parser.HasFlag("nointensity");
-    bool wantGpu = parser.HasFlag("gpu");
 
     double outlierMin = -99999.0, outlierMax = 99999.0;
     bool hasOutlier = false;
@@ -1090,6 +1138,20 @@ int main(int argc, char* argv[]) {
     if (!groundPathStr.empty() && groundRaster.Open(groundPathStr)) {
         hasGround = true;
         std::cout << "[GridMetrics] Loaded ground surface DEM: " << groundPathStr << "\n";
+    }
+
+    // threads for a single raster input: the pixel loop splits the grid's
+    // cell columns among them, and GDAL decompresses blocks with the same
+    // number unless GDAL_NUM_THREADS is already set
+    int rasterThreads = 1;
+    try {
+        rasterThreads = std::max(1, std::stoi(parser.GetOption("threads").value_or("4")));
+    } catch (const std::exception&) {
+        std::cerr << "Error: /threads must be a whole number.\n";
+        return 1;
+    }
+    if (rasterThreads > 1 && CPLGetConfigOption("GDAL_NUM_THREADS", nullptr) == nullptr) {
+        CPLSetConfigOption("GDAL_NUM_THREADS", std::to_string(rasterThreads).c_str());
     }
 
     bool isRasterInput = false;
@@ -1153,8 +1215,45 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    if (wantGpu && !fusion::cuda::IsCudaAvailable()) {
-        std::cout << "[GridMetrics] Notice: /gpu requested but CUDA is not available (not compiled into this build, or no NVIDIA device and driver). Sorting on the CPU.\n";
+    // Read only the part of the ground raster under the input (its extent
+    // plus one cell size, and two ground cells, on every side) instead of
+    // the whole file: a large ground model or a VRT of many ground tiles is
+    // mostly outside one tile. A lookup outside that part reads its cell from
+    // the file, so every value is the same as with the whole raster in
+    // memory.
+    if (hasGround) {
+        bool isWindowSet = groundRaster.SetCacheWindowForExtent(
+            gridMinX - cellSize, gridMinY - cellSize, gridMaxX + cellSize, gridMaxY + cellSize);
+        if (isWindowSet) {
+            auto groundWindow = groundRaster.GetCacheWindow();
+            std::cout << "[GridMetrics] Reading " << groundWindow.width << " x " << groundWindow.height
+                      << " of the ground raster's " << groundRaster.GetWidth() << " x " << groundRaster.GetHeight()
+                      << " cells (the part under the input).\n";
+        }
+    }
+
+    // ground lookups read the ground raster's in-memory band directly
+    // (same values as GetElevation(), see BilinearSampler)
+    fusion::raster::BilinearSampler groundSampler(groundRaster);
+
+    // Height rounding for the elev_* metrics (see HeightRounding.h): units
+    // from /zunits or the CRS (the input's, else the ground raster's), off
+    // with /zexact
+    std::string roundingWKT = !gridProjectionWKT.empty()
+        ? gridProjectionWKT
+        : (hasGround ? groundRaster.GetInfo().projectionWKT : "");
+    fusion::metrics::HeightRounding heightRounding;
+    std::string roundingError;
+    if (!fusion::metrics::ResolveHeightRounding(parser.HasFlag("zexact"), parser.GetOption("zunits").value_or(""),
+                                                roundingWKT, heightRounding, roundingError)) {
+        std::cerr << "Error: " << roundingError << "\n";
+        return 1;
+    }
+    if (heightRounding.isEnabled) {
+        std::cout << "[GridMetrics] Rounding heights to 1/" << heightRounding.multiplier << " " << heightRounding.units
+                  << " for the elev_* metrics (units from " << heightRounding.unitsSource << "; /zexact turns this off).\n";
+    } else {
+        std::cout << "[GridMetrics] Heights are not rounded: " << heightRounding.disabledReason << ".\n";
     }
 
     bool enableRgbStrata = parser.HasFlag("rgbstrata");
@@ -1170,274 +1269,6 @@ int main(int argc, char* argv[]) {
 
     size_t numStrataBuckets = strata.empty() ? 0 : strata.size() + 1;
     size_t numIntStrataBuckets = (intStrata.empty() || noIntensity) ? 0 : intStrata.size() + 1;
-
-    std::vector<CellAccumulator> grid;
-    {
-        grid.resize(cols * rows);
-        if (isRasterInput) {
-        const auto& dsmInfo = dsmRaster.GetInfo();
-        int blockSizeRows = 512;
-        std::vector<float> dsmBlock;
-        for (int rowStart = 0; rowStart < dsmInfo.height; rowStart += blockSizeRows) {
-            int currentBlockRows = std::min(blockSizeRows, dsmInfo.height - rowStart);
-            auto tRead0 = std::chrono::steady_clock::now();
-            if (!dsmRaster.ReadBandWindow(1, 0, rowStart, dsmInfo.width, currentBlockRows, dsmBlock)) {
-                std::cerr << "Error: Failed to read DSM raster window at row " << rowStart << "\n";
-                return 1;
-            }
-            auto tRead1 = std::chrono::steady_clock::now();
-            secReadDecomp += std::chrono::duration<double>(tRead1 - tRead0).count();
-
-            auto tBin0 = std::chrono::steady_clock::now();
-
-            for (int br = 0; br < currentBlockRows; ++br) {
-                int rGlobal = rowStart + br;
-                double y = fusion::raster::PixelCentreY(dsmInfo, rGlobal);
-                for (int cGlobal = 0; cGlobal < dsmInfo.width; ++cGlobal) {
-                    double x = fusion::raster::PixelCentreX(dsmInfo, cGlobal);
-                    float val = dsmBlock[br * dsmInfo.width + cGlobal];
-
-                    bool isZeroFill = false;
-                    if ((dsmInfo.hasNoData && val == static_cast<float>(dsmInfo.noDataValue)) || std::isnan(val)) {
-                        if (!nodataAsZero) {
-                            continue;
-                        }
-                        // /nodata-as-zero: a missing pixel is a zero-height return
-                        val = 0.0f;
-                        isZeroFill = true;
-                    }
-
-                    int col = static_cast<int>((x - gridMinX) / cellSize);
-                    int row = static_cast<int>((gridMaxY - y) / cellSize);
-                    if (col == cols && x == gridMaxX) col = cols - 1;
-                    if (row == rows && y == gridMinY) row = rows - 1;
-
-                    if (col >= 0 && col < cols && row >= 0 && row < rows) {
-                        double elevation = val;
-                        if (hasGround && !isZeroFill) {
-                            auto gz = groundRaster.GetElevation(x, y, fusion::raster::SampleMethod::Bilinear);
-                            if (!gz) {
-                                continue;
-                            }
-                            elevation -= groundTransform.Apply(*gz);
-                        }
-                        elevation = zTransform.Apply(elevation);
-
-                        auto& cell = grid[row * cols + col];
-                        cell.totalReturns++;
-                        cell.firstReturns++;
-                        cell.returnNumberCounts[0]++;
-
-                        if (hasOutlier && (elevation < outlierMin || elevation > outlierMax)) {
-                            continue;
-                        }
-
-                        if (enableExp) {
-                            cell.cellPoints.push_back({x, y, elevation});
-                        }
-
-                        if (elevation >= 0.0) {
-                            cell.returnsAboveGround++;
-                        }
-
-                        if (elevation >= heightCut) {
-                            cell.returnsAboveHeightCut++;
-                        }
-
-                        if (!strata.empty()) {
-                            size_t sIdx = fusion::metrics::AssignStratumIndex(elevation, strata);
-                            auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
-                            extras.strataElevations[sIdx].push_back(static_cast<float>(elevation));
-                        }
-
-                        if (elevation >= minHt) {
-                            cell.returnsAboveMinHt++;
-                            cell.elevations.push_back(static_cast<float>(elevation));
-                        }
-                    }
-                }
-            }
-            auto tBin1 = std::chrono::steady_clock::now();
-            secBinning += std::chrono::duration<double>(tBin1 - tBin0).count();
-        }
-        dsmRaster.Close();
-    } else {
-        if (enableProfile) {
-            constexpr size_t kBatchSize = 8192;
-            std::vector<fusion::lidar::PointRecord> batch;
-            batch.reserve(kBatchSize);
-            while (true) {
-                auto tRead0 = std::chrono::steady_clock::now();
-                batch.clear();
-                fusion::lidar::PointRecord pt;
-                while (batch.size() < kBatchSize && lasReader.ReadNextPoint(pt)) {
-                    batch.push_back(pt);
-                }
-                auto tRead1 = std::chrono::steady_clock::now();
-                secReadDecomp += std::chrono::duration<double>(tRead1 - tRead0).count();
-
-                if (batch.empty()) break;
-
-                auto tBin0 = std::chrono::steady_clock::now();
-                for (const auto& p : batch) {
-                    if (!pointFilter.Keep(p)) continue;
-                    if (firstOnly && p.returnNumber != 1) continue;
-
-                    int col = static_cast<int>((p.x - gridMinX) / cellSize);
-                    int row = static_cast<int>((gridMaxY - p.y) / cellSize);
-                    if (col == cols && p.x == gridMaxX) col = cols - 1;
-                    if (row == rows && p.y == gridMinY) row = rows - 1;
-
-                    if (col >= 0 && col < cols && row >= 0 && row < rows) {
-                        double elevation = p.z;
-                        if (hasGround) {
-                            auto gz = groundRaster.GetElevation(p.x, p.y);
-                            if (!gz) continue;
-                            elevation -= groundTransform.Apply(*gz);
-                        }
-                        elevation = zTransform.Apply(elevation);
-
-                        auto& cell = grid[row * cols + col];
-                        cell.totalReturns++;
-                        if (p.returnNumber == 1) cell.firstReturns++;
-                        {
-                            int rnIdx = (p.returnNumber >= 1 && p.returnNumber <= 8) ? (p.returnNumber - 1) : 8;
-                            cell.returnNumberCounts[rnIdx]++;
-                        }
-
-                        if (hasOutlier && (elevation < outlierMin || elevation > outlierMax)) continue;
-                        if (enableExp) cell.cellPoints.push_back({p.x, p.y, elevation});
-                        if (elevation >= 0.0) cell.returnsAboveGround++;
-                        if (elevation >= heightCut) cell.returnsAboveHeightCut++;
-
-                        if (!strata.empty()) {
-                            size_t sIdx = fusion::metrics::AssignStratumIndex(elevation, strata);
-                            auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
-                            extras.strataElevations[sIdx].push_back(static_cast<float>(elevation));
-                            if (enableRgbStrata) {
-                                for (const auto& spec : spectralSelection.channels) {
-                                    auto& perPrefix = extras.strataSpectralValues[spec.prefix];
-                                    if (perPrefix.size() != numStrataBuckets) perPrefix.resize(numStrataBuckets);
-                                    perPrefix[sIdx].push_back(static_cast<float>(p.*(spec.field)));
-                                }
-                            }
-                        }
-
-                        if (!noIntensity && !intStrata.empty()) {
-                            size_t sIdx = fusion::metrics::AssignStratumIndex(elevation, intStrata);
-                            auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
-                            extras.strataIntensities[sIdx].push_back(static_cast<float>(p.intensity));
-                        }
-
-                        if (elevation >= minHt) {
-                            cell.returnsAboveMinHt++;
-                            cell.elevations.push_back(static_cast<float>(elevation));
-                            if (!noIntensity) cell.intensities.push_back(static_cast<float>(p.intensity));
-                            if (!spectralSelection.channels.empty()) {
-                                auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
-                                for (const auto& spec : spectralSelection.channels) {
-                                    extras.spectralValues[spec.prefix].push_back(static_cast<float>(p.*(spec.field)));
-                                }
-                            }
-                        }
-                    }
-                }
-                auto tBin1 = std::chrono::steady_clock::now();
-                secBinning += std::chrono::duration<double>(tBin1 - tBin0).count();
-            }
-        } else {
-            fusion::lidar::PointRecord pt;
-            while (lasReader.ReadNextPoint(pt)) {
-                if (!pointFilter.Keep(pt)) {
-                    continue;
-                }
-
-                if (firstOnly && pt.returnNumber != 1) {
-                    continue;
-                }
-
-                int col = static_cast<int>((pt.x - gridMinX) / cellSize);
-                int row = static_cast<int>((gridMaxY - pt.y) / cellSize);
-                if (col == cols && pt.x == gridMaxX) col = cols - 1;
-                if (row == rows && pt.y == gridMinY) row = rows - 1;
-
-                if (col >= 0 && col < cols && row >= 0 && row < rows) {
-                    double elevation = pt.z;
-                    if (hasGround) {
-                        auto gz = groundRaster.GetElevation(pt.x, pt.y);
-                        if (!gz) {
-                            continue;
-                        }
-                        elevation -= groundTransform.Apply(*gz);
-                    }
-                    elevation = zTransform.Apply(elevation);
-
-                    auto& cell = grid[row * cols + col];
-                    cell.totalReturns++;
-                    if (pt.returnNumber == 1) cell.firstReturns++;
-                    {
-                        int rnIdx = (pt.returnNumber >= 1 && pt.returnNumber <= 8) ? (pt.returnNumber - 1) : 8;
-                        cell.returnNumberCounts[rnIdx]++;
-                    }
-
-                    if (hasOutlier && (elevation < outlierMin || elevation > outlierMax)) {
-                        continue;
-                    }
-
-                    if (enableExp) {
-                        cell.cellPoints.push_back({pt.x, pt.y, elevation});
-                    }
-
-                    if (elevation >= 0.0) {
-                        cell.returnsAboveGround++;
-                    }
-
-                    if (elevation >= heightCut) {
-                        cell.returnsAboveHeightCut++;
-                    }
-
-                    if (!strata.empty()) {
-                        size_t sIdx = fusion::metrics::AssignStratumIndex(elevation, strata);
-                        auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
-                        extras.strataElevations[sIdx].push_back(static_cast<float>(elevation));
-                        if (enableRgbStrata) {
-                            for (const auto& spec : spectralSelection.channels) {
-                                auto& perPrefix = extras.strataSpectralValues[spec.prefix];
-                                if (perPrefix.size() != numStrataBuckets) {
-                                    perPrefix.resize(numStrataBuckets);
-                                }
-                                perPrefix[sIdx].push_back(static_cast<float>(pt.*(spec.field)));
-                            }
-                        }
-                    }
-
-                    if (!noIntensity && !intStrata.empty()) {
-                        size_t sIdx = fusion::metrics::AssignStratumIndex(elevation, intStrata);
-                        auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
-                        extras.strataIntensities[sIdx].push_back(static_cast<float>(pt.intensity));
-                    }
-
-                    if (elevation >= minHt) {
-                        cell.returnsAboveMinHt++;
-                        cell.elevations.push_back(static_cast<float>(elevation));
-                        if (!noIntensity) {
-                            cell.intensities.push_back(static_cast<float>(pt.intensity));
-                        }
-                        if (!spectralSelection.channels.empty()) {
-                            auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
-                            for (const auto& spec : spectralSelection.channels) {
-                                extras.spectralValues[spec.prefix].push_back(static_cast<float>(pt.*(spec.field)));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        lasReader.Close();
-    }
-    }
-
-    auto tMetrics0 = std::chrono::steady_clock::now();
 
     // Prepare metric output arrays. Every band defaults to the resolved
     // /nodata value -- a cell that never enters any of the branches below
@@ -1507,49 +1338,33 @@ int main(int argc, char* argv[]) {
     std::vector<std::string> rgbStrataChannelPrefixes;
     std::map<std::string, std::vector<std::vector<float>>> rgbStrataBands;
 
-    // /gpu: sort every cell's heights on the GPU in one batch, then compute
-    // the metrics below with the same code as the CPU path, minus its sort.
-    // A failed GPU sort leaves each cell's own heights in place, and the CPU
-    // path sorts them as usual, so /gpu never changes the results.
-    bool isElevSortedOnGpu = false;
-    if (wantGpu && fusion::cuda::IsCudaAvailable()) {
-        // 1. pack the heights of all cells into one array, one run per cell
-        std::vector<int64_t> cellOffsets(numCells + 1, 0);
-        for (size_t i = 0; i < numCells; ++i) {
-            cellOffsets[i + 1] = cellOffsets[i] + static_cast<int64_t>(grid[i].elevations.size());
-        }
-        std::vector<float> packedElevations(static_cast<size_t>(cellOffsets[numCells]));
-        for (size_t i = 0; i < numCells; ++i) {
-            std::copy(grid[i].elevations.begin(), grid[i].elevations.end(), packedElevations.begin() + cellOffsets[i]);
-        }
+    // per-cell accumulators of the returns that land in each cell
+    std::vector<CellAccumulator> grid;
 
-        // 2. sort each cell's run on the GPU
-        isElevSortedOnGpu = fusion::cuda::SortSegmentsOnGpu(packedElevations, cellOffsets);
-
-        // 3. copy the sorted heights back into their cells
-        if (isElevSortedOnGpu) {
-            for (size_t i = 0; i < numCells; ++i) {
-                std::copy(packedElevations.begin() + cellOffsets[i], packedElevations.begin() + cellOffsets[i + 1], grid[i].elevations.begin());
-            }
-            std::cout << "[GridMetrics] Sorted " << packedElevations.size() << " heights in " << numCells << " cells on the GPU.\n";
-        } else {
-            std::cout << "[GridMetrics] Notice: GPU sort failed. Sorting on the CPU.\n";
-        }
-    }
-
-    {
-    for (size_t i = 0; i < numCells; ++i) {
+    // Computes every band of one cell from its accumulated returns, then
+    // frees the cell's per-height lists. Raster input calls this for each row
+    // of cells as soon as the DSM has been read past it (banded metrics), so
+    // only about one row of cells' heights is held at a time; every other
+    // cell is computed in the final pass after binning.
+    std::vector<char> isCellMetricsDone(static_cast<size_t>(cols) * rows, 0);
+    auto computeCellMetrics = [&](size_t i) {
         auto& cell = grid[i];
         if (cell.totalReturns == 0) {
             // Nothing landed in this cell at all -- every band above
             // already defaults to /nodata, so there's nothing further to do.
-            continue;
+            return;
         }
 
         if (!cell.elevations.empty()) {
-            fusion::metrics::PointStatBundle bundle = isElevSortedOnGpu
-                ? fusion::metrics::ComputePointStatBundleFromSorted(cell.elevations)
-                : fusion::metrics::ComputePointStatBundle(cell.elevations);
+            // rounded heights are put in order by counting and go straight to
+            // the statistics; unrounded heights are sorted first
+            fusion::metrics::PointStatBundle bundle;
+            if (heightRounding.isEnabled) {
+                fusion::metrics::SortRoundedHeights(cell.elevations, heightRounding.multiplier);
+                bundle = fusion::metrics::ComputePointStatBundleFromSorted(cell.elevations);
+            } else {
+                bundle = fusion::metrics::ComputePointStatBundle(cell.elevations);
+            }
             std::vector<float> vals = fusion::metrics::PointStatBundleAsVector(bundle);
             for (size_t k = 0; k < vals.size(); ++k) {
                 elevBands[k][i] = vals[k];
@@ -1616,7 +1431,9 @@ int main(int argc, char* argv[]) {
 
         for (const auto& prefix : spectralChannelPrefixes) {
             const std::vector<float>* vals_ptr = SpectralValueBucket(cell, prefix);
-            auto& bands = spectralBands[prefix];
+            // .at(): every prefix was added above; a lookup that cannot insert
+            // is safe when several threads compute cells at once
+            auto& bands = spectralBands.at(prefix);
             if (vals_ptr && !vals_ptr->empty()) {
                 fusion::metrics::PointStatBundle bundle = fusion::metrics::ComputePointStatBundle(*vals_ptr);
                 std::vector<float> vals = fusion::metrics::PointStatBundleAsVector(bundle);
@@ -1639,8 +1456,428 @@ int main(int argc, char* argv[]) {
             auto expRes = fusion::metrics::ComputeExperimentalMetrics(cell.cellPoints, opts);
             auto expMap = fusion::metrics::GetExperimentalMetricsAsMap(expRes);
             for (const auto& name : expNames) {
-                expBands[name][i] = static_cast<float>(expMap[name]);
+                expBands.at(name)[i] = static_cast<float>(expMap[name]);
             }
+        }
+
+        // free this cell's per-height lists now that its metrics are computed
+        std::vector<float>().swap(cell.elevations);
+        std::vector<float>().swap(cell.intensities);
+        decltype(cell.cellPoints)().swap(cell.cellPoints);
+        isCellMetricsDone[i] = 1;
+    };
+
+    {
+        grid.resize(cols * rows);
+        if (isRasterInput) {
+        const auto& dsmInfo = dsmRaster.GetInfo();
+        int blockSizeRows = 512;
+        std::vector<float> dsmBlock;
+
+        // 1. the cell column of every DSM column and the cell row of every
+        //    DSM row, worked out once with the same arithmetic as a per-pixel
+        //    lookup (-1: outside the grid)
+        std::vector<double> dsmColX(static_cast<size_t>(dsmInfo.width));
+        std::vector<int> cellColOfDsmCol(static_cast<size_t>(dsmInfo.width), -1);
+        for (int dsmCol = 0; dsmCol < dsmInfo.width; ++dsmCol) {
+            double x = fusion::raster::PixelCentreX(dsmInfo, dsmCol);
+            int col = static_cast<int>((x - gridMinX) / cellSize);
+            if (col == cols && x == gridMaxX) col = cols - 1;
+            dsmColX[dsmCol] = x;
+            if (col >= 0 && col < cols) cellColOfDsmCol[dsmCol] = col;
+        }
+        std::vector<double> dsmRowY(static_cast<size_t>(dsmInfo.height));
+        std::vector<int> cellRowOfDsmRow(static_cast<size_t>(dsmInfo.height), -1);
+        for (int dsmRow = 0; dsmRow < dsmInfo.height; ++dsmRow) {
+            double y = fusion::raster::PixelCentreY(dsmInfo, dsmRow);
+            int row = static_cast<int>((gridMaxY - y) / cellSize);
+            if (row == rows && y == gridMinY) row = rows - 1;
+            dsmRowY[dsmRow] = y;
+            if (row >= 0 && row < rows) cellRowOfDsmRow[dsmRow] = row;
+        }
+
+        // 2. threads: the ground band must already be in memory, since a
+        //    lookup that has to load it is not safe from several threads
+        int numThreads = rasterThreads;
+        if (hasGround && groundRaster.GetCachedBandData(1) == nullptr) {
+            numThreads = 1;
+        }
+        numThreads = std::min(numThreads, cols);
+
+        // 3. chunks of whole cell columns; a thread takes one chunk at a
+        //    time, so every cell gets its pixels from one thread, in the
+        //    raster's row order, and the output does not depend on the
+        //    number of threads
+        int numChunks = numThreads == 1 ? 1 : std::min(cols, numThreads * 4);
+        std::vector<int> chunkCellColStart(static_cast<size_t>(numChunks) + 1);
+        for (int chunk = 0; chunk <= numChunks; ++chunk) {
+            chunkCellColStart[chunk] = static_cast<int>((static_cast<long long>(cols) * chunk) / numChunks);
+        }
+
+        // DSM columns of each chunk (cell columns grow with DSM columns, so
+        // each chunk's DSM columns are one run)
+        std::vector<int> chunkDsmColBegin(static_cast<size_t>(numChunks), 0);
+        std::vector<int> chunkDsmColEnd(static_cast<size_t>(numChunks), 0);
+        {
+            int chunk = 0;
+            bool isChunkStarted = false;
+            for (int dsmCol = 0; dsmCol < dsmInfo.width; ++dsmCol) {
+                int cellCol = cellColOfDsmCol[dsmCol];
+                if (cellCol < 0) continue;
+                while (cellCol >= chunkCellColStart[chunk + 1]) {
+                    ++chunk;
+                    isChunkStarted = false;
+                }
+                if (!isChunkStarted) {
+                    chunkDsmColBegin[chunk] = dsmCol;
+                    isChunkStarted = true;
+                }
+                chunkDsmColEnd[chunk] = dsmCol + 1;
+            }
+        }
+
+        // 4. one ground sampler per thread (each holds the terms of its current row)
+        std::vector<fusion::raster::GridBilinearSampler> groundSamplers;
+        groundSamplers.reserve(static_cast<size_t>(numThreads));
+        for (int thread_i = 0; thread_i < numThreads; ++thread_i) {
+            groundSamplers.emplace_back(groundRaster, dsmInfo);
+        }
+        if (numThreads > 1) {
+            std::cout << "[GridMetrics] Using " << numThreads << " threads for the raster's pixels.\n";
+        }
+
+        // banded metrics: each row of cells is computed as soon as the DSM
+        // has been read past it, and its heights are freed
+        int nextCellRowToCompute = 0;
+        const bool hasDsmNoData = dsmInfo.hasNoData;
+        const float dsmNoData = static_cast<float>(dsmInfo.noDataValue);
+        const size_t dsmWidth = static_cast<size_t>(dsmInfo.width);
+
+        for (int rowStart = 0; rowStart < dsmInfo.height; rowStart += blockSizeRows) {
+            int currentBlockRows = std::min(blockSizeRows, dsmInfo.height - rowStart);
+            auto tRead0 = std::chrono::steady_clock::now();
+            if (!dsmRaster.ReadBandWindow(1, 0, rowStart, dsmInfo.width, currentBlockRows, dsmBlock)) {
+                std::cerr << "Error: Failed to read DSM raster window at row " << rowStart << "\n";
+                return 1;
+            }
+            auto tRead1 = std::chrono::steady_clock::now();
+            secReadDecomp += std::chrono::duration<double>(tRead1 - tRead0).count();
+
+            // the rows of cells the DSM has been read past once this block is binned
+            int rLast = rowStart + currentBlockRows - 1;
+            int numCompletedCellRows = rows;
+            if (rLast + 1 < dsmInfo.height) {
+                double yNext = fusion::raster::PixelCentreY(dsmInfo, rLast + 1);
+                double cellRowsAbove = (gridMaxY - yNext) / cellSize;
+                numCompletedCellRows = cellRowsAbove > 0.0 ? std::min(rows, static_cast<int>(cellRowsAbove)) : 0;
+            }
+
+            // A. bin one chunk's pixels of this block, then compute its finished cells
+            auto binChunk = [&](int chunk, fusion::raster::GridBilinearSampler& gridGroundSampler, double& secChunkMetrics) {
+                int dsmColBegin = chunkDsmColBegin[chunk];
+                int dsmColEnd = chunkDsmColEnd[chunk];
+                for (int br = 0; br < currentBlockRows; ++br) {
+                    int rGlobal = rowStart + br;
+                    int row = cellRowOfDsmRow[rGlobal];
+                    if (row < 0 || dsmColBegin >= dsmColEnd) continue;
+                    double y = dsmRowY[rGlobal];
+                    if (hasGround) {
+                        gridGroundSampler.SetRow(rGlobal);
+                    }
+                    const float* dsmRowValues = dsmBlock.data() + static_cast<size_t>(br) * dsmWidth;
+                    CellAccumulator* cellRow = grid.data() + static_cast<size_t>(row) * cols;
+                    for (int cGlobal = dsmColBegin; cGlobal < dsmColEnd; ++cGlobal) {
+                        float val = dsmRowValues[cGlobal];
+
+                        bool isZeroFill = false;
+                        if ((hasDsmNoData && val == dsmNoData) || std::isnan(val)) {
+                            if (!nodataAsZero) {
+                                continue;
+                            }
+                            // /nodata-as-zero: a missing pixel is a zero-height return
+                            val = 0.0f;
+                            isZeroFill = true;
+                        }
+
+                        double elevation = val;
+                        if (hasGround && !isZeroFill) {
+                            auto gz = gridGroundSampler.Sample(cGlobal);
+                            if (!gz) {
+                                continue;
+                            }
+                            elevation -= groundTransform.Apply(*gz);
+                        }
+                        elevation = zTransform.Apply(elevation);
+
+                        auto& cell = cellRow[cellColOfDsmCol[cGlobal]];
+                        cell.totalReturns++;
+                        cell.firstReturns++;
+                        cell.returnNumberCounts[0]++;
+
+                        if (hasOutlier && (elevation < outlierMin || elevation > outlierMax)) {
+                            continue;
+                        }
+
+                        if (enableExp) {
+                            cell.cellPoints.push_back({dsmColX[cGlobal], y, elevation});
+                        }
+
+                        if (elevation >= 0.0) {
+                            cell.returnsAboveGround++;
+                        }
+
+                        if (elevation >= heightCut) {
+                            cell.returnsAboveHeightCut++;
+                        }
+
+                        if (!strata.empty()) {
+                            size_t sIdx = fusion::metrics::AssignStratumIndex(elevation, strata);
+                            auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
+                            extras.strataElevations[sIdx].push_back(static_cast<float>(elevation));
+                        }
+
+                        if (elevation >= minHt) {
+                            cell.returnsAboveMinHt++;
+                            cell.elevations.push_back(heightRounding.Round(elevation));
+                        }
+                    }
+                }
+
+                // compute this chunk's cells in every row the DSM has now
+                // been read past, and free their heights
+                auto tChunkMetrics0 = std::chrono::steady_clock::now();
+                for (int cellRowIdx = nextCellRowToCompute; cellRowIdx < numCompletedCellRows; ++cellRowIdx) {
+                    for (int cellCol = chunkCellColStart[chunk]; cellCol < chunkCellColStart[chunk + 1]; ++cellCol) {
+                        computeCellMetrics(static_cast<size_t>(cellRowIdx) * cols + cellCol);
+                    }
+                }
+                auto tChunkMetrics1 = std::chrono::steady_clock::now();
+                secChunkMetrics += std::chrono::duration<double>(tChunkMetrics1 - tChunkMetrics0).count();
+            };
+
+            // B. run the chunks on the threads, each thread taking the next unclaimed chunk
+            auto tBin0 = std::chrono::steady_clock::now();
+            std::atomic<int> nextChunk{0};
+            std::vector<double> secThreadMetrics(static_cast<size_t>(numThreads), 0.0);
+            std::vector<std::exception_ptr> threadErrors(static_cast<size_t>(numThreads));
+            auto runChunks = [&](int thread_i) {
+                try {
+                    for (int chunk = nextChunk.fetch_add(1); chunk < numChunks; chunk = nextChunk.fetch_add(1)) {
+                        binChunk(chunk, groundSamplers[thread_i], secThreadMetrics[thread_i]);
+                    }
+                } catch (...) {
+                    threadErrors[thread_i] = std::current_exception();
+                }
+            };
+            std::vector<std::thread> workers;
+            for (int thread_i = 1; thread_i < numThreads; ++thread_i) {
+                workers.emplace_back(runChunks, thread_i);
+            }
+            runChunks(0);
+            for (auto& worker : workers) {
+                worker.join();
+            }
+            for (const auto& threadError : threadErrors) {
+                if (threadError) {
+                    std::rethrow_exception(threadError);
+                }
+            }
+            nextCellRowToCompute = std::max(nextCellRowToCompute, numCompletedCellRows);
+            auto tBin1 = std::chrono::steady_clock::now();
+
+            // C. profile: the metric share of this block's elapsed time is
+            //    the threads' mean metric time; the rest is binning
+            double secBlockMetrics = 0.0;
+            for (double secThread : secThreadMetrics) {
+                secBlockMetrics += secThread;
+            }
+            secBlockMetrics /= numThreads;
+            secBinning += std::chrono::duration<double>(tBin1 - tBin0).count() - secBlockMetrics;
+            secMetrics += secBlockMetrics;
+        }
+        dsmRaster.Close();
+    } else {
+        if (enableProfile) {
+            constexpr size_t kBatchSize = 8192;
+            std::vector<fusion::lidar::PointRecord> batch;
+            batch.reserve(kBatchSize);
+            while (true) {
+                auto tRead0 = std::chrono::steady_clock::now();
+                batch.clear();
+                fusion::lidar::PointRecord pt;
+                while (batch.size() < kBatchSize && lasReader.ReadNextPoint(pt)) {
+                    batch.push_back(pt);
+                }
+                auto tRead1 = std::chrono::steady_clock::now();
+                secReadDecomp += std::chrono::duration<double>(tRead1 - tRead0).count();
+
+                if (batch.empty()) break;
+
+                auto tBin0 = std::chrono::steady_clock::now();
+                for (const auto& p : batch) {
+                    if (!pointFilter.Keep(p)) continue;
+                    if (firstOnly && p.returnNumber != 1) continue;
+
+                    int col = static_cast<int>((p.x - gridMinX) / cellSize);
+                    int row = static_cast<int>((gridMaxY - p.y) / cellSize);
+                    if (col == cols && p.x == gridMaxX) col = cols - 1;
+                    if (row == rows && p.y == gridMinY) row = rows - 1;
+
+                    if (col >= 0 && col < cols && row >= 0 && row < rows) {
+                        double elevation = p.z;
+                        if (hasGround) {
+                            auto gz = groundSampler.Sample(p.x, p.y);
+                            if (!gz) continue;
+                            elevation -= groundTransform.Apply(*gz);
+                        }
+                        elevation = zTransform.Apply(elevation);
+
+                        auto& cell = grid[row * cols + col];
+                        cell.totalReturns++;
+                        if (p.returnNumber == 1) cell.firstReturns++;
+                        {
+                            int rnIdx = (p.returnNumber >= 1 && p.returnNumber <= 8) ? (p.returnNumber - 1) : 8;
+                            cell.returnNumberCounts[rnIdx]++;
+                        }
+
+                        if (hasOutlier && (elevation < outlierMin || elevation > outlierMax)) continue;
+                        if (enableExp) cell.cellPoints.push_back({p.x, p.y, elevation});
+                        if (elevation >= 0.0) cell.returnsAboveGround++;
+                        if (elevation >= heightCut) cell.returnsAboveHeightCut++;
+
+                        if (!strata.empty()) {
+                            size_t sIdx = fusion::metrics::AssignStratumIndex(elevation, strata);
+                            auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
+                            extras.strataElevations[sIdx].push_back(static_cast<float>(elevation));
+                            if (enableRgbStrata) {
+                                for (const auto& spec : spectralSelection.channels) {
+                                    auto& perPrefix = extras.strataSpectralValues[spec.prefix];
+                                    if (perPrefix.size() != numStrataBuckets) perPrefix.resize(numStrataBuckets);
+                                    perPrefix[sIdx].push_back(static_cast<float>(p.*(spec.field)));
+                                }
+                            }
+                        }
+
+                        if (!noIntensity && !intStrata.empty()) {
+                            size_t sIdx = fusion::metrics::AssignStratumIndex(elevation, intStrata);
+                            auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
+                            extras.strataIntensities[sIdx].push_back(static_cast<float>(p.intensity));
+                        }
+
+                        if (elevation >= minHt) {
+                            cell.returnsAboveMinHt++;
+                            cell.elevations.push_back(heightRounding.Round(elevation));
+                            if (!noIntensity) cell.intensities.push_back(static_cast<float>(p.intensity));
+                            if (!spectralSelection.channels.empty()) {
+                                auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
+                                for (const auto& spec : spectralSelection.channels) {
+                                    extras.spectralValues[spec.prefix].push_back(static_cast<float>(p.*(spec.field)));
+                                }
+                            }
+                        }
+                    }
+                }
+                auto tBin1 = std::chrono::steady_clock::now();
+                secBinning += std::chrono::duration<double>(tBin1 - tBin0).count();
+            }
+        } else {
+            fusion::lidar::PointRecord pt;
+            while (lasReader.ReadNextPoint(pt)) {
+                if (!pointFilter.Keep(pt)) {
+                    continue;
+                }
+
+                if (firstOnly && pt.returnNumber != 1) {
+                    continue;
+                }
+
+                int col = static_cast<int>((pt.x - gridMinX) / cellSize);
+                int row = static_cast<int>((gridMaxY - pt.y) / cellSize);
+                if (col == cols && pt.x == gridMaxX) col = cols - 1;
+                if (row == rows && pt.y == gridMinY) row = rows - 1;
+
+                if (col >= 0 && col < cols && row >= 0 && row < rows) {
+                    double elevation = pt.z;
+                    if (hasGround) {
+                        auto gz = groundSampler.Sample(pt.x, pt.y);
+                        if (!gz) {
+                            continue;
+                        }
+                        elevation -= groundTransform.Apply(*gz);
+                    }
+                    elevation = zTransform.Apply(elevation);
+
+                    auto& cell = grid[row * cols + col];
+                    cell.totalReturns++;
+                    if (pt.returnNumber == 1) cell.firstReturns++;
+                    {
+                        int rnIdx = (pt.returnNumber >= 1 && pt.returnNumber <= 8) ? (pt.returnNumber - 1) : 8;
+                        cell.returnNumberCounts[rnIdx]++;
+                    }
+
+                    if (hasOutlier && (elevation < outlierMin || elevation > outlierMax)) {
+                        continue;
+                    }
+
+                    if (enableExp) {
+                        cell.cellPoints.push_back({pt.x, pt.y, elevation});
+                    }
+
+                    if (elevation >= 0.0) {
+                        cell.returnsAboveGround++;
+                    }
+
+                    if (elevation >= heightCut) {
+                        cell.returnsAboveHeightCut++;
+                    }
+
+                    if (!strata.empty()) {
+                        size_t sIdx = fusion::metrics::AssignStratumIndex(elevation, strata);
+                        auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
+                        extras.strataElevations[sIdx].push_back(static_cast<float>(elevation));
+                        if (enableRgbStrata) {
+                            for (const auto& spec : spectralSelection.channels) {
+                                auto& perPrefix = extras.strataSpectralValues[spec.prefix];
+                                if (perPrefix.size() != numStrataBuckets) {
+                                    perPrefix.resize(numStrataBuckets);
+                                }
+                                perPrefix[sIdx].push_back(static_cast<float>(pt.*(spec.field)));
+                            }
+                        }
+                    }
+
+                    if (!noIntensity && !intStrata.empty()) {
+                        size_t sIdx = fusion::metrics::AssignStratumIndex(elevation, intStrata);
+                        auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
+                        extras.strataIntensities[sIdx].push_back(static_cast<float>(pt.intensity));
+                    }
+
+                    if (elevation >= minHt) {
+                        cell.returnsAboveMinHt++;
+                        cell.elevations.push_back(heightRounding.Round(elevation));
+                        if (!noIntensity) {
+                            cell.intensities.push_back(static_cast<float>(pt.intensity));
+                        }
+                        if (!spectralSelection.channels.empty()) {
+                            auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
+                            for (const auto& spec : spectralSelection.channels) {
+                                extras.spectralValues[spec.prefix].push_back(static_cast<float>(pt.*(spec.field)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        lasReader.Close();
+    }
+    }
+
+    auto tMetrics0 = std::chrono::steady_clock::now();
+
+    {
+    for (size_t i = 0; i < numCells; ++i) {
+        if (!isCellMetricsDone[i]) {
+            computeCellMetrics(i);
         }
     }
 
@@ -1654,7 +1891,6 @@ int main(int argc, char* argv[]) {
     // in the final output; kSurfNoValue exists only so
     // ComputeSurfaceStatsGrid's single-noData contract isn't confused by
     // /nodata potentially being NaN (not reliably `==`-comparable to itself).
-    std::vector<float> surfStatsAreaRatio, surfStatsRoughness;
     if (enableSurfStats) {
         const std::vector<float>& sourceElev = (surfStatsSource == "mean") ? surfSourceMean : surfSourceMax;
         fusion::metrics::SurfaceStatsGrid surfGrid = fusion::metrics::ComputeSurfaceStatsGrid(
@@ -1669,7 +1905,6 @@ int main(int argc, char* argv[]) {
 
     // /strataraster: per-stratum bands, built the same way as in batch mode
     // (see BuildStrataRasterBands). Only built when /strataraster is set.
-    StrataRasterBands strataRasterBands;
     if (enableStrataRaster) {
         strataRasterBands = BuildStrataRasterBands(grid, numStrataBuckets, numIntStrataBuckets, cellSize,
                                                    ND, sentinel.noheight.value);
@@ -1677,8 +1912,6 @@ int main(int argc, char* argv[]) {
 
     // /rgbstrata: mean/stddev/min/max per selected spectral channel within
     // each height-stratum bucket -- [channel][bucket][statIdx][cell].
-    std::vector<std::string> rgbStrataChannelPrefixes;
-    std::map<std::string, std::vector<std::vector<float>>> rgbStrataBands; // [prefix][bucket*4 + statIdx][cell]
     if (enableRgbStrata) {
         size_t numStrataBuckets = strata.size() + 1;
         for (const auto& spec : spectralSelection.channels) {
@@ -2004,6 +2237,19 @@ int main(int argc, char* argv[]) {
         }
         }
     }
+    // describe the height rounding beside the outputs
+    std::vector<std::filesystem::path> outputPaths;
+    if (!noRaster) {
+        outputPaths.push_back(outputMode == "singleband" ? outDir / (stem + "_*.tif") : outRasterPath);
+    }
+    if (wantTable) {
+        outputPaths.push_back(*parser.GetOption("output-table"));
+    }
+    std::filesystem::path metaPath = outDir / (stem + "_gridmetrics_meta.json");
+    if (!fusion::metrics::WriteHeightRoundingMetadata(metaPath, heightRounding, "gridmetrics", commandLine, outputPaths)) {
+        std::cerr << "Warning: could not write " << metaPath.string() << ".\n";
+    }
+
     auto tIO1 = std::chrono::steady_clock::now();
     secIO = std::chrono::duration<double>(tIO1 - tIO0).count();
 
