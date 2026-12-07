@@ -13,13 +13,15 @@ look are unchanged; only where each column runs is changed:
   3. The strip's own pixels are slid into those rows. Each stretch starts
      and ends on a gap between characters, so no character is cut.
      Columns past the original's outer edge reuse strips from the middle.
-  4. Roots: the left half's root points are mirrored in full and drawn
-     in the original's code green as thin, vertically smeared bars, so the
-     strands match the left half; this replaces the original's flat ground
-     line.
+  4. Roots: the left half's root points are mirrored, and small copies of
+     the original's own characters are placed along the strands in code
+     columns, so the roots are text like the rest of the code half and
+     match the left half's shape. (--roots bars draws thin glowing bars
+     instead.) This replaces the original's flat ground line.
 
 Usage (needs numpy and Pillow, for example the Anaconda Python):
     python rebuild_fusion2_logo_symmetric.py <original.png> <out.png> [--seed N]
+        [--roots text|bars]
 """
 
 import argparse
@@ -54,6 +56,14 @@ EDGE_TOLERANCE = 2           # a column runs where the tree reaches within this
 GAP_MAX_BRIGHTNESS = 40      # a row of a strip this dark counts as a gap
 HALO_FLOOR = 8               # light this faint above background is dropped (strip halo)
 FEATHER_PIXELS = 3           # soft edge on each side of a laid-in piece
+ROOT_GLYPH_SCALE = 0.62      # root characters are this fraction of the crown's size
+ROOT_CELL_WIDTH = 9          # spacing of root characters across, in pixels
+ROOT_CELL_HEIGHT = 11        # spacing of root characters down, in pixels
+ROOT_DENSITY_BLUR = 2.0      # blur of the mirrored roots before placing characters
+ROOT_MIN_DENSITY = 0.08      # root density a cell needs to get a character
+ROOT_GLOW_RADIUS = 2.5       # glow around the root characters, in pixels
+ROOT_GLOW_GAIN = 1.2         # strength of that glow
+ROOT_WHITE_SHARE = 0.08      # share of root characters drawn from the white ones
 ROOT_LINE_SPACING = 3        # every 3rd pixel column of the mirrored roots is drawn
 ROOT_SMEAR_ROWS = 2          # vertical smear of the root bars, in rows
 ROOT_GAIN = 1.1              # brightness of the root bars
@@ -132,9 +142,41 @@ def snap_up_to_gap(is_gap, row, floor):
     return row
 
 
+def cut_glyph_stamps(tapes, background, scale):
+    """Cut single characters out of the code strips, as light above background.
+
+    A character is a stretch of a strip between two gap rows that is about
+    one character tall. Each is shrunk by `scale` for use in the roots.
+    """
+    stamps = []
+    for tape, is_gap in tapes[1:]:
+        row = 0
+        while row < len(tape):
+            if is_gap[row]:
+                row += 1
+                continue
+            glyph_start = row
+            while row < len(tape) and not is_gap[row]:
+                row += 1
+            glyph_height = row - glyph_start
+            if glyph_height < 8 or glyph_height > 22:
+                continue
+            glyph_light = (tape[glyph_start:row] - background - HALO_FLOOR).clip(0)
+            if glyph_light.max() < 80:
+                continue
+            glyph_image = Image.fromarray(glyph_light.clip(0, 255).astype(np.uint8), "RGB")
+            new_size = (
+                max(int(round(glyph_image.width * scale)), 1),
+                max(int(round(glyph_image.height * scale)), 1),
+            )
+            small_glyph = glyph_image.resize(new_size, Image.LANCZOS)
+            stamps.append(np.asarray(small_glyph).astype(float))
+    return stamps
+
+
 # 3. rebuild -------------------------------------------------------------------
 
-def rebuild(original_path, out_path, seed):
+def rebuild(original_path, out_path, seed, root_style):
     rng = random.Random(seed)
 
     # A. read the original and estimate the background color
@@ -215,30 +257,97 @@ def rebuild(original_path, out_path, seed):
             )
             tape_position = tape_end
 
-    # G. roots: mirror the left half's root points in full, so the strands
-    #    keep their shape, keeping only every ROOT_LINE_SPACING-th pixel
-    #    column so they read as the original's thin vertical code bars
+    # G. roots: mirror the left half's root points, then place small copies
+    #    of the original's own characters along the strands, in code columns,
+    #    brighter where the mirrored roots are dense
     root_band = slice(ROOT_TOP_Y, REBUILD_BOTTOM_Y)
     root_brightness = image[root_band].max(axis=-1) / 255.0
     root_alpha = np.where(is_tree[root_band], root_brightness, 0.0)
-    root_layer = np.zeros(image.shape[:2], dtype=float)
-    for source_col in range(SEAM_X - 1, -1, -1):
-        mirrored_x = 2 * SEAM_X - source_col
-        if mirrored_x >= image.shape[1]:
-            continue
-        if (mirrored_x - SEAM_X) % ROOT_LINE_SPACING != 0:
-            continue
-        root_layer[root_band, mirrored_x] = root_alpha[:, source_col]
+    if root_style == "text":
 
-    # H. smear the bars vertically, add the original's glow, add as light
-    smeared = np.zeros_like(root_layer)
-    for shift in range(-ROOT_SMEAR_ROWS, ROOT_SMEAR_ROWS + 1):
-        smeared = np.maximum(smeared, np.roll(root_layer, shift, axis=0) * (1 - abs(shift) / (ROOT_SMEAR_ROWS + 1)))
-    smeared_image = Image.fromarray((smeared.clip(0, 1) * 255).astype(np.uint8), "L")
-    root_glow = np.asarray(smeared_image.filter(ImageFilter.GaussianBlur(2.0))).astype(float) / 255.0
-    root_light = np.clip(ROOT_GAIN * smeared + 1.3 * root_glow, 0, 1)[..., None] * np.array(ROOT_COLOR, dtype=float)
-    #    (only right of the trunk and within the rebuilt rows, so the tree and
-    #    the prompt stay exactly as in the original)
+        # A. mirror the root points into the code half
+        mirrored_roots = np.zeros((root_alpha.shape[0], image.shape[1]), dtype=float)
+        for source_col in range(SEAM_X - 1, -1, -1):
+            mirrored_x = 2 * SEAM_X - source_col
+            if mirrored_x < image.shape[1]:
+                mirrored_roots[:, mirrored_x] = root_alpha[:, source_col]
+
+        # B. smooth the mirrored roots into a density map for placing characters
+        roots_image = Image.fromarray((mirrored_roots.clip(0, 1) * 255).astype(np.uint8), "L")
+        roots_blurred = roots_image.filter(ImageFilter.GaussianBlur(ROOT_DENSITY_BLUR))
+        root_density = np.asarray(roots_blurred).astype(float) / 255.0
+
+        # C. cut single characters out of the original code columns
+        glyph_stamps = cut_glyph_stamps(tapes, background, ROOT_GLYPH_SCALE)
+
+        # sort them into green and white characters (white: red close to green)
+        green_stamps = []
+        white_stamps = []
+        for stamp in glyph_stamps:
+            total_light = stamp.reshape(-1, 3).sum(axis=0)
+            if total_light[0] > 0.6 * total_light[1]:
+                white_stamps.append(stamp)
+            else:
+                green_stamps.append(stamp)
+        if not white_stamps:
+            white_stamps = green_stamps
+
+        # D. one character per cell where the roots are dense enough
+        root_light = np.zeros(image.shape, dtype=float)
+        cell_x = SEAM_X + 4
+        while cell_x < image.shape[1] - ROOT_CELL_WIDTH:
+            cell_y = 0
+            while cell_y < root_density.shape[0] - ROOT_CELL_HEIGHT:
+                cell = root_density[cell_y:cell_y + ROOT_CELL_HEIGHT, cell_x:cell_x + ROOT_CELL_WIDTH]
+                cell_density = float(cell.mean())
+                is_dense_enough = cell_density >= ROOT_MIN_DENSITY
+                keep_chance = min((cell_density - 0.05) / 0.25, 1.0)
+                if is_dense_enough and rng.random() < keep_chance:
+                    if rng.random() < ROOT_WHITE_SHARE:
+                        stamp = rng.choice(white_stamps)
+                    else:
+                        stamp = rng.choice(green_stamps)
+                    stamp_height, stamp_width = stamp.shape[:2]
+                    level = min(0.5 + cell_density / 0.3, 1.3)
+                    stamp_top = ROOT_TOP_Y + cell_y + (ROOT_CELL_HEIGHT - stamp_height) // 2
+                    stamp_left = cell_x + (ROOT_CELL_WIDTH - stamp_width) // 2
+                    stamp_rows = slice(stamp_top, stamp_top + stamp_height)
+                    stamp_cols = slice(stamp_left, stamp_left + stamp_width)
+                    root_light[stamp_rows, stamp_cols] = np.maximum(
+                        root_light[stamp_rows, stamp_cols], stamp * level
+                    )
+                cell_y += ROOT_CELL_HEIGHT
+            cell_x += ROOT_CELL_WIDTH
+
+        # E. add a soft glow around the root characters, like the crown's code
+        root_light_image = Image.fromarray(root_light.clip(0, 255).astype(np.uint8), "RGB")
+        root_glow_image = root_light_image.filter(ImageFilter.GaussianBlur(ROOT_GLOW_RADIUS))
+        root_glow = np.asarray(root_glow_image).astype(float)
+        root_light = root_light + ROOT_GLOW_GAIN * root_glow
+
+    else:
+        # A. roots as bars: mirror the left half's root points in full, so the strands
+        #    keep their shape, keeping only every ROOT_LINE_SPACING-th pixel
+        #    column so they read as the original's thin vertical code bars
+        root_layer = np.zeros(image.shape[:2], dtype=float)
+        for source_col in range(SEAM_X - 1, -1, -1):
+            mirrored_x = 2 * SEAM_X - source_col
+            if mirrored_x >= image.shape[1]:
+                continue
+            if (mirrored_x - SEAM_X) % ROOT_LINE_SPACING != 0:
+                continue
+            root_layer[root_band, mirrored_x] = root_alpha[:, source_col]
+
+        # B. smear the bars vertically, add the original's glow, add as light
+        smeared = np.zeros_like(root_layer)
+        for shift in range(-ROOT_SMEAR_ROWS, ROOT_SMEAR_ROWS + 1):
+            smeared = np.maximum(smeared, np.roll(root_layer, shift, axis=0) * (1 - abs(shift) / (ROOT_SMEAR_ROWS + 1)))
+        smeared_image = Image.fromarray((smeared.clip(0, 1) * 255).astype(np.uint8), "L")
+        root_glow = np.asarray(smeared_image.filter(ImageFilter.GaussianBlur(2.0))).astype(float) / 255.0
+        root_light = np.clip(ROOT_GAIN * smeared + 1.3 * root_glow, 0, 1)[..., None] * np.array(ROOT_COLOR, dtype=float)
+
+    # H. add the roots as light, only right of the trunk and within the
+    #    rebuilt rows, so the tree and the prompt stay exactly as in the original
     code_rows = slice(CODE_TOP_Y, REBUILD_BOTTOM_Y)
     code_cols = slice(SEAM_X + 1, None)
     rebuilt[code_rows, code_cols] = np.maximum(
@@ -258,5 +367,6 @@ if __name__ == "__main__":
     parser.add_argument("original_png")
     parser.add_argument("out_png")
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--roots", choices=["text", "bars"], default="text")
     arguments = parser.parse_args()
-    rebuild(arguments.original_png, arguments.out_png, arguments.seed)
+    rebuild(arguments.original_png, arguments.out_png, arguments.seed, arguments.roots)
