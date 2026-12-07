@@ -45,6 +45,12 @@ WISPY_FONT_SIZE = 19
 WISPY_CODE_COLOR = (60, 255, 100)
 WISPY_TRUNK_COLOR = (60, 225, 185)
 WISPY_HEAD_COLOR = (215, 228, 222)
+ROOT_BAND_ABOVE = 70         # rows above the ground line that count as roots and shrubs
+ROOT_FONT_SIZE = 8
+ROOT_SAMPLE_SHARE = 0.09     # share of mirrored root points drawn as dashes
+RAIN_STOP_ABOVE_GROUND = 30  # rain columns end this far above the ground line
+BLEND_LEFT = 80              # pixels left of the seam where the tree starts turning green
+BLEND_RIGHT = 150            # pixels right of the seam where the code is fully green
 CODE_COLOR = (46, 230, 120)
 HEAD_COLOR = (215, 255, 232)
 GLYPHS = "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ0123456789"
@@ -56,6 +62,27 @@ CODE_FONT = "'MS Gothic', 'Yu Gothic', monospace"   # one font for every code ch
 
 def rgb_text(color):
     return "rgb({},{},{})".format(*color)
+
+
+def seam_blend_weight(distance_from_seam):
+    """Share of code green at a distance from the seam (negative = tree side).
+
+    Rises smoothly from 0 at BLEND_LEFT pixels left of the seam to 1 at
+    BLEND_RIGHT pixels right of it, so the color turns from the tree's teal
+    to the code's green gradually across the center instead of at the trunk.
+    """
+    share = (distance_from_seam + BLEND_LEFT) / (BLEND_LEFT + BLEND_RIGHT)
+    share = np.clip(share, 0.0, 1.0)
+    return share * share * (3 - 2 * share)
+
+
+def seam_color(distance_from_seam):
+    """Color of a code character at a distance right of the seam."""
+    weight = float(seam_blend_weight(distance_from_seam))
+    return tuple(
+        int(teal + (green - teal) * weight)
+        for teal, green in zip(WISPY_TRUNK_COLOR, WISPY_CODE_COLOR)
+    )
 
 
 def extract_tree_layer(source_rgb):
@@ -80,6 +107,14 @@ def extract_tree_layer(source_rgb):
     # color with the background removed: divide by alpha where it is nonzero
     safe_alpha = np.where(alpha > 0, alpha, 1.0)
     unmixed = np.clip(source_rgb / 255.0 / safe_alpha[..., None], 0, 1)
+
+    # shift the tree's color toward the code green as it nears the seam
+    column_distance = np.arange(source_rgb.shape[1]) - SEAM_X_SOURCE
+    blend_weight = seam_blend_weight(column_distance)[None, :, None]
+    code_green = np.array(WISPY_CODE_COLOR, dtype=float) / 255.0
+    tree_peak = unmixed.max(axis=-1, keepdims=True)
+    green_at_tree_brightness = code_green / code_green.max() * tree_peak
+    unmixed = unmixed + (green_at_tree_brightness - unmixed) * blend_weight
 
     layer_rgba = np.zeros(source_rgb.shape[:2] + (4,), dtype=np.uint8)
     layer_rgba[..., :3] = (unmixed * 255).astype(np.uint8)
@@ -107,12 +142,13 @@ def build_wispy_code(alpha_crop, top, seam_x, rng):
     column tops step down along the outline of the tree. Below that, the
     column breaks into separate streams with gaps. Within a stream the
     characters brighten toward its lower end, which sometimes ends in a pale
-    white character. Thin light streaks run along some streams, and the ground
-    is a row of short glowing bars.
+    white character. Thin light streaks run along some streams. The roots and
+    ground are the point cloud's root points, mirrored and drawn as short
+    glowing dashes with a few small characters.
 
     Returns a dict of SVG element lists: trunk, code, heads, streaks, ground.
     """
-    elements = {"trunk": [], "code": [], "heads": [], "streaks": [], "ground": []}
+    elements = {"trunk": [], "code": [], "heads": [], "streaks": [], "ground": [], "ground_dashes": []}
 
     # A. outer edge of the tree in each row, as a distance from the seam,
     #    smoothed so single stray points do not set the outline
@@ -128,7 +164,6 @@ def build_wispy_code(alpha_crop, top, seam_x, rng):
     lowest_start = int(n_rows * 0.8)
     ground_row = lowest_start + int(np.argmax(rows_per_count[lowest_start:]))
     ground_y = top + ground_row
-    ground_extent = edge_distance[ground_row - 25:ground_row + 25].max()
 
     # C. one rain column every WISPY_SPACING pixels out from the seam
     n_columns = int(edge_distance.max() // WISPY_SPACING) + 1
@@ -144,11 +179,11 @@ def build_wispy_code(alpha_crop, top, seam_x, rng):
 
         # D. break the column into streams separated by gaps
         glyph_y = column_top_y + WISPY_LINE
-        while glyph_y < ground_y - 12:
+        while glyph_y < ground_y - RAIN_STOP_ABOVE_GROUND:
             stream_length = rng.randint(3, 13)
             stream_glyph_ys = []
             for _ in range(stream_length):
-                if glyph_y >= ground_y - 12:
+                if glyph_y >= ground_y - RAIN_STOP_ABOVE_GROUND:
                     break
                 stream_glyph_ys.append(glyph_y)
                 glyph_y += WISPY_LINE
@@ -169,8 +204,8 @@ def build_wispy_code(alpha_crop, top, seam_x, rng):
                 opacity = stream_level * (0.35 + 0.65 * along ** 1.3)
                 target = "trunk" if is_trunk else "code"
                 elements[target].append(
-                    '<text x="{:.1f}" y="{:.1f}" fill-opacity="{:.2f}">{}</text>'.format(
-                        column_x, stream_glyph_y, opacity, glyph
+                    '<text x="{:.1f}" y="{:.1f}" fill="{}" fill-opacity="{:.2f}">{}</text>'.format(
+                        column_x, stream_glyph_y, rgb_text(seam_color(distance)), opacity, glyph
                     )
                 )
 
@@ -179,8 +214,9 @@ def build_wispy_code(alpha_crop, top, seam_x, rng):
                 streak_top = stream_glyph_ys[0] - WISPY_LINE * 0.9
                 streak_height = stream_glyph_ys[-1] - streak_top
                 elements["streaks"].append(
-                    '<rect x="{:.1f}" y="{:.1f}" width="1.4" height="{:.1f}" fill-opacity="{:.2f}"/>'.format(
-                        column_x - 0.7, streak_top, streak_height, 0.06 + 0.1 * stream_level
+                    '<rect x="{:.1f}" y="{:.1f}" width="1.4" height="{:.1f}" fill="{}" fill-opacity="{:.2f}"/>'.format(
+                        column_x - 0.7, streak_top, streak_height, rgb_text(seam_color(distance)),
+                        0.06 + 0.1 * stream_level
                     )
                 )
 
@@ -193,26 +229,40 @@ def build_wispy_code(alpha_crop, top, seam_x, rng):
             between_x = column_x - WISPY_SPACING / 2
             streak_top = rng.uniform(column_top_y, ground_y - 60)
             elements["streaks"].append(
-                '<rect x="{:.1f}" y="{:.1f}" width="1.2" height="{:.1f}" fill-opacity="{:.2f}"/>'.format(
-                    between_x, streak_top, rng.uniform(20, 70), rng.uniform(0.15, 0.35)
+                '<rect x="{:.1f}" y="{:.1f}" width="1.2" height="{:.1f}" fill="{}" fill-opacity="{:.2f}"/>'.format(
+                    between_x, streak_top, rng.uniform(20, 70),
+                    rgb_text(seam_color(between_x - seam_x)), rng.uniform(0.15, 0.35)
                 )
             )
 
-    # I. ground: a row of short glowing bars and a faint line under them
-    bar_x = seam_x + 6
-    while bar_x < seam_x + ground_extent:
-        bar_height = rng.uniform(5, 15)
-        elements["ground"].append(
-            '<rect x="{:.1f}" y="{:.1f}" width="{:.1f}" height="{:.1f}" fill-opacity="{:.2f}"/>'.format(
-                bar_x, ground_y - bar_height, rng.uniform(1.5, 4.5), bar_height, rng.uniform(0.45, 1.0)
+    # I. roots and ground: mirror the point cloud's root points and draw each
+    #    sampled point as a short glowing vertical dash, so the strands keep
+    #    their shape; a few small characters sit on the densest strands
+    root_top_row = max(ground_row - ROOT_BAND_ABOVE, 0)
+    root_alpha = alpha_crop[root_top_row:, ::-1]
+    root_rows, root_cols = np.nonzero(root_alpha > 0.15)
+    for point_i in range(len(root_rows)):
+        if rng.random() > ROOT_SAMPLE_SHARE:
+            continue
+        point_row = root_rows[point_i]
+        point_col = root_cols[point_i]
+        point_alpha = float(root_alpha[point_row, point_col])
+        dash_x = seam_x + point_col
+        dash_y = top + root_top_row + point_row
+        dash_color = rgb_text(seam_color(point_col))
+        if point_alpha > 0.6 and rng.random() < 0.08:
+            elements["ground"].append(
+                '<text x="{:.1f}" y="{:.1f}" fill="{}" fill-opacity="{:.2f}">{}</text>'.format(
+                    dash_x, dash_y + 3, dash_color, point_alpha, rng.choice(GLYPHS)
+                )
+            )
+            continue
+        dash_height = rng.uniform(1.8, 4.5)
+        elements["ground_dashes"].append(
+            '<rect x="{:.1f}" y="{:.1f}" width="1.1" height="{:.1f}" fill="{}" fill-opacity="{:.2f}"/>'.format(
+                dash_x, dash_y - dash_height / 2, dash_height, dash_color, 0.2 + 0.65 * point_alpha
             )
         )
-        bar_x += rng.uniform(5, 11)
-    elements["ground"].append(
-        '<rect x="{:.1f}" y="{:.1f}" width="{:.1f}" height="1.5" fill-opacity="0.6"/>'.format(
-            seam_x, ground_y, ground_extent
-        )
-    )
     return elements
 
 
@@ -338,6 +388,15 @@ def build_svg(source_path, seed, transparent, style):
         group_open = '<g font-family="{}" font-size="{}" font-weight="700" text-anchor="middle" fill="{}" filter="url(#streak)">'
         parts.append('<g fill="{}" filter="url(#streak)">'.format(rgb_text(WISPY_CODE_COLOR)))
         parts.extend(wispy["streaks"])
+        parts.append("</g>")
+        parts.append('<g filter="url(#softglow)">')
+        parts.extend(wispy["ground_dashes"])
+        parts.append("</g>")
+        parts.append(
+            '<g font-family="{}" font-size="{}" font-weight="700" text-anchor="middle" fill="{}" filter="url(#softglow)">'.format(
+                CODE_FONT, ROOT_FONT_SIZE, rgb_text(WISPY_CODE_COLOR)
+            )
+        )
         parts.extend(wispy["ground"])
         parts.append("</g>")
         parts.append(group_open.format(CODE_FONT, WISPY_FONT_SIZE, rgb_text(WISPY_TRUNK_COLOR)))
