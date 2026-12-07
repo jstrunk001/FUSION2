@@ -1,0 +1,2 @@
+"file","version","base_name","version_suffix","exist","id","date","npad","pad","markerVS","markerDT","sep","note"
+"tests/R/output/gridmetrics_gdal_codecs_lerc_bands.csv","tests/R/output/gridmetrics_gdal_codecs_lerc_bands.csv/gridmetrics_gdal_codecs_lerc_bands_VS001_20261207101548.csv","gridmetrics_gdal_codecs_lerc_bands.csv","/_VS001_20261207101548",FALSE,1,"20261207101548",3,"0","VS","","_","band-by-band differences between the 1/32 ft LERC copy and the original, DSM tiles 8099 and 5160"
