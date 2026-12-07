@@ -18,6 +18,12 @@
 | z_​band: every kept point satisfies the filter | pass | 0 | 0 violations |
 | z_​band: coordinate system kept | pass | present | present |
 | z_​band: withheld points dropped | pass | 0 | 0 |
+| filterdata /​zmult /​zshift: exits with status 0 | pass | 0 | 0 |
+| /​zmult /​zshift: output readable | pass | ok | ok |
+| /​zmult /​zshift: kept count within 3 points of R (points on the band... | pass | 11893 | 11893 |
+| /​zmult /​zshift: written elevations are the converted values | pass | -19.802 | -19.804 |
+| /​zmult /​zshift: every kept elevation is inside the band given in me... | pass | -22.88,​ -16.79 | -22.886,​ -16.790 |
+| /​zmult /​zshift: X is not changed | pass | 1023863.5 | 1023863.5 |
 
 : Automated checks on the example run of `filterdata`. {#tbl-checks-filterdata}
 

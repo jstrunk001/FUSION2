@@ -14,5 +14,13 @@ filterdata data/raw/lidar/TC_1372_forest200ft.laz ^
     /output:out/filterdata/z_band.las ^
     /minz:253 ^
     /maxz:273
+
+REM filterdata /zmult /zshift
+filterdata data/raw/lidar/TC_1372_forest200ft.laz ^
+    /output:out/zmult/filterdata_meters.las ^
+    /zmult:0.3048 ^
+    /zshift:-100 ^
+    /minz:-22.8856 ^
+    /maxz:-16.7896
 ```
 

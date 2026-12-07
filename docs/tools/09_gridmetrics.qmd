@@ -206,12 +206,134 @@ the same pixel centres, the same ground raster sampled at each one, and
 the heights grouped into the same 20 m cells. @tbl-checks-gridmetrics-surface
 confirms that both grids cover the input raster with 25 x 25 cells, that
 every cell holds the same number of pixels as in R, and that maximum and
-mean height match R in every cell. They match within 0.01 m when the
-ground is interpolated, and exactly for the canopy height model. The
+mean height match R in every cell. Height rounding
+(@sec-gridmetrics-rounding) moves each height by up to 1 cm, so they
+match within 1 cm for the canopy height model, and within 2 cm when the
+ground is also interpolated, by `gridmetrics` and by R separately. The
 check also confirms that the `/profile` table lists every part of the
 run and that the parts add up to the total.
 
 {{< include ../examples/fragments/gridmetrics_surface_checks.md >}}
+
+## Running faster on surface rasters {#sec-gridmetrics-speed}
+
+### What it does
+
+Three features make `gridmetrics` faster on surface rasters. Two of them
+never change a result. The third, reading compressed GeoTIFFs, changes
+results only when the compression itself loses data.
+
+- **Several threads on one raster (`/threads`).** For a single raster,
+  the pixels of each block of rows are split among threads, each working
+  on its own columns of output cells. Every height lands in the same cell
+  in the same order as on one thread, so the output does not depend on the
+  thread count. GDAL also decompresses the raster on the same number of
+  threads, unless the `GDAL_NUM_THREADS` environment variable is already
+  set. The default is 4. In batch mode, `/threads` is instead the number
+  of tiles processed at once (@sec-gridmetrics-batch).
+- **Reading only part of the ground model.** A ground model is often a
+  large raster, or a virtual raster joining many ground tiles, of which
+  one input tile needs only a small part. `gridmetrics` reads only the
+  block under the output grid, plus one output cell and two ground cells
+  on every side, and prints its size ("Reading 696 x 697 of the ground
+  raster's 13374 x 13374 cells"). A ground value outside the block is read
+  from the file when needed, so every value is the same as with the whole
+  ground model in memory. Single-file point-cloud runs read the ground
+  model the same way.
+- **Compressed GeoTIFFs.** FUSION2's GDAL reads GeoTIFFs compressed with
+  DEFLATE (through the faster libdeflate decoder), LZW, ZSTD, and LERC.
+  DEFLATE, LZW, and ZSTD are lossless, so a compressed copy gives exactly
+  the same metrics as the original. LERC with a maximum error above zero
+  is lossy: it moves each pixel by up to that error.
+
+On full-size inputs, at 4 threads a 10,000 ft NAIP-CHM tile took 0.77 s,
+against 1.94 s on one thread. Reading only part of a large ground model
+cut a 10,000 ft NAIP3D DSM tile from 1.9 to 5.4 s down to 1.1 to 1.7 s.
+The example below uses the 500 x 500 m Grays Harbor surface from
+@sec-gridmetrics-surface, which is too small to show the time saved. It
+shows instead that the results stay the same, which part of the ground
+model is read, and what LERC compression changes.
+
+### Example commands
+
+{{< include ../examples/fragments/gridmetrics_speed_commands.md >}}
+
+### Options used
+
+| Option | Value | What it does |
+|:--------|:--------------------|:-------------------------|
+| (first input) | `naip3d_dsm.tif`, `naip3d_dsm_block.tif`, `naip3d_dsm_zstd.tif`, `naip3d_dsm_lerc.tif` | The full surface; a 200 x 200 m block of it, cut in R so its 20 m cells line up with the full run's; and ZSTD and LERC copies of the full surface, written in R. |
+| (second input) | `usgs_lidar_dtm.tif` | The ground raster, 500 x 500 cells of about 1 m. |
+| `/threads` | `1`, `16` | Threads sharing the raster's pixels. Left out, as in @sec-gridmetrics-surface, it is 4. |
+| `/cellsize`, `/minht` | `20`, `2` | As in @sec-gridmetrics-surface. |
+
+: Options used in the faster-running example. {#tbl-options-gridmetrics-speed}
+
+The ZSTD copy uses the floating-point predictor (`PREDICTOR=3`), which
+makes a height raster compress better. The LERC copy allows 1 cm of error
+per pixel (`MAX_Z_ERROR=0.01`).
+
+### Outputs
+
+The outputs are those of @sec-gridmetrics-surface, one set per run. When
+a ground raster is given, the console output also reports the size of the
+block of the ground raster that was read.
+
+### Results
+
+@fig-gridmetrics-speed-window shows the part of the ground model read
+for the 200 x 200 m block: the block plus 20 m and two ground cells on
+every side, under a quarter of the ground raster's cells. On a
+10,000 ft DSM tile with a ground model joining several large ground
+tiles, the part read is a far smaller fraction of the whole.
+
+{{< include ../examples/fragments/gridmetrics_speed_figures.md >}}
+
+@fig-gridmetrics-speed-lerc shows why LERC with a maximum error is not
+suited to data that feed these metrics. Its file is about half the size of
+the lossless ZSTD copy, but each height percentile changes in a third or
+more of the cells, by up to tens of centimetres, because the moved pixels
+change places in each cell's order of heights. `elev_mode` changes by
+metres in some cells, and the cover above the mode by tens of percentage
+points, because a pixel moved by less than
+1 cm can cross the edge of a 0.5 m height bin and change which bin holds
+the most pixels. Height rounding cannot do this: it moves heights only
+within their own 2 cm step, and every 0.5 m bin is a whole number of
+steps.
+
+### Choosing processes, threads, and compression for many tiles
+
+When many tiles are run as separate processes at once (@sec-many-tiles),
+the threads of each process add up. On a workstation with 48 cores (96
+logical processors), with
+the input files already in memory, the fastest combinations were 24
+processes at 4 threads each for NAIP3D DSM tiles with a ground model
+(3.9 tiles per second, against 2.9 with 48 single-thread processes) and
+48 processes at 2 threads for NAIP-CHM tiles (10.7 against 9.2). Read from
+a RAID array, DSM tiles were limited by the array from about 16 processes
+on, so more processes did not help.
+
+- Store surface and canopy height rasters with a lossless compression:
+  ZSTD with the floating-point predictor for floating-point heights,
+  DEFLATE or ZSTD for whole-number heights. Fewer bytes per tile means
+  faster reading when the disk is the limit.
+- Do not use LERC with a maximum error above zero, or any other lossy
+  compression, for rasters that feed `gridmetrics`.
+- Run tiles in map order, so neighboring tiles find the same ground tiles
+  already in the operating system's file cache.
+
+### Checks
+
+@tbl-checks-gridmetrics-speed confirms that the runs at 1 and 16 threads
+and the run on the ZSTD copy match the default run of
+@sec-gridmetrics-surface in every band and every table value. It also
+confirms that the size of the ground block reported for the
+200 x 200 m block matches the rule above and is smaller than the ground
+raster, and that the block's metrics equal the full run's in the same
+cells. For LERC, it confirms that no pixel moved by more than 1 cm and
+that the file is smaller than the ZSTD copy.
+
+{{< include ../examples/fragments/gridmetrics_speed_checks.md >}}
 
 ## Batch mode on a folder of tiles {#sec-gridmetrics-batch}
 

@@ -7,6 +7,18 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+- `gridmetrics` reads only the part of the ground raster under the input
+  (its extent plus one cell size and two ground cells on every side)
+  instead of the whole file. A ground model that is a VRT of several DTM
+  tiles is mostly outside one input tile: a NAIP3D DSM tile now reads
+  about 696 x 697 ground cells instead of up to 13,374 x 13,374. A lookup
+  outside that part reads its cell from the file, so the output is
+  identical to the bit (12 cases, point clouds and DSM tiles, at 1 and 8
+  threads). One DSM tile took 1.1 to 1.7 s instead of 1.9 to 5.4 s (8
+  threads, files in memory), and reading new DSM tiles from a RAID array
+  with 16 processes, 1.65 tiles per second instead of 1.04.
+  `GDALRaster::SetCacheWindow` and `SetCacheWindowForExtent` hold this
+  block; the bilinear samplers read from it.
 - The tools read GeoTIFFs compressed with ZSTD or LERC (GDAL and libtiff
   are now built with both), and decode DEFLATE with libdeflate. On the
   NAIP-CHM files as stored (DEFLATE), `gridmetrics`' read stage took 0.70 s
