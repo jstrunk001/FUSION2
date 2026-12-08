@@ -3,6 +3,9 @@
 Usage:
     python make_fusion2_logo_white.py <dark_logo.png> <out.png>
 
+The dark logo is docs/assets/fusion2_logo_dark.png. The white output is the
+default logo, docs/assets/fusion2_logo.png, used by the README and the manual.
+
 The dark logo is light drawn on a near-black background. Each pixel's
 brightness above the background is read as how much ink covers that pixel.
 The color under that ink is darkened so it stays readable on white: bright
