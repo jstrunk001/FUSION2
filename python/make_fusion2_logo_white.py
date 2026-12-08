@@ -20,6 +20,9 @@ BACKGROUND_RGB = np.array([4.0, 6.0, 8.0])   # the dark logo's background color
 INK_FLOOR = 0.05          # light below this is glow haze and is dropped
 INK_FULL = 0.65           # light at or above this is solid ink
 INK_GAMMA = 0.8           # below 1 keeps thin points visible
+PROMPT_TOP_Y = 900        # rows from here down hold the "fusion2 >" prompt and cursor
+PROMPT_INK_FLOOR = 0.30   # the prompt's glow is wide, so its haze cutoff is higher
+PROMPT_INK_FULL = 0.55    # and its edges go to solid ink quickly, for crisp letters
 VALUE_SATURATED = 0.45    # brightness of fully saturated ink (greens, teals)
 VALUE_GRAY = 0.13         # brightness of gray or white ink (text, white glyphs)
 SATURATION_BOOST = 1.15   # saturation multiplier, so darkened colors stay vivid
@@ -77,7 +80,11 @@ def make_white_version(dark_path, out_path):
 
     # 3. read ink coverage from the brightest channel
     light_peak_only = light_rgb.max(axis=-1)
-    light_rescaled = np.clip((light_peak_only - INK_FLOOR) / (INK_FULL - INK_FLOOR), 0, 1)
+    ink_floor = np.full(light_peak_only.shape, INK_FLOOR)
+    ink_full = np.full(light_peak_only.shape, INK_FULL)
+    ink_floor[PROMPT_TOP_Y:, :] = PROMPT_INK_FLOOR
+    ink_full[PROMPT_TOP_Y:, :] = PROMPT_INK_FULL
+    light_rescaled = np.clip((light_peak_only - ink_floor) / (ink_full - ink_floor), 0, 1)
     ink_coverage = light_rescaled ** INK_GAMMA
 
     # 4. find the full-strength color under the ink
