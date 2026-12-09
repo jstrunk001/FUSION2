@@ -63,12 +63,11 @@ README's "Distributing built tools" section.
   heights, so only about one row of cells' heights is held in memory.
 - Single-file `gridmetrics` writes the `/surfstats`, `/strataraster`, and
   `/rgbstrata` bands again; they were computed but not written.
-- The CUDA GPU code and `/gpu` are removed from `canopymodel`,
-  `gridmetrics`, and `pipeline`, and the standard build is MSVC with
-  static vcpkg libraries, CPU only. On the NAIP3D and NAIP-CHM benchmarks
-  `/gpu` was no faster than the CPU path once heights are rounded, and
-  many files run in parallel on the CPU outpace one shared GPU. The GPU
-  code is kept on the `gpu-cuda` branch.
+- The tools run on the CPU only. A CUDA GPU version of `canopymodel`
+  and `gridmetrics` was no faster than the CPU on the NAIP3D and
+  NAIP-CHM benchmarks once heights are rounded, and many files run in
+  parallel on the CPU outpace one shared GPU. That code is kept on the
+  `gpu-cuda` branch and is not part of the release.
 - Release tools are built with Microsoft's C++ compiler (MSVC) and static
   GDAL, PROJ, and LASzip from vcpkg (`x64-windows-static`), so each exe
   is self-contained. Without Visual Studio or vcpkg, `build.ps1` falls
