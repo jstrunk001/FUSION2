@@ -81,6 +81,11 @@ if(MSVC)
     else()
         set(LASZIP_BASE_LIBRARY ${LASZIP_RELEASE_LIBRARY})
     endif()
+    # laszip_api.h includes <laszip_common.h> without the laszip/ folder, so
+    # vcpkg's include/laszip folder is searched too. Without this line the
+    # build found the header only in deps/laszip_minimal, which a fresh clone
+    # does not have.
+    include_directories("${VCPKG_TRIPLET_DIR}/include/laszip")
 else()
     find_library(LASZIP_BASE_LIBRARY NAMES laszip3 PATHS "${LASZIP_MINIMAL_DIR}/lib" NO_DEFAULT_PATH)
     if(NOT LASZIP_BASE_LIBRARY)
