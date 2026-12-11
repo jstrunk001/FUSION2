@@ -39,6 +39,8 @@
 #include <thread>
 #include <atomic>
 #include <exception>
+#include <mutex>
+#include <unordered_map>
 
 #include "cpl_conv.h"
 
@@ -276,6 +278,1111 @@ static bool ForEachTilePixel(const std::string& rasterPath, const fusion::batch:
     return !pixelReader.HadReadError();
 }
 
+// Appends all accumulated point values and counts from src into dst.
+// Used when two or more input files contribute points to the same grid cell.
+static void MergeCellAccumulator(CellAccumulator& dst, CellAccumulator&& src,
+                                 size_t numStrataBuckets, size_t numIntStrataBuckets) {
+    if (src.totalReturns == 0) return;
+
+    // 1. merge scalar counts
+    dst.totalReturns += src.totalReturns;
+    dst.firstReturns += src.firstReturns;
+    dst.returnsAboveGround += src.returnsAboveGround;
+    dst.returnsAboveMinHt += src.returnsAboveMinHt;
+    dst.returnsAboveHeightCut += src.returnsAboveHeightCut;
+    dst.returnsAboveMean += src.returnsAboveMean;
+    dst.returnsAboveMode += src.returnsAboveMode;
+    for (size_t k = 0; k < dst.returnNumberCounts.size(); ++k) {
+        dst.returnNumberCounts[k] += src.returnNumberCounts[k];
+    }
+
+    // 2. merge per-point vectors (move directly when dst is still empty)
+    auto appendVec = [](auto& to, auto&& from) {
+        if (from.empty()) return;
+        if (to.empty()) {
+            to = std::move(from);
+        } else {
+            to.insert(to.end(), from.begin(), from.end());
+        }
+    };
+    appendVec(dst.elevations, std::move(src.elevations));
+    appendVec(dst.intensities, std::move(src.intensities));
+    appendVec(dst.cellPoints, std::move(src.cellPoints));
+
+    // 3. merge optional strata and spectral containers
+    if (!src.extras) return;
+    if (!dst.extras) {
+        dst.extras = std::move(src.extras);
+        return;
+    }
+
+    auto& dstEx = dst.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
+    auto& srcEx = *src.extras;
+    for (size_t s = 0; s < srcEx.strataElevations.size() && s < dstEx.strataElevations.size(); ++s) {
+        appendVec(dstEx.strataElevations[s], std::move(srcEx.strataElevations[s]));
+    }
+    for (size_t s = 0; s < srcEx.strataIntensities.size() && s < dstEx.strataIntensities.size(); ++s) {
+        appendVec(dstEx.strataIntensities[s], std::move(srcEx.strataIntensities[s]));
+    }
+    for (auto& [prefix, vals] : srcEx.spectralValues) {
+        appendVec(dstEx.spectralValues[prefix], std::move(vals));
+    }
+    for (auto& [prefix, buckets] : srcEx.strataSpectralValues) {
+        auto& dstBuckets = dstEx.strataSpectralValues[prefix];
+        if (dstBuckets.size() < buckets.size()) {
+            dstBuckets.resize(buckets.size());
+        }
+        for (size_t s = 0; s < buckets.size(); ++s) {
+            appendVec(dstBuckets[s], std::move(buckets[s]));
+        }
+    }
+}
+
+// Finds the global grid cell (col, row) for point (x, y), matching
+// TileCellForPoint's edge conventions: points on the project's outer right
+// or bottom edges clamp into the last column or row.
+static bool GlobalCellForPoint(double x, double y, const fusion::batch::TileGridSpec& spec,
+                               int cols, int rows, int& col, int& row) {
+    if (x < spec.minX || x > spec.maxX || y < spec.minY || y > spec.maxY) {
+        return false;
+    }
+    int colFound = static_cast<int>(std::floor((x - spec.minX) / spec.resolution));
+    int rowFound = static_cast<int>(std::floor((spec.maxY - y) / spec.resolution));
+    if (colFound < 0 || rowFound < 0) {
+        return false;
+    }
+    if (colFound >= cols) colFound = cols - 1;
+    if (rowFound >= rows) rowFound = rows - 1;
+    col = colFound;
+    row = rowFound;
+    return true;
+}
+
+// File-driven parallel mode for point-cloud directories: each worker thread
+// reads one LAS/LAZ file once into a private grid sized to that file's cells.
+// Cells covered by a single file are computed immediately with no locks; cells
+// covered by multiple files are merged in deterministic file-index order and
+// computed as soon as their last covering file finishes.
+// Returns 0 on success, 1 on error, or -1 if the global output grid exceeds
+// the 32 GB memory cap (signaling the caller to fall back to BatchPipeline).
+static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
+                                    const std::filesystem::path& inputDir,
+                                    const std::filesystem::path& outDir,
+                                    const fusion::batch::TileGridSpec& gridSpec,
+                                    const fusion::batch::PipelineJobOptions& opts,
+                                    const fusion::lidar::PointFilter& pointFilter,
+                                    const fusion::metrics::HeightRounding& heightRounding,
+                                    const std::string& commandLine) {
+    auto tTotal0 = std::chrono::steady_clock::now();
+    bool enableProfile = parser.HasFlag("profile");
+    bool explicitTileSize = parser.WasExplicit("tilesize");
+    double res = gridSpec.resolution;
+
+    int globalCols = static_cast<int>(std::ceil((gridSpec.maxX - gridSpec.minX) / res));
+    int globalRows = static_cast<int>(std::ceil((gridSpec.maxY - gridSpec.minY) / res));
+    if (globalCols <= 0) globalCols = 1;
+    if (globalRows <= 0) globalRows = 1;
+    size_t numCells = static_cast<size_t>(globalCols) * static_cast<size_t>(globalRows);
+
+    // 1. parse metric options and compute output band count for the 32 GB cap
+    double outlierMin = -99999.0, outlierMax = 99999.0;
+    bool hasOutlier = false;
+    if (!opts.outlier.empty()) {
+        auto vals = ParseFloatList(opts.outlier);
+        if (vals.size() >= 2) {
+            outlierMin = vals[0];
+            outlierMax = vals[1];
+            hasOutlier = true;
+        }
+    }
+
+    fusion::metrics::SpectralChannelSelection spectralSelection;
+    if (!opts.rgb.empty()) {
+        spectralSelection = fusion::metrics::ParseSpectralChannels(opts.rgb, opts.pointFormat);
+    }
+
+    std::vector<double> strata = !opts.strata.empty() ? ParseFloatList(opts.strata) : std::vector<double>{};
+    std::vector<double> intStrata = !opts.intStrata.empty() ? ParseFloatList(opts.intStrata) : strata;
+    size_t numStrataBuckets = strata.empty() ? 0 : strata.size() + 1;
+    size_t numIntStrataBuckets = (intStrata.empty() || opts.noIntensity) ? 0 : intStrata.size() + 1;
+    bool wantTable = !opts.outputTablePath.empty();
+    bool needHeightStrataSummary = (opts.enableStrataRaster || wantTable) && (numStrataBuckets > 0);
+    bool needIntStrataSummary = (opts.enableStrataRaster || wantTable) && (numIntStrataBuckets > 0);
+    bool needRgbStrataSummary = opts.enableRgbStrata && wantTable && (numStrataBuckets > 0) && !spectralSelection.channels.empty();
+
+    std::vector<std::string> elevColNames = fusion::metrics::PointStatBundleColumnNames("ht_");
+    std::vector<std::string> intColNames = fusion::metrics::PointStatBundleColumnNames("int_");
+    std::vector<std::string> expNames = opts.enableExp ? fusion::metrics::GetExperimentalMetricsNames() : std::vector<std::string>{};
+
+    size_t totalFloatBands = elevColNames.size() + 1 + 2 + 9 + 6; // ht_*, profile_area, cover, density, r1..r9, 6 cover variants
+    if (!opts.noIntensity) totalFloatBands += intColNames.size();
+    totalFloatBands += spectralSelection.channels.size() * elevColNames.size();
+    if (opts.enableSurfStats) totalFloatBands += 4; // surfSourceMax/Mean + areaRatio/roughness
+    if (needHeightStrataSummary) totalFloatBands += numStrataBuckets * (opts.enableStrataRaster ? 7 : 6);
+    if (needIntStrataSummary) totalFloatBands += numIntStrataBuckets * 6;
+    if (needRgbStrataSummary) totalFloatBands += spectralSelection.channels.size() * numStrataBuckets * 4;
+    if (opts.enableExp) totalFloatBands += expNames.size();
+    if (wantTable) totalFloatBands += 2; // totalReturns + firstReturns
+
+    constexpr uint64_t kMaxOutputBandBytes = 32ULL * 1024ULL * 1024ULL * 1024ULL;
+    uint64_t estimatedBandBytes = static_cast<uint64_t>(numCells) * static_cast<uint64_t>(totalFloatBands) * sizeof(float);
+    if (estimatedBandBytes > kMaxOutputBandBytes) {
+        double estimatedGB = static_cast<double>(estimatedBandBytes) / (1024.0 * 1024.0 * 1024.0);
+        std::cout << "[GridMetrics] Global output grid (" << globalCols << "x" << globalRows << " cells, "
+                  << totalFloatBands << " bands, ~" << std::fixed << std::setprecision(1) << estimatedGB
+                  << " GB) exceeds 32.0 GB limit -- falling back to tiled batch mode.\n";
+        return -1;
+    }
+
+    // 2. scan input files, filter to project extent, and compute each file's padded cell box
+    std::vector<fusion::batch::InputFileInfo> allFiles = fusion::batch::ScanInputFiles(inputDir);
+    struct ActiveFile {
+        size_t fileIndex{0}; // original ScanInputFiles order, for deterministic overlap merging
+        fusion::batch::InputFileInfo info;
+        int c0{0}, c1{0}, r0{0}, r1{0};
+        double centerX{0.0}, centerY{0.0};
+    };
+    std::vector<ActiveFile> workQueue;
+    double sumFileHeight = 0.0;
+    for (size_t fi = 0; fi < allFiles.size(); ++fi) {
+        const auto& f = allFiles[fi];
+        if (f.maxX < gridSpec.minX || f.minX > gridSpec.maxX ||
+            f.maxY < gridSpec.minY || f.minY > gridSpec.maxY) {
+            continue;
+        }
+        double clampedMinX = (std::max)(f.minX, gridSpec.minX);
+        double clampedMaxX = (std::min)(f.maxX, gridSpec.maxX);
+        double clampedMinY = (std::max)(f.minY, gridSpec.minY);
+        double clampedMaxY = (std::min)(f.maxY, gridSpec.maxY);
+
+        // Pad by 1 cell on every side so points sitting on a file's right/bottom
+        // edge (or shifted by floating-point rounding) always land inside the
+        // file's declared cell box.
+        int c0 = (std::max)(0, static_cast<int>(std::floor((clampedMinX - gridSpec.minX) / res)) - 1);
+        int c1 = (std::min)(globalCols - 1, static_cast<int>(std::floor((clampedMaxX - gridSpec.minX) / res)) + 1);
+        int r0 = (std::max)(0, static_cast<int>(std::floor((gridSpec.maxY - clampedMaxY) / res)) - 1);
+        int r1 = (std::min)(globalRows - 1, static_cast<int>(std::floor((gridSpec.maxY - clampedMinY) / res)) + 1);
+
+        ActiveFile af;
+        af.fileIndex = fi;
+        af.info = f;
+        af.c0 = c0;
+        af.c1 = c1;
+        af.r0 = r0;
+        af.r1 = r1;
+        af.centerX = 0.5 * (f.minX + f.maxX);
+        af.centerY = 0.5 * (f.minY + f.maxY);
+        sumFileHeight += (std::max)(res, f.maxY - f.minY);
+        workQueue.push_back(std::move(af));
+    }
+
+    if (workQueue.empty()) {
+        std::cerr << "Error: no input LAS/LAZ files overlap the project extent.\n";
+        return 1;
+    }
+
+    // 3. count how many files cover each cell, and sort files spatially so
+    //    neighboring files finish close together (keeping overlap memory small)
+    std::vector<uint32_t> coveringFileCount(numCells, 0);
+    for (const auto& af : workQueue) {
+        for (int r = af.r0; r <= af.r1; ++r) {
+            size_t rowOff = static_cast<size_t>(r) * static_cast<size_t>(globalCols);
+            for (int c = af.c0; c <= af.c1; ++c) {
+                coveringFileCount[rowOff + static_cast<size_t>(c)]++;
+            }
+        }
+    }
+
+    double avgFileHeight = sumFileHeight / static_cast<double>(workQueue.size());
+    if (avgFileHeight <= 0.0) avgFileHeight = res;
+    std::sort(workQueue.begin(), workQueue.end(), [avgFileHeight](const ActiveFile& a, const ActiveFile& b) {
+        long long bandA = static_cast<long long>(std::floor(a.centerY / avgFileHeight));
+        long long bandB = static_cast<long long>(std::floor(b.centerY / avgFileHeight));
+        if (bandA != bandB) return bandA > bandB; // north to south
+        if (a.centerX != b.centerX) return a.centerX < b.centerX; // west to east
+        return a.fileIndex < b.fileIndex;
+    });
+
+    // 4. open and cache the ground raster once on the main thread so every
+    //    worker samples it read-only with no lock contention
+    fusion::raster::GDALRaster groundRaster;
+    bool hasGround = false;
+    if (!opts.groundPath.empty()) {
+        if (!groundRaster.Open(opts.groundPath)) {
+            std::cerr << "Error: could not open ground raster '" << opts.groundPath << "'.\n";
+            return 1;
+        }
+        groundRaster.SetCacheWindowForExtent(
+            gridSpec.minX - res, gridSpec.minY - res, gridSpec.maxX + res, gridSpec.maxY + res);
+        // Populate the band cache on the main thread before spawning workers
+        groundRaster.GetCachedBandData(1);
+        hasGround = true;
+    }
+    fusion::raster::BilinearSampler groundSampler(groundRaster);
+
+    // 5. allocate global output band arrays (initialized to /nodata)
+    float ND = opts.nodataValue;
+    float NH = opts.noheightValue;
+    double cellArea = res * res;
+
+    std::vector<std::vector<float>> elevBands(elevColNames.size(), std::vector<float>(numCells, ND));
+    std::vector<std::vector<float>> intBands(opts.noIntensity ? 0 : intColNames.size(), std::vector<float>(numCells, ND));
+    std::vector<float> elevProfileArea(numCells, ND);
+
+    constexpr float kSurfNoValue = -3.0e38f;
+    std::vector<float> surfSourceMax(opts.enableSurfStats ? numCells : 0, kSurfNoValue);
+    std::vector<float> surfSourceMean(opts.enableSurfStats ? numCells : 0, kSurfNoValue);
+
+    std::vector<float> bandCover(numCells, ND), bandDensity(numCells, ND);
+    std::vector<std::vector<float>> returnNumberBands(9, std::vector<float>(numCells, ND));
+    std::vector<float> bandAllCover(numCells, ND), bandAfCover(numCells, ND);
+    std::vector<float> bandAllAboveMean(numCells, ND), bandAllAboveMode(numCells, ND);
+    std::vector<float> bandAfAboveMean(numCells, ND), bandAfAboveMode(numCells, ND);
+
+    std::vector<std::string> spectralChannelPrefixes;
+    std::map<std::string, std::vector<std::string>> spectralColNames;
+    std::map<std::string, std::vector<std::vector<float>>> spectralBands;
+    for (const auto& spec : spectralSelection.channels) {
+        spectralChannelPrefixes.push_back(spec.prefix);
+        auto colNames = fusion::metrics::PointStatBundleColumnNames(spec.prefix + "_");
+        spectralBands[spec.prefix] = std::vector<std::vector<float>>(colNames.size(), std::vector<float>(numCells, ND));
+        spectralColNames[spec.prefix] = std::move(colNames);
+    }
+
+    // Per-stratum summary bands computed on the fly as each cell finishes, so
+    // CellAccumulator::extras can be freed immediately instead of kept in RAM.
+    // Layout per height stratum (stride 7 when enableStrataRaster, else 6):
+    //   [density (if enableStrataRaster)], count, proportion, mean, stddev, min, max
+    // Layout per intensity stratum (stride 6):
+    //   count, proportion, mean, stddev, min, max
+    size_t heightStrataStride = opts.enableStrataRaster ? 7 : 6;
+    std::vector<std::string> heightStrataBandNames;
+    std::vector<std::vector<float>> heightStrataBands;
+    if (needHeightStrataSummary) {
+        heightStrataBands.resize(numStrataBuckets * heightStrataStride, std::vector<float>(numCells, ND));
+        for (size_t s = 0; s < numStrataBuckets; ++s) {
+            std::ostringstream label;
+            label << std::setw(2) << std::setfill('0') << s;
+            std::string prefix = "stratum_" + label.str() + "_";
+            if (opts.enableStrataRaster) {
+                heightStrataBandNames.push_back("density_stratum_" + label.str());
+            }
+            heightStrataBandNames.push_back(prefix + "count");
+            heightStrataBandNames.push_back(prefix + "proportion");
+            for (const auto& stat : kStrataSimpleStatNames) {
+                heightStrataBandNames.push_back(prefix + stat);
+            }
+        }
+    }
+
+    std::vector<std::string> intStrataBandNames;
+    std::vector<std::vector<float>> intStrataBands;
+    if (needIntStrataSummary) {
+        intStrataBands.resize(numIntStrataBuckets * 6, std::vector<float>(numCells, ND));
+        for (size_t s = 0; s < numIntStrataBuckets; ++s) {
+            std::ostringstream label;
+            label << std::setw(2) << std::setfill('0') << s;
+            std::string prefix = "intstratum_" + label.str() + "_";
+            intStrataBandNames.push_back(prefix + "count");
+            intStrataBandNames.push_back(prefix + "proportion");
+            for (const auto& stat : kStrataSimpleStatNames) {
+                intStrataBandNames.push_back(prefix + stat);
+            }
+        }
+    }
+
+    std::map<std::string, std::vector<std::vector<float>>> rgbStrataBands;
+    if (needRgbStrataSummary) {
+        for (const auto& prefix : spectralChannelPrefixes) {
+            rgbStrataBands[prefix] = std::vector<std::vector<float>>(
+                numStrataBuckets * kStrataSimpleStatNames.size(), std::vector<float>(numCells, ND));
+        }
+    }
+
+    std::map<std::string, std::vector<float>> expBands;
+    if (opts.enableExp) {
+        for (const auto& name : expNames) {
+            expBands[name] = std::vector<float>(numCells, ND);
+        }
+    }
+
+    std::vector<int> cellTotalReturns(wantTable ? numCells : 0, 0);
+    std::vector<int> cellFirstReturns(wantTable ? numCells : 0, 0);
+
+    // 6. per-cell metric computation helper (lock-free: each globalIdx is
+    //    computed exactly once after all covering files have contributed)
+    auto computeCellMetrics = [&](size_t i, CellAccumulator& cell) {
+        if (cell.totalReturns == 0) return;
+
+        if (wantTable) {
+            cellTotalReturns[i] = cell.totalReturns;
+            cellFirstReturns[i] = cell.firstReturns;
+        }
+
+        if (!cell.elevations.empty()) {
+            fusion::metrics::PointStatBundle bundle;
+            if (heightRounding.isEnabled) {
+                fusion::metrics::SortRoundedHeights(cell.elevations, heightRounding.multiplier);
+                bundle = fusion::metrics::ComputePointStatBundleFromSorted(cell.elevations);
+            } else {
+                bundle = fusion::metrics::ComputePointStatBundle(cell.elevations);
+            }
+            std::vector<float> vals = fusion::metrics::PointStatBundleAsVector(bundle);
+            for (size_t k = 0; k < vals.size(); ++k) elevBands[k][i] = vals[k];
+            elevProfileArea[i] = fusion::metrics::ComputeProfileArea(bundle);
+            if (opts.enableSurfStats) {
+                surfSourceMax[i] = bundle.max;
+                surfSourceMean[i] = bundle.mean;
+            }
+            for (float v : cell.elevations) {
+                if (v > bundle.mean) cell.returnsAboveMean++;
+                if (v > bundle.mode) cell.returnsAboveMode++;
+            }
+        } else {
+            for (auto& band : elevBands) band[i] = NH;
+            elevProfileArea[i] = NH;
+        }
+
+        int denom = opts.firstOnly ? cell.firstReturns : cell.totalReturns;
+        if (denom > 0) {
+            bandCover[i] = static_cast<float>(100.0 * cell.returnsAboveHeightCut / denom);
+        }
+        bandDensity[i] = static_cast<float>(cell.totalReturns / cellArea);
+
+        for (size_t rn = 0; rn < returnNumberBands.size(); ++rn) {
+            returnNumberBands[rn][i] = static_cast<float>(cell.returnNumberCounts[rn]);
+        }
+        bandAllCover[i] = static_cast<float>(100.0 * cell.returnsAboveHeightCut / cell.totalReturns);
+        if (cell.firstReturns > 0) {
+            bandAfCover[i] = static_cast<float>(100.0 * cell.returnsAboveHeightCut / cell.firstReturns);
+        }
+        bandAllAboveMean[i] = static_cast<float>(100.0 * cell.returnsAboveMean / cell.totalReturns);
+        bandAllAboveMode[i] = static_cast<float>(100.0 * cell.returnsAboveMode / cell.totalReturns);
+        if (cell.firstReturns > 0) {
+            bandAfAboveMean[i] = static_cast<float>(100.0 * cell.returnsAboveMean / cell.firstReturns);
+            bandAfAboveMode[i] = static_cast<float>(100.0 * cell.returnsAboveMode / cell.firstReturns);
+        }
+
+        if (!opts.noIntensity) {
+            if (!cell.intensities.empty()) {
+                fusion::metrics::PointStatBundle intBundle = fusion::metrics::ComputePointStatBundle(cell.intensities);
+                std::vector<float> intVals = fusion::metrics::PointStatBundleAsVector(intBundle);
+                for (size_t k = 0; k < intVals.size(); ++k) intBands[k][i] = intVals[k];
+            } else {
+                for (auto& band : intBands) band[i] = NH;
+            }
+        }
+
+        for (const auto& prefix : spectralChannelPrefixes) {
+            const std::vector<float>* vals_ptr = SpectralValueBucket(cell, prefix);
+            auto& bands = spectralBands.at(prefix);
+            if (vals_ptr && !vals_ptr->empty()) {
+                fusion::metrics::PointStatBundle bundle = fusion::metrics::ComputePointStatBundle(*vals_ptr);
+                std::vector<float> vals = fusion::metrics::PointStatBundleAsVector(bundle);
+                for (size_t k = 0; k < vals.size(); ++k) bands[k][i] = vals[k];
+            } else {
+                for (auto& band : bands) band[i] = NH;
+            }
+        }
+
+        if (needHeightStrataSummary) {
+            for (size_t s = 0; s < numStrataBuckets; ++s) {
+                const std::vector<float>& bucket = StrataElevationBucket(cell, s);
+                std::vector<double> bucketD(bucket.begin(), bucket.end());
+                fusion::metrics::StrataStatBundle b = fusion::metrics::ComputeStrataStatBundle(bucketD, cell.totalReturns);
+                size_t band = s * heightStrataStride;
+                if (opts.enableStrataRaster) {
+                    heightStrataBands[band++][i] = static_cast<float>(b.count / cellArea);
+                }
+                heightStrataBands[band++][i] = static_cast<float>(b.count);
+                heightStrataBands[band++][i] = static_cast<float>(b.proportion);
+                if (b.count > 0) {
+                    heightStrataBands[band++][i] = static_cast<float>(b.mean);
+                    heightStrataBands[band++][i] = static_cast<float>(b.stddev);
+                    heightStrataBands[band++][i] = static_cast<float>(b.min);
+                    heightStrataBands[band++][i] = static_cast<float>(b.max);
+                } else {
+                    for (size_t k = 0; k < 4; ++k) heightStrataBands[band++][i] = NH;
+                }
+            }
+        }
+
+        if (needIntStrataSummary) {
+            for (size_t s = 0; s < numIntStrataBuckets; ++s) {
+                const std::vector<float>& bucket = StrataIntensityBucket(cell, s);
+                std::vector<double> bucketD(bucket.begin(), bucket.end());
+                fusion::metrics::StrataStatBundle b = fusion::metrics::ComputeStrataStatBundle(bucketD, cell.totalReturns);
+                size_t band = s * 6;
+                intStrataBands[band++][i] = static_cast<float>(b.count);
+                intStrataBands[band++][i] = static_cast<float>(b.proportion);
+                if (b.count > 0) {
+                    intStrataBands[band++][i] = static_cast<float>(b.mean);
+                    intStrataBands[band++][i] = static_cast<float>(b.stddev);
+                    intStrataBands[band++][i] = static_cast<float>(b.min);
+                    intStrataBands[band++][i] = static_cast<float>(b.max);
+                } else {
+                    for (size_t k = 0; k < 4; ++k) intStrataBands[band++][i] = NH;
+                }
+            }
+        }
+
+        if (needRgbStrataSummary) {
+            for (const auto& prefix : spectralChannelPrefixes) {
+                auto& bands = rgbStrataBands.at(prefix);
+                const std::vector<std::vector<float>>* perPrefix = StrataSpectralValueBuckets(cell, prefix);
+                for (size_t s = 0; s < numStrataBuckets; ++s) {
+                    std::vector<double> bucketValsD;
+                    if (perPrefix && s < perPrefix->size()) {
+                        const auto& bucketVals = (*perPrefix)[s];
+                        bucketValsD.assign(bucketVals.begin(), bucketVals.end());
+                    }
+                    fusion::metrics::StrataStatBundle b = fusion::metrics::ComputeStrataStatBundle(bucketValsD, bucketValsD.size());
+                    size_t base = s * kStrataSimpleStatNames.size();
+                    if (b.count > 0) {
+                        bands[base + 0][i] = static_cast<float>(b.mean);
+                        bands[base + 1][i] = static_cast<float>(b.stddev);
+                        bands[base + 2][i] = static_cast<float>(b.min);
+                        bands[base + 3][i] = static_cast<float>(b.max);
+                    } else {
+                        for (size_t k = 0; k < 4; ++k) bands[base + k][i] = NH;
+                    }
+                }
+            }
+        }
+
+        if (opts.enableExp && !cell.cellPoints.empty()) {
+            fusion::metrics::ExperimentalMetricsOptions expOpts;
+            expOpts.minHt = opts.minHt;
+            expOpts.cellSize = res;
+            expOpts.voxelSize = opts.voxelSize;
+            auto expRes = fusion::metrics::ComputeExperimentalMetrics(cell.cellPoints, expOpts);
+            auto expMap = fusion::metrics::GetExperimentalMetricsAsMap(expRes);
+            for (const auto& name : expNames) expBands.at(name)[i] = static_cast<float>(expMap[name]);
+        }
+
+        // Release per-point memory immediately
+        std::vector<float>().swap(cell.elevations);
+        std::vector<float>().swap(cell.intensities);
+        decltype(cell.cellPoints)().swap(cell.cellPoints);
+        cell.extras.reset();
+    };
+
+    auto tSetup1 = std::chrono::steady_clock::now();
+    double secScanSetup = std::chrono::duration<double>(tSetup1 - tTotal0).count();
+
+    // 7. launch worker pool: one input file per worker at a time
+    int workerCount = (std::max)(1, (std::min)(opts.numThreads, static_cast<int>(workQueue.size())));
+    std::cout << "[GridMetrics] File-parallel mode: processing " << workQueue.size()
+              << " input file(s) across " << workerCount << " worker thread(s) ("
+              << globalCols << "x" << globalRows << " cells)...\n";
+
+    struct PendingOverlapCell {
+        uint32_t remaining{0};
+        std::vector<std::pair<size_t, CellAccumulator>> parts;
+    };
+    constexpr size_t kNumStripes = 4096;
+    std::array<std::mutex, kNumStripes> stripeMutexes;
+    std::array<std::unordered_map<size_t, PendingOverlapCell>, kNumStripes> pendingByStripe;
+
+    std::atomic<size_t> nextWorkIdx{0};
+    std::atomic<size_t> completedFiles{0};
+    std::mutex progressMutex;
+    std::vector<std::exception_ptr> workerErrors(static_cast<size_t>(workerCount));
+
+    auto workerFunc = [&](int workerIdx) {
+        try {
+            while (true) {
+                size_t wIdx = nextWorkIdx.fetch_add(1);
+                if (wIdx >= workQueue.size()) break;
+
+                const ActiveFile& af = workQueue[wIdx];
+                int localCols = af.c1 - af.c0 + 1;
+                int localRows = af.r1 - af.r0 + 1;
+                std::vector<CellAccumulator> localGrid(static_cast<size_t>(localCols) * static_cast<size_t>(localRows));
+
+                auto onPoint = [&](const fusion::lidar::PointRecord& pt) {
+                    if (!pointFilter.Keep(pt)) return;
+                    if (opts.firstOnly && pt.returnNumber != 1) return;
+
+                    int col = 0;
+                    int row = 0;
+                    if (!GlobalCellForPoint(pt.x, pt.y, gridSpec, globalCols, globalRows, col, row)) {
+                        return;
+                    }
+                    if (col < af.c0 || col > af.c1 || row < af.r0 || row > af.r1) {
+                        return;
+                    }
+
+                    double elevation = pt.z;
+                    if (hasGround) {
+                        auto gz = groundSampler.Sample(pt.x, pt.y);
+                        if (!gz) return;
+                        elevation -= opts.groundTransform.Apply(*gz);
+                    }
+                    elevation = opts.zTransform.Apply(elevation);
+
+                    auto& cell = localGrid[static_cast<size_t>(row - af.r0) * static_cast<size_t>(localCols) + static_cast<size_t>(col - af.c0)];
+                    cell.totalReturns++;
+                    if (pt.returnNumber == 1) cell.firstReturns++;
+                    {
+                        int rnIdx = (pt.returnNumber >= 1 && pt.returnNumber <= 8) ? (pt.returnNumber - 1) : 8;
+                        cell.returnNumberCounts[rnIdx]++;
+                    }
+
+                    if (hasOutlier && (elevation < outlierMin || elevation > outlierMax)) {
+                        return;
+                    }
+
+                    if (opts.enableExp) {
+                        cell.cellPoints.push_back({pt.x, pt.y, elevation});
+                    }
+
+                    if (elevation >= 0.0) cell.returnsAboveGround++;
+                    if (elevation >= opts.heightCut) cell.returnsAboveHeightCut++;
+
+                    if (!strata.empty()) {
+                        size_t sIdx = fusion::metrics::AssignStratumIndex(elevation, strata);
+                        auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
+                        extras.strataElevations[sIdx].push_back(static_cast<float>(elevation));
+                        if (opts.enableRgbStrata) {
+                            for (const auto& spec : spectralSelection.channels) {
+                                auto& perPrefix = extras.strataSpectralValues[spec.prefix];
+                                if (perPrefix.size() != numStrataBuckets) {
+                                    perPrefix.resize(numStrataBuckets);
+                                }
+                                perPrefix[sIdx].push_back(static_cast<float>(pt.*(spec.field)));
+                            }
+                        }
+                    }
+
+                    if (!opts.noIntensity && !intStrata.empty()) {
+                        size_t sIdx = fusion::metrics::AssignStratumIndex(elevation, intStrata);
+                        auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
+                        extras.strataIntensities[sIdx].push_back(static_cast<float>(pt.intensity));
+                    }
+
+                    if (elevation >= opts.minHt) {
+                        cell.returnsAboveMinHt++;
+                        cell.elevations.push_back(heightRounding.Round(elevation));
+                        if (!opts.noIntensity) {
+                            cell.intensities.push_back(static_cast<float>(pt.intensity));
+                        }
+                        if (!spectralSelection.channels.empty()) {
+                            auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
+                            for (const auto& spec : spectralSelection.channels) {
+                                extras.spectralValues[spec.prefix].push_back(static_cast<float>(pt.*(spec.field)));
+                            }
+                        }
+                    }
+                };
+
+                fusion::lidar::LASReader reader;
+                if (reader.Open(af.info.path)) {
+                    if (reader.IsCOPC()) {
+                        reader.ReadPointsInExtent(gridSpec.minX, gridSpec.minY, gridSpec.maxX, gridSpec.maxY, onPoint);
+                    } else {
+                        fusion::lidar::PointRecord pt;
+                        while (reader.ReadNextPoint(pt)) {
+                            onPoint(pt);
+                        }
+                    }
+                    reader.Close();
+                }
+
+                // Flush this file's cells: single-file cells compute immediately
+                // with no lock; multi-file cells merge under a striped lock and
+                // compute once their last covering file finishes.
+                for (int r = af.r0; r <= af.r1; ++r) {
+                    size_t globalRowOff = static_cast<size_t>(r) * static_cast<size_t>(globalCols);
+                    size_t localRowOff = static_cast<size_t>(r - af.r0) * static_cast<size_t>(localCols);
+                    for (int c = af.c0; c <= af.c1; ++c) {
+                        size_t globalIdx = globalRowOff + static_cast<size_t>(c);
+                        CellAccumulator& localCell = localGrid[localRowOff + static_cast<size_t>(c - af.c0)];
+
+                        uint32_t coverCount = coveringFileCount[globalIdx];
+                        if (coverCount <= 1) {
+                            if (localCell.totalReturns > 0) {
+                                computeCellMetrics(globalIdx, localCell);
+                            }
+                            continue;
+                        }
+
+                        std::vector<std::pair<size_t, CellAccumulator>> readyParts;
+                        bool isCellReady = false;
+                        {
+                            size_t stripe = globalIdx % kNumStripes;
+                            std::lock_guard<std::mutex> lock(stripeMutexes[stripe]);
+                            auto& stripeMap = pendingByStripe[stripe];
+                            auto it = stripeMap.find(globalIdx);
+                            if (it == stripeMap.end()) {
+                                auto [insertedIt, _] = stripeMap.emplace(globalIdx, PendingOverlapCell{coverCount, {}});
+                                it = insertedIt;
+                            }
+                            if (localCell.totalReturns > 0) {
+                                it->second.parts.emplace_back(af.fileIndex, std::move(localCell));
+                            }
+                            it->second.remaining--;
+                            if (it->second.remaining == 0) {
+                                readyParts = std::move(it->second.parts);
+                                stripeMap.erase(it);
+                                isCellReady = true;
+                            }
+                        }
+
+                        if (isCellReady && !readyParts.empty()) {
+                            if (readyParts.size() == 1) {
+                                computeCellMetrics(globalIdx, readyParts[0].second);
+                            } else {
+                                // Sort by original file index so floating-point
+                                // sums in strata buckets are independent of thread order
+                                std::sort(readyParts.begin(), readyParts.end(),
+                                          [](const auto& a, const auto& b) { return a.first < b.first; });
+                                CellAccumulator merged = std::move(readyParts[0].second);
+                                for (size_t p = 1; p < readyParts.size(); ++p) {
+                                    MergeCellAccumulator(merged, std::move(readyParts[p].second),
+                                                         numStrataBuckets, numIntStrataBuckets);
+                                }
+                                computeCellMetrics(globalIdx, merged);
+                            }
+                        }
+                    }
+                }
+
+                size_t done = completedFiles.fetch_add(1) + 1;
+                {
+                    std::lock_guard<std::mutex> lock(progressMutex);
+                    std::cout << "[GridMetrics] Progress: " << done << "/" << workQueue.size()
+                              << " (" << (done * 100 / workQueue.size()) << "%) files completed.\n";
+                }
+            }
+        } catch (...) {
+            workerErrors[static_cast<size_t>(workerIdx)] = std::current_exception();
+        }
+    };
+
+    std::vector<std::thread> workers;
+    workers.reserve(static_cast<size_t>(workerCount));
+    for (int w = 0; w < workerCount; ++w) {
+        workers.emplace_back(workerFunc, w);
+    }
+    for (auto& w : workers) {
+        if (w.joinable()) w.join();
+    }
+    for (const auto& err : workerErrors) {
+        if (err) std::rethrow_exception(err);
+    }
+
+    auto tCompute1 = std::chrono::steady_clock::now();
+    double secFileCompute = std::chrono::duration<double>(tCompute1 - tSetup1).count();
+
+    // 8. optional /surfstats over the completed global elevation grid
+    std::vector<float> surfStatsAreaRatio, surfStatsRoughness;
+    if (opts.enableSurfStats) {
+        const std::vector<float>& sourceElev = (opts.surfStatsSource == "mean") ? surfSourceMean : surfSourceMax;
+        fusion::metrics::SurfaceStatsGrid surfGrid = fusion::metrics::ComputeSurfaceStatsGrid(
+            sourceElev, globalCols, globalRows, res, kSurfNoValue);
+        surfStatsAreaRatio = std::move(surfGrid.surfaceAreaRatio);
+        surfStatsRoughness = std::move(surfGrid.roughness);
+        for (size_t i = 0; i < numCells; ++i) {
+            if (surfStatsAreaRatio[i] == kSurfNoValue) surfStatsAreaRatio[i] = ND;
+            if (surfStatsRoughness[i] == kSurfNoValue) surfStatsRoughness[i] = ND;
+        }
+    }
+    auto tSurf1 = std::chrono::steady_clock::now();
+    double secSurfStats = std::chrono::duration<double>(tSurf1 - tCompute1).count();
+
+    // 9. assemble output raster band definitions in the exact order used by tiled mode
+    struct BandDef {
+        std::string name;
+        const std::vector<float>& data;
+    };
+    std::vector<BandDef> bandDefs;
+    for (size_t k = 0; k < elevColNames.size(); ++k) bandDefs.push_back({elevColNames[k], elevBands[k]});
+    bandDefs.push_back({"ht_profile_area", elevProfileArea});
+    bandDefs.push_back({"canopy_cover", bandCover});
+    bandDefs.push_back({"point_density", bandDensity});
+    for (size_t rn = 0; rn < returnNumberBands.size(); ++rn) {
+        bandDefs.push_back({"r" + std::to_string(rn + 1) + "count", returnNumberBands[rn]});
+    }
+    bandDefs.push_back({"allcover", bandAllCover});
+    bandDefs.push_back({"afcover", bandAfCover});
+    bandDefs.push_back({"allabovemean", bandAllAboveMean});
+    bandDefs.push_back({"allabovemode", bandAllAboveMode});
+    bandDefs.push_back({"afabovemean", bandAfAboveMean});
+    bandDefs.push_back({"afabovemode", bandAfAboveMode});
+    if (!opts.noIntensity) {
+        for (size_t k = 0; k < intColNames.size(); ++k) bandDefs.push_back({intColNames[k], intBands[k]});
+    }
+    for (const auto& prefix : spectralChannelPrefixes) {
+        const auto& colNames = spectralColNames.at(prefix);
+        const auto& bands = spectralBands.at(prefix);
+        for (size_t k = 0; k < colNames.size(); ++k) bandDefs.push_back({colNames[k], bands[k]});
+    }
+    if (opts.enableSurfStats) {
+        bandDefs.push_back({"surface_area_ratio", surfStatsAreaRatio});
+        bandDefs.push_back({"roughness", surfStatsRoughness});
+    }
+    if (opts.enableStrataRaster) {
+        for (size_t k = 0; k < heightStrataBandNames.size(); ++k) {
+            bandDefs.push_back({heightStrataBandNames[k], heightStrataBands[k]});
+        }
+        for (size_t k = 0; k < intStrataBandNames.size(); ++k) {
+            bandDefs.push_back({intStrataBandNames[k], intStrataBands[k]});
+        }
+    }
+    if (opts.enableExp) {
+        for (const auto& name : expNames) bandDefs.push_back({"exp_" + name, expBands.at(name)});
+    }
+
+    // 10. write output rasters
+    //  - with /tilesize: slice the finished global grid into tile_XXXX.tif in
+    //    parallel, build project_gridmetrics.vrt, and (with /merge) write
+    //    project_gridmetrics_merged.tif straight from memory
+    //  - without /tilesize: write the global GeoTIFF(s) directly
+    if (opts.numThreads > 1 && CPLGetConfigOption("GDAL_NUM_THREADS", nullptr) == nullptr) {
+        CPLSetConfigOption("GDAL_NUM_THREADS", std::to_string(opts.numThreads).c_str());
+    }
+
+    bool ioOk = true;
+    double globalGeotransform[6] = { gridSpec.minX, res, 0.0, gridSpec.maxY, 0.0, -res };
+
+    if (!opts.noRaster) {
+        if (explicitTileSize) {
+            std::vector<fusion::batch::TileInfo> tiles = fusion::batch::TileGridManager::GenerateTiles(gridSpec);
+            std::vector<std::filesystem::path> tilePaths(tiles.size());
+            std::vector<char> tileOk(tiles.size(), 0);
+            std::atomic<size_t> nextTile{0};
+            int tileWorkers = (std::max)(1, (std::min)(opts.numThreads, static_cast<int>(tiles.size())));
+
+            auto writeTiles = [&]() {
+                std::vector<float> sliceBuf;
+                while (true) {
+                    size_t ti = nextTile.fetch_add(1);
+                    if (ti >= tiles.size()) break;
+
+                    const auto& tile = tiles[ti];
+                    int col0 = (std::max)(0, static_cast<int>(std::llround((tile.minX - gridSpec.minX) / res)));
+                    int col1 = (std::min)(globalCols, static_cast<int>(std::llround((tile.maxX - gridSpec.minX) / res)));
+                    int row0 = (std::max)(0, static_cast<int>(std::llround((gridSpec.maxY - tile.maxY) / res)));
+                    int row1 = (std::min)(globalRows, static_cast<int>(std::llround((gridSpec.maxY - tile.minY) / res)));
+                    int tCols = col1 - col0;
+                    int tRows = row1 - row0;
+                    if (tCols <= 0 || tRows <= 0) {
+                        tileOk[ti] = 1;
+                        continue;
+                    }
+
+                    std::filesystem::path outTif = outDir / (tile.name + ".tif");
+                    double tileGT[6] = {
+                        gridSpec.minX + col0 * res, res, 0.0,
+                        gridSpec.maxY - row0 * res, 0.0, -res
+                    };
+
+                    fusion::raster::GDALRaster raster;
+                    if (!raster.Create(outTif, tCols, tRows, static_cast<int>(bandDefs.size()),
+                                       "Float32", "GTiff", opts.projectionWKT, tileGT, -9999.0)) {
+                        continue;
+                    }
+
+                    sliceBuf.resize(static_cast<size_t>(tCols) * static_cast<size_t>(tRows));
+                    bool ok = true;
+                    for (size_t b = 0; b < bandDefs.size(); ++b) {
+                        const auto& src = bandDefs[b].data;
+                        for (int r = 0; r < tRows; ++r) {
+                            const float* srcRow = src.data() + static_cast<size_t>(row0 + r) * static_cast<size_t>(globalCols) + col0;
+                            float* dstRow = sliceBuf.data() + static_cast<size_t>(r) * static_cast<size_t>(tCols);
+                            std::copy(srcRow, srcRow + tCols, dstRow);
+                        }
+                        raster.SetBandDescription(static_cast<int>(b + 1), bandDefs[b].name);
+                        if (!raster.WriteBandData(static_cast<int>(b + 1), sliceBuf)) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    raster.Close();
+                    if (ok) {
+                        tilePaths[ti] = outTif;
+                        tileOk[ti] = 1;
+                    }
+                }
+            };
+
+            std::vector<std::thread> ioThreads;
+            ioThreads.reserve(static_cast<size_t>(tileWorkers));
+            for (int w = 0; w < tileWorkers; ++w) ioThreads.emplace_back(writeTiles);
+            for (auto& t : ioThreads) if (t.joinable()) t.join();
+
+            std::vector<std::filesystem::path> writtenTiles;
+            for (size_t ti = 0; ti < tiles.size(); ++ti) {
+                if (!tileOk[ti]) ioOk = false;
+                if (!tilePaths[ti].empty()) writtenTiles.push_back(tilePaths[ti]);
+            }
+
+            if (opts.generateVRT && !writtenTiles.empty()) {
+                std::filesystem::path vrtPath = outDir / "project_gridmetrics.vrt";
+                std::cout << "[GridMetrics] Generating GDAL VRT at: " << vrtPath << "...\n";
+                if (!fusion::raster::GDALRaster::BuildVRT(vrtPath, writtenTiles)) {
+                    ioOk = false;
+                }
+            }
+
+            if (opts.mergeGeoTIFF) {
+                std::filesystem::path mergedTif = outDir / "project_gridmetrics_merged.tif";
+                std::cout << "[GridMetrics] Writing merged global GeoTIFF directly: " << mergedTif << "...\n";
+                fusion::raster::GDALRaster mergedRaster;
+                if (!mergedRaster.Create(mergedTif, globalCols, globalRows, static_cast<int>(bandDefs.size()),
+                                         "Float32", "GTiff", opts.projectionWKT, globalGeotransform, -9999.0)) {
+                    ioOk = false;
+                } else {
+                    for (size_t b = 0; b < bandDefs.size(); ++b) {
+                        mergedRaster.SetBandDescription(static_cast<int>(b + 1), bandDefs[b].name);
+                        if (!mergedRaster.WriteBandData(static_cast<int>(b + 1), bandDefs[b].data)) {
+                            ioOk = false;
+                            break;
+                        }
+                    }
+                    mergedRaster.Close();
+                }
+            }
+        } else if (opts.outputMode == "singleband") {
+            std::string stem = parser.GetOption("outroot").value_or("project_gridmetrics");
+            std::cout << "[GridMetrics] Writing " << bandDefs.size() << " single-band GeoTIFF rasters to: " << outDir << "...\n";
+            std::atomic<size_t> nextBand{0};
+            std::atomic<bool> anyFailed{false};
+            int ioWorkers = (std::max)(1, (std::min)(opts.numThreads, static_cast<int>(bandDefs.size())));
+            auto writeBands = [&]() {
+                while (true) {
+                    size_t b = nextBand.fetch_add(1);
+                    if (b >= bandDefs.size()) break;
+                    std::filesystem::path bpath = outDir / (stem + "_" + bandDefs[b].name + ".tif");
+                    fusion::raster::GDALRaster outRaster;
+                    if (!outRaster.Create(bpath, globalCols, globalRows, 1, "Float32", "GTiff",
+                                          opts.projectionWKT, globalGeotransform, -9999.0) ||
+                        !outRaster.SetBandDescription(1, bandDefs[b].name) ||
+                        !outRaster.WriteBandData(1, bandDefs[b].data)) {
+                        anyFailed.store(true);
+                    }
+                    outRaster.Close();
+                }
+            };
+            std::vector<std::thread> ioThreads;
+            for (int w = 0; w < ioWorkers; ++w) ioThreads.emplace_back(writeBands);
+            for (auto& t : ioThreads) if (t.joinable()) t.join();
+            if (anyFailed.load()) ioOk = false;
+        } else {
+            std::filesystem::path outTif;
+            if (auto outRoot = parser.GetOption("outroot")) {
+                outTif = outDir / (*outRoot + "_gridmetrics.tif");
+            } else if (opts.mergeGeoTIFF) {
+                outTif = outDir / "project_gridmetrics_merged.tif";
+            } else {
+                outTif = outDir / "project_gridmetrics.tif";
+            }
+            std::cout << "[GridMetrics] Writing global GeoTIFF raster to: " << outTif
+                      << " (" << bandDefs.size() << " bands)...\n";
+            fusion::raster::GDALRaster outRaster;
+            if (!outRaster.Create(outTif, globalCols, globalRows, static_cast<int>(bandDefs.size()),
+                                  "Float32", "GTiff", opts.projectionWKT, globalGeotransform, -9999.0)) {
+                ioOk = false;
+            } else {
+                for (size_t b = 0; b < bandDefs.size(); ++b) {
+                    outRaster.SetBandDescription(static_cast<int>(b + 1), bandDefs[b].name);
+                    if (!outRaster.WriteBandData(static_cast<int>(b + 1), bandDefs[b].data)) {
+                        ioOk = false;
+                        break;
+                    }
+                }
+                outRaster.Close();
+            }
+        }
+    }
+
+    // 11. write optional per-cell metrics table
+    if (wantTable) {
+        constexpr double kNA = std::numeric_limits<double>::quiet_NaN();
+        std::vector<std::string> columnNames = {"Col", "Row", "X", "Y", "TotalReturns", "FirstReturns"};
+        for (const auto& name : elevColNames) columnNames.push_back(name);
+        columnNames.push_back("ht_profile_area");
+        columnNames.push_back("CanopyCover");
+        columnNames.push_back("PointDensity");
+        for (int rn = 1; rn <= 9; ++rn) columnNames.push_back("r" + std::to_string(rn) + "count");
+        for (const char* n : {"allcover", "afcover", "allabovemean", "allabovemode", "afabovemean", "afabovemode"}) {
+            columnNames.push_back(n);
+        }
+        if (!opts.noIntensity) {
+            for (const auto& name : intColNames) columnNames.push_back(name);
+        }
+        for (const auto& prefix : spectralChannelPrefixes) {
+            for (const auto& name : spectralColNames.at(prefix)) columnNames.push_back(name);
+        }
+        for (size_t s = 0; s < numStrataBuckets; ++s) {
+            std::ostringstream stratumLabel;
+            stratumLabel << std::setw(2) << std::setfill('0') << s;
+            std::string prefix = "stratum_" + stratumLabel.str() + "_";
+            for (const auto& name : fusion::metrics::StrataStatBundleColumnNames(prefix)) columnNames.push_back(name);
+        }
+        for (size_t s = 0; s < numIntStrataBuckets; ++s) {
+            std::ostringstream stratumLabel;
+            stratumLabel << std::setw(2) << std::setfill('0') << s;
+            std::string prefix = "intstratum_" + stratumLabel.str() + "_";
+            for (const auto& name : fusion::metrics::StrataStatBundleColumnNames(prefix)) columnNames.push_back(name);
+        }
+        if (needRgbStrataSummary) {
+            for (const auto& prefix : spectralChannelPrefixes) {
+                for (size_t s = 0; s < numStrataBuckets; ++s) {
+                    std::ostringstream stratumLabel;
+                    stratumLabel << std::setw(2) << std::setfill('0') << s;
+                    std::string bandPrefix = prefix + "_stratum_" + stratumLabel.str() + "_";
+                    for (const auto& stat : kStrataSimpleStatNames) columnNames.push_back(bandPrefix + stat);
+                }
+            }
+        }
+        if (opts.enableExp) {
+            for (const auto& name : expNames) columnNames.push_back(name);
+        }
+
+        fusion::table::RowTableWriter tableWriter;
+        if (!tableWriter.Open(opts.outputTablePath, columnNames)) {
+            std::cerr << "Error: failed to open table output '" << opts.outputTablePath.string() << "'.\n";
+            ioOk = false;
+        } else {
+            std::cout << "[GridMetrics] Writing per-cell metrics table to: " << opts.outputTablePath.string() << "...\n";
+            std::vector<double> rowBuf;
+            rowBuf.reserve(columnNames.size());
+            size_t heightCountOffset = opts.enableStrataRaster ? 1 : 0;
+
+            auto writeCellRow = [&](int localCol, int localRow, int globalCol, int globalRow) {
+                size_t idx = static_cast<size_t>(globalRow) * static_cast<size_t>(globalCols) + static_cast<size_t>(globalCol);
+                double x = gridSpec.minX + (globalCol + 0.5) * res;
+                double y = gridSpec.maxY - (globalRow + 0.5) * res;
+                bool cellEmpty = (cellTotalReturns[idx] == 0);
+
+                rowBuf.clear();
+                rowBuf.push_back(localCol);
+                rowBuf.push_back(localRow);
+                rowBuf.push_back(x);
+                rowBuf.push_back(y);
+                rowBuf.push_back(cellEmpty ? kNA : static_cast<double>(cellTotalReturns[idx]));
+                rowBuf.push_back(cellEmpty ? kNA : static_cast<double>(cellFirstReturns[idx]));
+
+                for (const auto& band : elevBands) rowBuf.push_back(band[idx]);
+                rowBuf.push_back(elevProfileArea[idx]);
+                rowBuf.push_back(bandCover[idx]);
+                rowBuf.push_back(bandDensity[idx]);
+                for (const auto& band : returnNumberBands) rowBuf.push_back(band[idx]);
+                rowBuf.push_back(bandAllCover[idx]);
+                rowBuf.push_back(bandAfCover[idx]);
+                rowBuf.push_back(bandAllAboveMean[idx]);
+                rowBuf.push_back(bandAllAboveMode[idx]);
+                rowBuf.push_back(bandAfAboveMean[idx]);
+                rowBuf.push_back(bandAfAboveMode[idx]);
+                if (!opts.noIntensity) {
+                    for (const auto& band : intBands) rowBuf.push_back(band[idx]);
+                }
+                for (const auto& prefix : spectralChannelPrefixes) {
+                    for (const auto& band : spectralBands.at(prefix)) rowBuf.push_back(band[idx]);
+                }
+                for (size_t s = 0; s < numStrataBuckets; ++s) {
+                    if (cellEmpty) {
+                        for (int k = 0; k < 6; ++k) rowBuf.push_back(kNA);
+                    } else {
+                        size_t base = s * heightStrataStride + heightCountOffset;
+                        for (size_t k = 0; k < 6; ++k) rowBuf.push_back(heightStrataBands[base + k][idx]);
+                    }
+                }
+                for (size_t s = 0; s < numIntStrataBuckets; ++s) {
+                    if (cellEmpty) {
+                        for (int k = 0; k < 6; ++k) rowBuf.push_back(kNA);
+                    } else {
+                        size_t base = s * 6;
+                        for (size_t k = 0; k < 6; ++k) rowBuf.push_back(intStrataBands[base + k][idx]);
+                    }
+                }
+                if (needRgbStrataSummary) {
+                    for (const auto& prefix : spectralChannelPrefixes) {
+                        const auto& bands = rgbStrataBands.at(prefix);
+                        for (size_t s = 0; s < numStrataBuckets; ++s) {
+                            if (cellEmpty) {
+                                for (int k = 0; k < 4; ++k) rowBuf.push_back(kNA);
+                            } else {
+                                size_t base = s * 4;
+                                for (size_t k = 0; k < 4; ++k) rowBuf.push_back(bands[base + k][idx]);
+                            }
+                        }
+                    }
+                }
+                if (opts.enableExp) {
+                    for (const auto& name : expNames) rowBuf.push_back(expBands.at(name)[idx]);
+                }
+                tableWriter.WriteRow(rowBuf);
+            };
+
+            if (explicitTileSize) {
+                std::vector<fusion::batch::TileInfo> tiles = fusion::batch::TileGridManager::GenerateTiles(gridSpec);
+                for (const auto& tile : tiles) {
+                    int col0 = (std::max)(0, static_cast<int>(std::llround((tile.minX - gridSpec.minX) / res)));
+                    int col1 = (std::min)(globalCols, static_cast<int>(std::llround((tile.maxX - gridSpec.minX) / res)));
+                    int row0 = (std::max)(0, static_cast<int>(std::llround((gridSpec.maxY - tile.maxY) / res)));
+                    int row1 = (std::min)(globalRows, static_cast<int>(std::llround((gridSpec.maxY - tile.minY) / res)));
+                    for (int r = row0; r < row1; ++r) {
+                        for (int c = col0; c < col1; ++c) {
+                            writeCellRow(c - col0, r - row0, c, r);
+                        }
+                    }
+                }
+            } else {
+                for (int r = 0; r < globalRows; ++r) {
+                    for (int c = 0; c < globalCols; ++c) {
+                        writeCellRow(c, r, c, r);
+                    }
+                }
+            }
+            tableWriter.Close();
+        }
+    }
+
+    // 12. write height rounding metadata and optional profile summary
+    std::filesystem::path metaPath = outDir / "gridmetrics_meta.json";
+    if (!fusion::metrics::WriteHeightRoundingMetadata(metaPath, heightRounding, "gridmetrics", commandLine, {outDir})) {
+        std::cerr << "Warning: could not write " << metaPath.string() << ".\n";
+    }
+
+    auto tEnd = std::chrono::steady_clock::now();
+    double secIO = std::chrono::duration<double>(tEnd - tSurf1).count();
+    double secTotal = std::chrono::duration<double>(tEnd - tTotal0).count();
+
+    if (enableProfile) {
+        std::cout << "\n"
+                  << "================================================================================\n"
+                  << "GridMetrics File-Parallel Execution Profile\n"
+                  << "================================================================================\n"
+                  << std::left << std::setw(36) << "Section"
+                  << std::right << std::setw(12) << "Time (s)"
+                  << std::setw(12) << "Percent\n"
+                  << "--------------------------------------------------------------------------------\n";
+        auto printRow = [&](const char* name, double sec) {
+            double pct = (secTotal > 0.0) ? (sec / secTotal * 100.0) : 0.0;
+            std::cout << std::left << std::setw(36) << name
+                      << std::right << std::setw(10) << std::fixed << std::setprecision(3) << sec << " s"
+                      << std::setw(10) << std::fixed << std::setprecision(1) << pct << " %\n";
+        };
+        printRow("Header Scan & Ground Setup", secScanSetup);
+        printRow("Parallel Read, Bin & Metrics", secFileCompute);
+        if (opts.enableSurfStats) printRow("Global Surface Statistics", secSurfStats);
+        printRow("GeoTIFF Raster & Table I/O", secIO);
+        std::cout << "--------------------------------------------------------------------------------\n";
+        printRow("Total Elapsed Time", secTotal);
+        std::cout << "================================================================================\n\n";
+    }
+
+    if (ioOk) {
+        fusion::batch::StatusMessenger::Instance().SendStatus("gridmetrics file-parallel processing completed successfully.");
+    } else {
+        fusion::batch::StatusMessenger::Instance().SendStatus("gridmetrics file-parallel processing encountered errors.");
+    }
+    return ioOk ? 0 : 1;
+}
+
 // Batch/tiled mode: tiles the input directory of LAS/LAZ files, buffers each
 // tile, computes the same full metric set single-file mode does (elevation
 // stat bundle, cover/density, return-number counts, intensity stats,
@@ -470,6 +1577,19 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
     }
 
     fusion::batch::StatusMessenger::Instance().SetLogFile(jobOpts.outputDir / "gridmetrics_batch.log");
+
+    // Point-cloud directory input: use file-driven parallelism whenever the
+    // global output grid fits under the 32 GB cap; fall back to BatchPipeline
+    // tiled mode when it exceeds the cap.
+    if (!isRasterInput) {
+        fusion::batch::StatusMessenger::Instance().SendStatus("Initializing gridmetrics file-parallel pipeline...");
+        int fpResult = RunBatchFileParallelMode(parser, inputDir, outDir, gridSpec, jobOpts,
+                                                pointFilter, heightRounding, commandLine);
+        if (fpResult >= 0) {
+            return fpResult;
+        }
+    }
+
     fusion::batch::StatusMessenger::Instance().SendStatus("Initializing gridmetrics batch/tiled pipeline...");
 
     fusion::batch::BatchPipeline pipeline(gridSpec, jobOpts);
