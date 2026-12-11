@@ -424,13 +424,27 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
     if (opts.enableExp) totalFloatBands += expNames.size();
     if (wantTable) totalFloatBands += 2; // totalReturns + firstReturns
 
-    constexpr uint64_t kMaxOutputBandBytes = 32ULL * 1024ULL * 1024ULL * 1024ULL;
+    double maxMemGB = 32.0;
+    if (auto mm = parser.GetOption("maxmem")) {
+        try {
+            maxMemGB = std::stod(*mm);
+        } catch (const std::exception&) {
+            std::cerr << "Error: /maxmem must be a non-negative number in GB (0 for unlimited).\n";
+            return 1;
+        }
+        if (maxMemGB < 0.0 || !std::isfinite(maxMemGB)) {
+            std::cerr << "Error: /maxmem must be a non-negative number in GB (0 for unlimited).\n";
+            return 1;
+        }
+    }
+
     uint64_t estimatedBandBytes = static_cast<uint64_t>(numCells) * static_cast<uint64_t>(totalFloatBands) * sizeof(float);
-    if (estimatedBandBytes > kMaxOutputBandBytes) {
-        double estimatedGB = static_cast<double>(estimatedBandBytes) / (1024.0 * 1024.0 * 1024.0);
+    double estimatedGB = static_cast<double>(estimatedBandBytes) / (1024.0 * 1024.0 * 1024.0);
+    if (maxMemGB > 0.0 && estimatedGB > maxMemGB) {
         std::cout << "[GridMetrics] Global output grid (" << globalCols << "x" << globalRows << " cells, "
-                  << totalFloatBands << " bands, ~" << std::fixed << std::setprecision(1) << estimatedGB
-                  << " GB) exceeds 32.0 GB limit -- falling back to tiled batch mode.\n";
+                  << totalFloatBands << " bands, ~" << std::fixed << std::setprecision(2) << estimatedGB
+                  << " GB) exceeds /maxmem:" << std::setprecision(2) << maxMemGB
+                  << " GB limit -- falling back to tiled batch mode (raise with /maxmem:<GB> or /maxmem:0).\n";
         return -1;
     }
 
@@ -2142,7 +2156,8 @@ int main(int argc, char* argv[]) {
     parser.AddOption("extent", "Batch/tiled mode: project extent LLX,LLY,URX,URY (default: the extent of the input files, snapped to the cell size)");
     parser.AddOption("tilesize", "Batch/tiled mode: tile width,height in project units", "1000,1000");
     parser.AddOption("buffer", "Batch/tiled mode: tile buffer distance", "50");
-    parser.AddOption("threads", "Number of worker threads. Batch/tiled mode: tiles processed at once. A single raster input: threads sharing the raster's pixels (and GDAL's decompression, unless GDAL_NUM_THREADS is set); the output does not depend on the thread count", "4");
+    parser.AddOption("threads", "Number of worker threads. Batch/tiled mode: input files (or tiles) processed at once. A single raster input: threads sharing the raster's pixels (and GDAL's decompression, unless GDAL_NUM_THREADS is set); the output does not depend on the thread count", "4");
+    parser.AddOption("maxmem", "Batch/tiled mode: maximum output-grid memory in GB for file-parallel mode before falling back to tiled mode (0 = unlimited)", "32");
     parser.AddFlag("vrt", "Batch/tiled mode: generate a GDAL Virtual Raster (.vrt) across tile rasters (on by default)");
     parser.AddFlag("merge", "Batch/tiled mode: merge the VRT into a single global GeoTIFF file");
 
