@@ -119,11 +119,16 @@ PointStatBundle ComputePointStatBundleFromSorted(const std::vector<float>& value
         cubeValSum += static_cast<double>(v) * v * v;
     }
 
+    // Sample statistics with an n - 1 divisor, as in FUSION 4.40 GridMetrics:
+    // the standard deviation is the square root of the variance, and skewness
+    // and kurtosis divide their sums of cubed and fourth-power deviations by
+    // (n - 1) times that standard deviation cubed or to the fourth power. A
+    // cell with one value has no spread, so all four are 0.
     double var = (n > 1) ? (sqSum / (n - 1)) : 0.0;
-    double stdDev = std::sqrt(sqSum / n);
+    double stdDev = std::sqrt(var);
     double cv = (mean != 0.0) ? (stdDev / mean) : 0.0;
-    double skew = (stdDev > 0.0) ? ((cubeSum / n) / std::pow(stdDev, 3.0)) : 0.0;
-    double kurt = (stdDev > 0.0) ? ((quadSum / n) / std::pow(stdDev, 4.0)) : 0.0;
+    double skew = (stdDev > 0.0) ? (cubeSum / ((n - 1) * std::pow(stdDev, 3.0))) : 0.0;
+    double kurt = (stdDev > 0.0) ? (quadSum / ((n - 1) * std::pow(stdDev, 4.0))) : 0.0;
     double crr = (maxV > minV) ? ((mean - minV) / (maxV - minV)) : 0.0;
 
     b.min = static_cast<float>(minV);
@@ -256,7 +261,9 @@ StrataStatBundle ComputeStrataStatBundle(const std::vector<double>& values, size
     }
 
     b.mean = static_cast<float>(mean);
-    b.stddev = static_cast<float>(std::sqrt(sqSum / values.size()));
+    // n - 1 divisor, as for the whole-cell statistics and in FUSION 4.40
+    double stratumVariance = (values.size() > 1) ? (sqSum / (values.size() - 1)) : 0.0;
+    b.stddev = static_cast<float>(std::sqrt(stratumVariance));
     b.min = static_cast<float>(minV);
     b.max = static_cast<float>(maxV);
     return b;

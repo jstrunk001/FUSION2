@@ -27,9 +27,36 @@ int RunStrataStatBundleTests() {
         CHECK(b.count == 8, failures);
         CHECK(std::abs(b.proportion - 0.2) < 1e-9, failures);
         CHECK(std::abs(b.mean - 5.0f) < 1e-4, failures);
-        CHECK(std::abs(b.stddev - 2.0f) < 1e-4, failures);
+        // sample standard deviation, n - 1 divisor: sqrt(32 / 7)
+        CHECK(std::abs(b.stddev - 2.1380899f) < 1e-4, failures);
         CHECK(b.min == 2.0f, failures);
         CHECK(b.max == 9.0f, failures);
+    }
+
+    // Whole-cell statistics use the n - 1 divisor of FUSION 4.40 GridMetrics:
+    // the standard deviation squared equals the variance, and skewness and
+    // kurtosis divide by (n - 1) times the standard deviation cubed or to the
+    // fourth power. Expected values computed in R with sd(), var(), and those
+    // two formulas.
+    {
+        std::vector<float> sorted = {2.0f, 4.0f, 4.0f, 4.0f, 5.0f, 5.0f, 7.0f, 9.0f};
+        fusion::metrics::PointStatBundle b = fusion::metrics::ComputePointStatBundleFromSorted(sorted);
+        CHECK(std::abs(b.variance - 4.5714286f) < 1e-4, failures);
+        CHECK(std::abs(b.stddev - 2.1380899f) < 1e-4, failures);
+        CHECK(std::abs(b.stddev * b.stddev - b.variance) < 1e-4, failures);
+        CHECK(std::abs(b.cv - 0.4276180f) < 1e-4, failures);
+        CHECK(std::abs(b.skewness - 0.6138657f) < 1e-4, failures);
+        CHECK(std::abs(b.kurtosis - 2.4335937f) < 1e-4, failures);
+    }
+
+    // A cell with one value has no spread.
+    {
+        std::vector<float> single = {3.0f};
+        fusion::metrics::PointStatBundle b = fusion::metrics::ComputePointStatBundleFromSorted(single);
+        CHECK(b.variance == 0.0f, failures);
+        CHECK(b.stddev == 0.0f, failures);
+        CHECK(b.skewness == 0.0f, failures);
+        CHECK(b.kurtosis == 0.0f, failures);
     }
 
     // Column names and value order stay in lockstep with each other.

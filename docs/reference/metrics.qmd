@@ -32,8 +32,8 @@ Calculated across normalized height values ($Z_i = Z_{point} - Z_{ground}$) for 
 | `elev_stddev` | Standard Deviation | $S = \sqrt{\frac{1}{N-1} \sum (Z_i - \bar{Z})^2}$ |
 | `elev_variance` | Variance | $S^2$ |
 | `elev_cv` | Coefficient of Variation | $CV = \frac{S}{\bar{Z}}$ |
-| `elev_skewness` | Skewness | $\frac{1}{N S^3} \sum (Z_i - \bar{Z})^3$ |
-| `elev_kurtosis` | Kurtosis | $\frac{1}{N S^4} \sum (Z_i - \bar{Z})^4 - 3$ |
+| `elev_skewness` | Skewness | $\frac{1}{(N-1) S^3} \sum (Z_i - \bar{Z})^3$ |
+| `elev_kurtosis` | Kurtosis | $\frac{1}{(N-1) S^4} \sum (Z_i - \bar{Z})^4$ (not excess kurtosis: a normal distribution gives about 3) |
 | `elev_iqr` | Interquartile Range | $IQR = P_{75} - P_{25}$ |
 | `elev_p01`–`elev_p99` | Height Percentiles | 1st, 5th, 10th, 20th, 25th, 30th, 40th, 50th, 60th, 70th, 75th, 80th, 90th, 95th, 99th height percentiles. |
 | `elev_aad` | Average Absolute Deviation | $\frac{1}{N}\sum \lvert Z_i - \bar{Z} \rvert$ (mean absolute deviation about the mean). |

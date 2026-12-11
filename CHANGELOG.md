@@ -6,6 +6,20 @@ Versions match the `VERSION` set in `CMakeLists.txt`'s `project()` call,
 which `build.ps1` reads to build each release's tag and title -- see the
 README's "Distributing built tools" section.
 
+## [Unreleased]
+
+- `elev_stddev`, `int_stddev`, the stratum `_stddev` bands, and the
+  skewness, kurtosis, and coefficient of variation built from them now use
+  the n - 1 divisor of FUSION 4.40 GridMetrics, the divisor
+  `elev_variance` already used. The standard deviation divided by n while
+  the variance divided by n - 1, so the standard deviation squared did not
+  equal the variance. The standard deviation and CV rise by a factor of
+  sqrt(n / (n - 1)) (0.05% at n = 1,000 points, 5.4% at n = 10), skewness
+  falls by sqrt((n - 1) / n) (0.05% and 5.1%), and kurtosis falls by
+  (n - 1) / n (0.1% and 10%). The
+  manual's skewness and kurtosis formulas are corrected to match the code:
+  they divide by N - 1, and kurtosis has no "- 3".
+
 ## [0.0.5] - 2026-12-09
 
 - `gridmetrics` reads only the part of the ground raster under the input
