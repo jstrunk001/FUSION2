@@ -5,12 +5,20 @@ Versions match the `VERSION` set in `CMakeLists.txt`'s `project()` call,
 which `build.ps1` reads to build each release's tag and title -- see the
 README's "Distributing built tools" section.
 
-## [Unreleased]
+## [0.0.6] - 2026-12-10
 
-- `elev_stddev`, `int_stddev`, the stratum `_stddev` bands, and the
+- The height metric bands and columns of `gridmetrics` and `cloudmetrics`
+  are renamed from `elev_*` to `ht_*` (`elev_p95` is now `ht_p95`, and
+  `elev_profile_area` is now `ht_profile_area`). This breaks scripts that
+  read the old names; rename `elev_` to `ht_` in them. The names are
+  `ht_*` with or without `/ground`. Without a ground model the values are
+  the input Z values as read (elevations above the vertical datum for a
+  point cloud), and both tools print a note saying so. `int_*`, stratum,
+  cover, and count names are unchanged.
+- `ht_stddev` (formerly `elev_stddev`), `int_stddev`, the stratum `_stddev` bands, and the
   skewness, kurtosis, and coefficient of variation built from them now use
   the n - 1 divisor of FUSION 4.40 GridMetrics, the divisor
-  `elev_variance` already used. The standard deviation divided by n while
+  `ht_variance` already used. The standard deviation divided by n while
   the variance divided by n - 1, so the standard deviation squared did not
   equal the variance. The standard deviation and CV rise by a factor of
   sqrt(n / (n - 1)) (0.05% at n = 1,000 points, 5.4% at n = 10), skewness

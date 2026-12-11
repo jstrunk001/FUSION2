@@ -13,7 +13,7 @@ Options:
   /exp	Compute additional experimental metrics from RSForTools
   /nodata-as-zero	Raster input only: count missing-data pixels (NaN or the raster's NoData value) as zero-height returns instead of skipping them -- for canopy height models where missing pixels are bare ground, so cover and density include them
   /profile	Report high-resolution wall-clock timing breakdown across decompression, binning, metric computation, and I/O
-  /zexact	Keep heights unrounded for the elev_* metrics. By default each height is set to the middle of its 2 cm (meters) or 1/16 ft (feet) step first, which moves no height by more than 1 cm, leaves elev_mode unchanged, and makes the metrics faster to compute
+  /zexact	Keep heights unrounded for the ht_* metrics. By default each height is set to the middle of its 2 cm (meters) or 1/16 ft (feet) step first, which moves no height by more than 1 cm, leaves ht_mode unchanged, and makes the metrics faster to compute
   /vrt	Batch/tiled mode: generate a GDAL Virtual Raster (.vrt) across tile rasters (on by default)
   /merge	Batch/tiled mode: merge the VRT into a single global GeoTIFF file
   /ground:<value>	Path to ground surface DEM raster (GeoTIFF, ENVI, IMG), or a directory of DTM tiles to mosaic on the fly (default: )
@@ -33,7 +33,7 @@ Options:
   /surfstats-source:<value>	Elevation source for /surfstats: max (typical CHM top-surface use) or mean (ground-DTM-style runs) (default: max)
   /nodata:<value>	Value for cells with zero returns at all: NA, or a number such as 0, -9999, or inf (default: NA)
   /extent:<value>	Batch/tiled mode: project extent LLX,LLY,URX,URY (default: the extent of the input files, snapped to the cell size) (default: )
-  /noheight:<value>	Value for height-dependent bands (elev_*, int_*) when a cell has returns but none clear the height cutoff: NA, or a number such as 0, -9999, or inf (default: 0)
+  /noheight:<value>	Value for height-dependent bands (ht_*, int_*) when a cell has returns but none clear the height cutoff: NA, or a number such as 0, -9999, or inf (default: 0)
   /rgb:<value>	Comma-separated spectral channels to compute a statistic bundle for: R, G, B, N, or all (every channel the input file's LAS point format actually carries) (default: )
   /voxelsize:<value>	3D voxel resolution for voxel volume metrics (same units as the input) (default: 20.0)
   /outroot:<value>	Base root name for output CSV summary metrics tables (default: )
