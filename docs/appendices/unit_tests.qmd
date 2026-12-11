@@ -17,7 +17,7 @@ the finished tools on real data.
 |:--------|:----------------------------------|
 | PointFilter | The shared `/class` and `/return` filter (@sec-point-filtering): the default noise exclusion, whitelists, blacklists, return-number lists and mnemonics, and that withheld points are always dropped. |
 | StrataStatBundle | The per-height-layer statistics behind `/strata`: each layer's count, proportion, mean, standard deviation, minimum, and maximum match hand-computed values, an empty layer reports zero without error, and column names stay in step with values. The whole-cell standard deviation, variance, coefficient of variation, skewness, and kurtosis match values computed in R with the n - 1 divisor of FUSION 4.40, the standard deviation squared equals the variance, and a cell with one value reports zero spread. |
-| GetMode | The height mode statistic (`elev_mode`) finds the most common height bin and breaks ties consistently. |
+| GetMode | The height mode statistic (`ht_mode`) finds the most common height bin and breaks ties consistently. |
 | LASWriter/LASReader | Point clouds written and read back unchanged: point formats 1, 3, 6, and 7 in LAS and compressed LAZ (including every point of a LAS 1.4 format 6 LAZ file), colour values, coordinate-system records (WKT and GeoTIFF keys), and the header's GPS-time and WKT flags. |
 | ChmSmoothing | `canopymodel /smooth` gives the same result as a plain moving average, including at grid edges and around empty cells, which stay empty. |
 | TableWriter | CSV and SQLite table output (`/output-table`) writes every row and value, including when per-tile tables are joined into one. |

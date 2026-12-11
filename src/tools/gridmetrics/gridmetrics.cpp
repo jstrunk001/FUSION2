@@ -453,7 +453,7 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
         }
     }
 
-    // Height rounding for the elev_* metrics (see HeightRounding.h): units
+    // Height rounding for the ht_* metrics (see HeightRounding.h): units
     // from /zunits or the CRS, off with /zexact
     fusion::metrics::HeightRounding heightRounding;
     std::string roundingError;
@@ -464,7 +464,7 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
     }
     if (heightRounding.isEnabled) {
         std::cout << "[GridMetrics] Rounding heights to 1/" << heightRounding.multiplier << " " << heightRounding.units
-                  << " for the elev_* metrics (units from " << heightRounding.unitsSource << "; /zexact turns this off).\n";
+                  << " for the ht_* metrics (units from " << heightRounding.unitsSource << "; /zexact turns this off).\n";
     } else {
         std::cout << "[GridMetrics] Heights are not rounded: " << heightRounding.disabledReason << ".\n";
     }
@@ -626,7 +626,7 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
         size_t numCells = static_cast<size_t>(cols) * rows;
         float ND = opts.nodataValue;
 
-        std::vector<std::string> elevColNames = fusion::metrics::PointStatBundleColumnNames("elev_");
+        std::vector<std::string> elevColNames = fusion::metrics::PointStatBundleColumnNames("ht_");
         std::vector<std::string> intColNames = fusion::metrics::PointStatBundleColumnNames("int_");
         std::vector<std::vector<float>> elevBands(elevColNames.size(), std::vector<float>(numCells, ND));
         std::vector<std::vector<float>> intBands(intColNames.size(), std::vector<float>(numCells, ND));
@@ -764,7 +764,7 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
 
         std::vector<BandDef> bandDefs;
         for (size_t k = 0; k < elevColNames.size(); ++k) bandDefs.push_back({elevColNames[k], elevBands[k]});
-        bandDefs.push_back({"elev_profile_area", elevProfileArea});
+        bandDefs.push_back({"ht_profile_area", elevProfileArea});
         bandDefs.push_back({"canopy_cover", bandCover});
         bandDefs.push_back({"point_density", bandDensity});
         for (size_t rn = 0; rn < returnNumberBands.size(); ++rn) {
@@ -820,7 +820,7 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
 
             std::vector<std::string> columnNames = {"Col", "Row", "X", "Y", "TotalReturns", "FirstReturns"};
             for (const auto& name : elevColNames) columnNames.push_back(name);
-            columnNames.push_back("elev_profile_area");
+            columnNames.push_back("ht_profile_area");
             columnNames.push_back("CanopyCover");
             columnNames.push_back("PointDensity");
             for (int rn = 1; rn <= 9; ++rn) columnNames.push_back("r" + std::to_string(rn) + "count");
@@ -1001,7 +1001,7 @@ int main(int argc, char* argv[]) {
     parser.AddFlag("strataraster", "With /strata or /intstrata, also append per-stratum bands (density_stratum_NN, stratum_NN_count/proportion/mean/stddev/min/max, intstratum_NN_...) to the multiband output, in single-file and batch mode");
     parser.AddFlag("rgbstrata", "With /rgb and /strata both set, also append a mean/stddev/min/max band set (and matching CSV columns) per selected spectral channel within each height-stratum bucket (<channel>_stratum_NN_*).");
     parser.AddOption("nodata", "Value for cells with zero returns at all: NA, or a number such as 0, -9999, or inf", "NA");
-    parser.AddOption("noheight", "Value for height-dependent bands (elev_*, int_*) when a cell has returns but none clear the height cutoff: NA, or a number such as 0, -9999, or inf", "0");
+    parser.AddOption("noheight", "Value for height-dependent bands (ht_*, int_*) when a cell has returns but none clear the height cutoff: NA, or a number such as 0, -9999, or inf", "0");
     parser.AddOption("rgb", "Comma-separated spectral channels to compute a statistic bundle for: R, G, B, N, or all (every channel the input file's LAS point format actually carries)");
     parser.AddOption("voxelsize", "3D voxel resolution for voxel volume metrics (same units as the input)", "20.0");
     parser.AddFlag("exp", "Compute additional experimental metrics from RSForTools");
@@ -1014,7 +1014,7 @@ int main(int argc, char* argv[]) {
     parser.AddFlag("noraster", "Skip writing the GeoTIFF raster(s) -- only valid together with /output-table, since a run must produce at least one output");
     parser.AddFlag("nodata-as-zero", "Raster input only: count missing-data pixels (NaN or the raster's NoData value) as zero-height returns instead of skipping them -- for canopy height models where missing pixels are bare ground, so cover and density include them");
     parser.AddFlag("profile", "Report high-resolution wall-clock timing breakdown across decompression, binning, metric computation, and I/O");
-    parser.AddFlag("zexact", "Keep heights unrounded for the elev_* metrics. By default each height is set to the middle of its 2 cm (meters) or 1/16 ft (feet) step first, which moves no height by more than 1 cm, leaves elev_mode unchanged, and makes the metrics faster to compute");
+    parser.AddFlag("zexact", "Keep heights unrounded for the ht_* metrics. By default each height is set to the middle of its 2 cm (meters) or 1/16 ft (feet) step first, which moves no height by more than 1 cm, leaves ht_mode unchanged, and makes the metrics faster to compute");
     parser.AddOption("zunits", "Units of the output heights for rounding: m or ft. Default: the linear unit of the input's CRS. Needed when heights are not in that unit (for example NAIP-CHM centimeters converted with /zmult:0.01 are meters)");
 
     // Batch/tiled mode options (used only when the positional input is a directory --
@@ -1067,6 +1067,12 @@ int main(int argc, char* argv[]) {
             return 1;
         }
         groundCheck.Close();
+    }
+    // The height bands are named ht_* in every run; without a ground model
+    // they hold the input Z values as read, so say so once.
+    if (groundPathStr.empty()) {
+        std::cout << "Note: no /ground given, so the ht_* bands hold the input Z values as read: "
+                  << "elevations above the vertical datum for a point cloud, heights for a canopy height raster.\n";
     }
 
     // Raster input runs in tiled mode when it is a folder of rasters, or a
@@ -1236,7 +1242,7 @@ int main(int argc, char* argv[]) {
     // (same values as GetElevation(), see BilinearSampler)
     fusion::raster::BilinearSampler groundSampler(groundRaster);
 
-    // Height rounding for the elev_* metrics (see HeightRounding.h): units
+    // Height rounding for the ht_* metrics (see HeightRounding.h): units
     // from /zunits or the CRS (the input's, else the ground raster's), off
     // with /zexact
     std::string roundingWKT = !gridProjectionWKT.empty()
@@ -1251,7 +1257,7 @@ int main(int argc, char* argv[]) {
     }
     if (heightRounding.isEnabled) {
         std::cout << "[GridMetrics] Rounding heights to 1/" << heightRounding.multiplier << " " << heightRounding.units
-                  << " for the elev_* metrics (units from " << heightRounding.unitsSource << "; /zexact turns this off).\n";
+                  << " for the ht_* metrics (units from " << heightRounding.unitsSource << "; /zexact turns this off).\n";
     } else {
         std::cout << "[GridMetrics] Heights are not rounded: " << heightRounding.disabledReason << ".\n";
     }
@@ -1293,14 +1299,14 @@ int main(int argc, char* argv[]) {
     // of sync. elevProfileArea is the one legacy column PointStatBundle
     // doesn't cover (it needs the full percentile curve, not a single
     // value-vector reduction).
-    std::vector<std::string> elevColNames = fusion::metrics::PointStatBundleColumnNames("elev_");
+    std::vector<std::string> elevColNames = fusion::metrics::PointStatBundleColumnNames("ht_");
     std::vector<std::string> intColNames = fusion::metrics::PointStatBundleColumnNames("int_");
     std::vector<std::vector<float>> elevBands(elevColNames.size(), std::vector<float>(numCells, ND));
     std::vector<std::vector<float>> intBands(intColNames.size(), std::vector<float>(numCells, ND));
     std::vector<float> elevProfileArea(numCells, ND);
 
     // Raw (pre-sentinel-substitution) top-of-cell elevation, used only to
-    // feed /surfstats -- kept separate from the elev_max/elev_mean bands
+    // feed /surfstats -- kept separate from the ht_max/ht_mean bands
     // above so ComputeSurfaceStatsGrid's single-noData-value contract isn't
     // confused by two different sentinel values (nodata for an empty cell,
     // noheight for a below-cutoff one) both possibly appearing in the same
@@ -1311,7 +1317,7 @@ int main(int argc, char* argv[]) {
     std::vector<float> surfSourceMax(enableSurfStats ? numCells : 0, kSurfNoValue);
     std::vector<float> surfSourceMean(enableSurfStats ? numCells : 0, kSurfNoValue);
 
-    // /rgb: (item 7) -- same call shape as elev_/int_ above, looped over
+    // /rgb: (item 7) -- same call shape as ht_/int_ above, looped over
     // the selected channel list instead of called once. Keyed by prefix
     // ("red","green","blue","nir") since a run may select any subset.
     std::vector<std::string> spectralChannelPrefixes;
@@ -1385,7 +1391,7 @@ int main(int argc, char* argv[]) {
             }
         } else {
             // Points landed in this cell, but none cleared /minht -- every
-            // elev_* band is a real "no canopy height data" answer, not a
+            // ht_* band is a real "no canopy height data" answer, not a
             // "nothing here" one, so it gets /noheight rather than /nodata.
             float NH = sentinel.noheight.value;
             for (auto& band : elevBands) {
@@ -1976,7 +1982,7 @@ int main(int argc, char* argv[]) {
         for (size_t k = 0; k < elevColNames.size(); ++k) {
             bandDefs.push_back({elevColNames[k], elevBands[k]});
         }
-        bandDefs.push_back({"elev_profile_area", elevProfileArea});
+        bandDefs.push_back({"ht_profile_area", elevProfileArea});
         bandDefs.push_back({"canopy_cover", bandCover});
         bandDefs.push_back({"point_density", bandDensity});
         for (size_t rn = 0; rn < returnNumberBands.size(); ++rn) {
@@ -2076,7 +2082,7 @@ int main(int argc, char* argv[]) {
         {
             std::vector<std::string> columnNames = {"Col", "Row", "X", "Y", "TotalReturns", "FirstReturns"};
         for (const auto& name : elevColNames) columnNames.push_back(name);
-        columnNames.push_back("elev_profile_area");
+        columnNames.push_back("ht_profile_area");
         columnNames.push_back("CanopyCover");
         columnNames.push_back("PointDensity");
         for (int rn = 1; rn <= 9; ++rn) columnNames.push_back("r" + std::to_string(rn) + "count");

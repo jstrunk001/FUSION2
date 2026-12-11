@@ -42,7 +42,7 @@ struct CloudStatsRow {
     uint64_t totalPoints{0};
     uint64_t pointsAboveMinHt{0};
     double canopyCover{0.0};
-    std::vector<float> elevVals; // PointStatBundleAsVector("elev_") order, or all-sentinel
+    std::vector<float> elevVals; // PointStatBundleAsVector("ht_") order, or all-sentinel
     float elevProfileArea{0.0f};
     std::vector<float> intVals;  // same, for intensities
 };
@@ -55,7 +55,7 @@ struct CloudStatsRow {
 // rule: totalPts == 0 (nothing at all landed here) resolves every field,
 // including the counts themselves, to /nodata; totalPts > 0 but
 // heights.empty() (points exist but none clear /minht) resolves only the
-// height-filtered fields (elev_*, int_*, elev_profile_area) to /noheight --
+// height-filtered fields (ht_*, int_*, ht_profile_area) to /noheight --
 // canopyCover is well-defined directly from the unfiltered return count, so
 // it's never subject to /noheight.
 static CloudStatsRow ComputeCloudStats(
@@ -234,7 +234,7 @@ static void WriteSpectralStrataColumns(std::ofstream& out,
 }
 
 // /rgb: (item 7) -- one full statistic bundle per selected spectral
-// channel, same call shape as elev_/int_ but looped over the channel list.
+// channel, same call shape as ht_/int_ but looped over the channel list.
 // Applies the same /noheight-when-empty-but-not-nodata rule as int_.
 static void WriteSpectralHeader(std::ofstream& out, const std::vector<fusion::metrics::SpectralChannelSpec>& channels) {
     for (const auto& spec : channels) {
@@ -319,11 +319,11 @@ int main(int argc, char* argv[]) {
     std::vector<double> intStrata = parser.GetOption("intstrata") ? fusion::cli::ParseFloatList(*parser.GetOption("intstrata")) : strata;
     size_t numStrataBuckets = strata.empty() ? 0 : strata.size() + 1;
 
-    std::vector<std::string> elevColNames = fusion::metrics::PointStatBundleColumnNames("elev_");
+    std::vector<std::string> elevColNames = fusion::metrics::PointStatBundleColumnNames("ht_");
     std::vector<std::string> intColNames = fusion::metrics::PointStatBundleColumnNames("int_");
     // Column count for /rgb's own whole-cloud/feature per-channel bundle
     // (unaffected by the /strata simplification below -- still the full
-    // ~38-stat bundle, same as elev_/int_).
+    // ~38-stat bundle, same as ht_/int_).
     size_t fullBundleColCount = fusion::metrics::PointStatBundleColumnNames("").size();
 
     fusion::lidar::PointFilter pointFilter = fusion::lidar::PointFilter::FromParser(parser);
@@ -342,6 +342,12 @@ int main(int argc, char* argv[]) {
                                       posArgs.back().find(".img") != std::string::npos ||
                                       posArgs.back().find(".asc") != std::string::npos)) {
         groundPathStr = posArgs.back();
+    }
+    // The height columns are named ht_* in every run; without a ground model
+    // they hold the input Z values as read, so say so once.
+    if (groundPathStr.empty()) {
+        std::cout << "Note: no /ground given, so the ht_* columns hold the input Z values as read: "
+                  << "elevations above the vertical datum for a point cloud, heights for a canopy height raster.\n";
     }
     if (!groundPathStr.empty()) {
         hasGround = groundRaster.Open(groundPathStr);
@@ -525,7 +531,7 @@ int main(int argc, char* argv[]) {
 
         outFile << "FeatureIndex,Label,TotalPoints,CanopyPoints,CanopyCoverPct";
         for (const auto& name : elevColNames) outFile << "," << name;
-        outFile << ",elev_profile_area";
+        outFile << ",ht_profile_area";
         for (const auto& name : intColNames) outFile << "," << name;
         WriteStrataHeader(outFile, numStrataBuckets, "stratum_");
         WriteStrataHeader(outFile, intStrata.empty() ? 0 : intStrata.size() + 1, "intstratum_");
@@ -673,7 +679,7 @@ int main(int argc, char* argv[]) {
 
     outFile << "Filename,TotalPoints,CanopyPoints,CanopyCoverPct";
     for (const auto& name : elevColNames) outFile << "," << name;
-    outFile << ",elev_profile_area";
+    outFile << ",ht_profile_area";
     for (const auto& name : intColNames) outFile << "," << name;
     WriteStrataHeader(outFile, numStrataBuckets, "stratum_");
     WriteStrataHeader(outFile, intStrata.empty() ? 0 : intStrata.size() + 1, "intstratum_");

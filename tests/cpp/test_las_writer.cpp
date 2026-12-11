@@ -273,7 +273,7 @@ int RunLASWriterTests() {
         fusion::raster::GDALRaster outRaster;
         CHECK(outRaster.Create(rasterPath, 10, 10, 1, "Float32", "GTiff", header.projectionWKT, geotransform, -9999.0), failures);
         outRaster.WriteBandData(1, dummyData);
-        outRaster.SetBandDescription(1, "elev_p95");
+        outRaster.SetBandDescription(1, "ht_p95");
         outRaster.Close();
 
         fusion::raster::GDALRaster inRaster;
@@ -285,14 +285,14 @@ int RunLASWriterTests() {
         fusion::raster::GDALRaster inVrt;
         CHECK(inVrt.Open(vrtPath), failures);
         CHECK(!inVrt.GetInfo().projectionWKT.empty(), failures);
-        CHECK(inVrt.GetBandDescription(1) == "elev_p95", failures);
+        CHECK(inVrt.GetBandDescription(1) == "ht_p95", failures);
         inVrt.Close();
 
         CHECK(fusion::raster::GDALRaster::MergeVRTToGeoTIFF(vrtPath, mergedPath), failures);
         fusion::raster::GDALRaster inMerged;
         CHECK(inMerged.Open(mergedPath), failures);
         CHECK(!inMerged.GetInfo().projectionWKT.empty(), failures);
-        CHECK(inMerged.GetBandDescription(1) == "elev_p95", failures);
+        CHECK(inMerged.GetBandDescription(1) == "ht_p95", failures);
         inMerged.Close();
 
         std::filesystem::remove(rasterPath);

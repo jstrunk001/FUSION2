@@ -169,14 +169,14 @@ def main():
         total, canopy, cover, mean_height = expected_stats(heights, (0.0, 0.0, 200.0, 200.0), nodata_as_zero)
         check_close(f"{label}whole raster TotalPoints", row["TotalPoints"], total)
         check_close(f"{label}whole raster CanopyCoverPct", row["CanopyCoverPct"], cover)
-        check_close(f"{label}whole raster elev_mean", row["elev_mean"], mean_height)
+        check_close(f"{label}whole raster ht_mean", row["ht_mean"], mean_height)
 
         # 2. a folder of tiles gives the same row
         out_folder = work / f"folder_{tag}.csv"
         run(exe, [tile_dir, *common, *nodata_flag, f"/output:{out_folder}"])
         row_folder = read_rows(out_folder)[0]
         check_close(f"{label}folder TotalPoints", row_folder["TotalPoints"], total)
-        check_close(f"{label}folder elev_mean", row_folder["elev_mean"], mean_height)
+        check_close(f"{label}folder ht_mean", row_folder["ht_mean"], mean_height)
 
         # 3. /shape: one row per polygon
         out_shape = work / f"shape_{tag}.csv"
@@ -188,7 +188,7 @@ def main():
             check_close(f"{label}polygon {name} TotalPoints", rows_shape[name]["TotalPoints"], total)
             check_close(f"{label}polygon {name} CanopyPoints", rows_shape[name]["CanopyPoints"], canopy)
             check_close(f"{label}polygon {name} CanopyCoverPct", rows_shape[name]["CanopyCoverPct"], cover)
-            check_close(f"{label}polygon {name} elev_mean", rows_shape[name]["elev_mean"], mean_height)
+            check_close(f"{label}polygon {name} ht_mean", rows_shape[name]["ht_mean"], mean_height)
     print("ALL CHECKS PASSED")
 
 

@@ -95,13 +95,13 @@
 | gridmetrics | no band is empty in every cell | hard | pass | none | none |
 | gridmetrics | grid has the expected rows x columns for the tile | hard | pass | 20x20 | 20x20 |
 | gridmetrics | per-cell return counts match R | hard | pass | 0 | 0 mismatched cells |
-| gridmetrics | no elev_​max cell exceeds the tallest point above ground | hard | pass | 0 cells; max 177.84 | 0 cells above 181.06 ft |
+| gridmetrics | no ht_​max cell exceeds the tallest point above ground | hard | pass | 0 cells; max 177.84 | 0 cells above 181.06 ft |
 | gridmetrics | CSV table has one row per raster cell | hard | pass | 400 | 400 |
-| gridmetrics | CSV elev_​mean matches the raster band | hard | pass | 0 | all cells equal |
+| gridmetrics | CSV ht_​mean matches the raster band | hard | pass | 0 | all cells equal |
 | cloudmetrics | cloudmetrics tile: exits with status 0 | hard | pass | 0 | 0 |
 | cloudmetrics | tile metrics CSV written | hard | pass | cloudmetrics_​tile.csv | cloudmetrics_​tile.csv |
 | cloudmetrics | tile: total points matches the tile | hard | pass | 70286 | 70286 |
-| cloudmetrics | tile: elev_​max within the tallest point above ground | hard | pass | 177.83 | <= 181.06 ft |
+| cloudmetrics | tile: ht_​max within the tallest point above ground | hard | pass | 177.83 | <= 181.06 ft |
 | cloudmetrics | tile: canopy points (> 2 ft) match R (within 1%) | hard | pass | 62176 | 62176 |
 | cloudmetrics | cloudmetrics /​shape: exits with status 0 | hard | pass | 0 | 0 |
 | cloudmetrics | per-plot metrics CSV written | hard | pass | cloudmetrics_​plots.csv | cloudmetrics_​plots.csv |
@@ -170,8 +170,8 @@
 | gridmetrics | DSM raster metrics raster: coordinate system attached | soft | pass | present | present |
 | gridmetrics | DSM raster: no intensity bands (a raster has no intensity) | hard | pass | 0 | 0 |
 | gridmetrics | DSM raster: per-cell pixel counts match R | hard | pass | 0 | 0 mismatched cells |
-| gridmetrics | DSM raster: elev_​max matches R in every cell (within 0.02... | hard | pass | 0.01 | < 0.0201 |
-| gridmetrics | DSM raster: elev_​mean matches R in every cell (within 0.0... | hard | pass | 0.0025 | < 0.0201 |
+| gridmetrics | DSM raster: ht_​max matches R in every cell (within 0.02... | hard | pass | 0.01 | < 0.0201 |
+| gridmetrics | DSM raster: ht_​mean matches R in every cell (within 0.0... | hard | pass | 0.0025 | < 0.0201 |
 | gridmetrics | CHM raster: metrics raster written | hard | pass | meta_​chm_​gridmetrics.tif | meta_​chm_​gridmetrics.tif |
 | gridmetrics | CHM raster: metrics table written | hard | pass | meta_​chm_​table.csv | meta_​chm_​table.csv |
 | gridmetrics | CHM raster: grid covers the raster's extent | hard | pass | 425750,​  426250,​ 5180750,​ 5... | 425750,​  426250,​ 5180750,​ 5... |
@@ -179,8 +179,8 @@
 | gridmetrics | CHM raster metrics raster: coordinate system attached | soft | pass | present | present |
 | gridmetrics | CHM raster: no intensity bands (a raster has no intensity) | hard | pass | 0 | 0 |
 | gridmetrics | CHM raster: per-cell pixel counts match R | hard | pass | 0 | 0 mismatched cells |
-| gridmetrics | CHM raster: elev_​max matches R in every cell (within 0.01... | hard | pass | 0.01 | < 0.0101 |
-| gridmetrics | CHM raster: elev_​mean matches R in every cell (within 0.0... | hard | pass | 0.01 | < 0.0101 |
+| gridmetrics | CHM raster: ht_​max matches R in every cell (within 0.01... | hard | pass | 0.01 | < 0.0101 |
+| gridmetrics | CHM raster: ht_​mean matches R in every cell (within 0.0... | hard | pass | 0.01 | < 0.0101 |
 | gridmetrics | /​profile: timing table lists every section | hard | pass | 6 | 6 |
 | gridmetrics | /​profile: sections add up to the total (within 0.003 s) | hard | pass | 3.08 | 3.081 |
 | gridmetrics | gridmetrics batch: exits with status 0 | hard | pass | 0 | 0 |
@@ -189,13 +189,13 @@
 | gridmetrics | batch virtual raster written | hard | pass | project_​gridmetrics.vrt | project_​gridmetrics.vrt |
 | gridmetrics | no /​extent: grid is the input's extent snapped to the cel... | hard | pass | 1023750,​ 1023960,​  598870,​ ... | 1023750,​ 1023960,​  598870,​ ... |
 | gridmetrics | batch virtual raster: coordinate system attached | soft | pass | present | present |
-| gridmetrics | virtual raster band names match the tile rasters' | hard | pass | elev_​min,​elev_​max,​elev_​mean | elev_​min,​elev_​max,​elev_​mean |
+| gridmetrics | virtual raster band names match the tile rasters' | hard | pass | ht_​min,​ht_​max,​ht_​mean | ht_​min,​ht_​max,​ht_​mean |
 | gridmetrics | /​merge GeoTIFF written | hard | pass | project_​gridmetrics_​merged.tif | project_​gridmetrics_​merged.tif |
-| gridmetrics | /​merge GeoTIFF band names match the tile rasters' | hard | pass | elev_​min,​elev_​max,​elev_​mean | elev_​min,​elev_​max,​elev_​mean |
+| gridmetrics | /​merge GeoTIFF band names match the tile rasters' | hard | pass | ht_​min,​ht_​max,​ht_​mean | ht_​min,​ht_​max,​ht_​mean |
 | gridmetrics | returns summed over all cells equal the point count | hard | pass | 70286 | 70286 |
 | gridmetrics | per-cell return counts match R,​ including along tile seams | hard | pass | 0 | 0 mismatched cells |
-| gridmetrics | positional ground applied: no elev_​max cell above the tal... | hard | pass | 0 cells; max 177.84 | 0 cells above 181.06 ft |
-| gridmetrics | elev_​max matches R's tallest height per cell (median unde... | hard | pass | 0.0154 | < 0.1 ft |
+| gridmetrics | positional ground applied: no ht_​max cell above the tal... | hard | pass | 0 cells; max 177.84 | 0 cells above 181.06 ft |
+| gridmetrics | ht_​max matches R's tallest height per cell (median unde... | hard | pass | 0.0154 | < 0.1 ft |
 | gridmetrics | /​strataraster: one count band per height layer | hard | pass | 6 | 6 |
 | gridmetrics | /​strataraster: layer counts add to each cell's returns | hard | pass | 0 | 0 mismatched cells |
 | gridmetrics | batch table written | hard | pass | gridmetrics_​batch_​table.csv | gridmetrics_​batch_​table.csv |
@@ -241,14 +241,14 @@
 | cloudmetrics | /​zmult metrics CSV written | hard | pass | cloudmetrics_​tile_​meters.csv | cloudmetrics_​tile_​meters.csv |
 | cloudmetrics | /​zmult: total points unchanged | hard | pass | 70286 | 70286 |
 | cloudmetrics | /​zmult: canopy points (above 2 ft = 0.6096 m) within 3 of... | hard | pass | 62176 | 62176 |
-| cloudmetrics | /​zmult: elev_​max is the feet value * 0.3048 (within 0.01 m) | hard | pass | 54.203 | 54.203 |
+| cloudmetrics | /​zmult: ht_​max is the feet value * 0.3048 (within 0.01 m) | hard | pass | 54.203 | 54.203 |
 | cloudmetrics | cloudmetrics /​zmult_​ground /​zmult: exits with status 0 | hard | pass | 0 | 0 |
 | cloudmetrics | /​zmult_​ground /​zmult metrics CSV written | hard | pass | cloudmetrics_​tile_​ground_​me... | cloudmetrics_​tile_​ground_​me... |
-| cloudmetrics | /​zmult_​ground /​zmult: elev_​max equals the meters run (wit... | hard | pass | 54.203 | 54.203 |
+| cloudmetrics | /​zmult_​ground /​zmult: ht_​max equals the meters run (wit... | hard | pass | 54.203 | 54.203 |
 | gridmetrics | gridmetrics /​zmult /​zunits:m: exits with status 0 | hard | pass | 0 | 0 |
 | gridmetrics | /​zmult metrics raster written | hard | pass | TC_​1372_​forest200ft_​gridmet... | TC_​1372_​forest200ft_​gridmet... |
 | gridmetrics | /​zmult: same grid as the feet run | hard | pass | 400 | 400 |
-| gridmetrics | /​zmult /​zunits:m: elev_​max in every cell is the feet valu... | hard | pass | 0.01862 | < 0.0196 m |
+| gridmetrics | /​zmult /​zunits:m: ht_​max in every cell is the feet valu... | hard | pass | 0.01862 | < 0.0196 m |
 | gridmetrics | gridmetrics /​threads:1: exits with status 0 | hard | pass | 0 | 0 |
 | gridmetrics | gridmetrics /​threads:16: exits with status 0 | hard | pass | 0 | 0 |
 | gridmetrics | /​threads:1: metrics raster written | hard | pass | naip3d_​dsm_​gridmetrics.tif | naip3d_​dsm_​gridmetrics.tif |

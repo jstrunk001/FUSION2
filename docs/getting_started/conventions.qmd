@@ -69,7 +69,7 @@ without an error message and without writing their output when the
 folder is missing.
 
 Rasters are written as GeoTIFF, with each band named (for example
-`elev_p95` or `canopy_cover`) so GIS software and R show the band names.
+`ht_p95` or `canopy_cover`) so GIS software and R show the band names.
 Point clouds are written as LAS or LAZ, chosen by the output file's
 extension. They keep the input's point format, scale, offsets, GPS-time
 type, and coordinate system.

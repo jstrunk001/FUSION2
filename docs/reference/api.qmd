@@ -152,7 +152,7 @@ Wrapper around GDAL datasets supporting single-band ground DEMs and multi-band c
 - `bool SetCellValue(int col, int row, double value, int band = 1)`
   - Writes cell value at column and row indices.
 - `bool SetBandDescription(int band, const std::string& description)`
-  - Sets descriptive string tag for a GDAL raster band (e.g. `"elev_p95"` or `"canopy_cover"`).
+  - Sets descriptive string tag for a GDAL raster band (e.g. `"ht_p95"` or `"canopy_cover"`).
 - `std::string GetBandDescription(int band) const`
   - Retrieves description string for band.
 - `bool ReadBandData(int band, std::vector<float>& buffer) const`

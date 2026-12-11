@@ -37,7 +37,7 @@ One CSV table per run. Each row starts with an identifier (`Filename`,
 or with `/shape` the polygon's `FeatureIndex` and `Label`), then
 `TotalPoints`,
 `CanopyPoints`, `CanopyCoverPct`, and the full set of height and
-intensity statistics (`elev_*`, `int_*`). The per-plot table on this run
+intensity statistics (`ht_*`, `int_*`). The per-plot table on this run
 has 84 columns.
 
 ## Results

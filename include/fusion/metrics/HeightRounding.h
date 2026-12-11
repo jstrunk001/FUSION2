@@ -9,7 +9,7 @@
 namespace fusion::metrics {
 
 // Rounds heights to a fixed step before the height-distribution metrics
-// (elev_* bands) are computed. A height h becomes the middle of the step it
+// (ht_* bands) are computed. A height h becomes the middle of the step it
 // falls in, (floor(h * multiplier) + 0.5) / multiplier, in the output
 // vertical units (after /ground, /zmult, and /zshift):
 //   meters: multiplier 50, a 2 cm step
@@ -20,7 +20,7 @@ namespace fusion::metrics {
 // which is the slowest part of the metric computation. /zexact turns
 // rounding off.
 //
-// Why the middle of the step: elev_mode is the most common 0.5-unit bin.
+// Why the middle of the step: ht_mode is the most common 0.5-unit bin.
 // A 0.5 m bin is exactly 25 steps of 2 cm, and a 0.5 ft bin exactly 8 steps
 // of 1/16 ft, so a step never straddles a bin edge, and moving a height to
 // the middle of its own step never moves it to another bin. The mode is

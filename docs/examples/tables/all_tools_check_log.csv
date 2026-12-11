@@ -94,13 +94,13 @@ step,tool,check,severity,passed,observed,expected,result,build_modified
 10,gridmetrics,no band is empty in every cell,hard,TRUE,none,none,pass,2026-12-07 14:42
 10,gridmetrics,grid has the expected rows x columns for the tile,hard,TRUE,20x20,20x20,pass,2026-12-07 14:42
 10,gridmetrics,per-cell return counts match R,hard,TRUE,0,0 mismatched cells,pass,2026-12-07 14:42
-10,gridmetrics,no elev_max cell exceeds the tallest point above ground,hard,TRUE,0 cells; max 177.84,0 cells above 181.06 ft,pass,2026-12-07 14:42
+10,gridmetrics,no ht_max cell exceeds the tallest point above ground,hard,TRUE,0 cells; max 177.84,0 cells above 181.06 ft,pass,2026-12-07 14:42
 10,gridmetrics,CSV table has one row per raster cell,hard,TRUE,400,400,pass,2026-12-07 14:42
-10,gridmetrics,CSV elev_mean matches the raster band,hard,TRUE,0,all cells equal,pass,2026-12-07 14:42
+10,gridmetrics,CSV ht_mean matches the raster band,hard,TRUE,0,all cells equal,pass,2026-12-07 14:42
 11,cloudmetrics,cloudmetrics tile: exits with status 0,hard,TRUE,0,0,pass,2026-12-07 14:42
 11,cloudmetrics,tile metrics CSV written,hard,TRUE,cloudmetrics_tile.csv,cloudmetrics_tile.csv,pass,2026-12-07 14:42
 11,cloudmetrics,tile: total points matches the tile,hard,TRUE,70286,70286,pass,2026-12-07 14:42
-11,cloudmetrics,tile: elev_max within the tallest point above ground,hard,TRUE,177.83,<= 181.06 ft,pass,2026-12-07 14:42
+11,cloudmetrics,tile: ht_max within the tallest point above ground,hard,TRUE,177.83,<= 181.06 ft,pass,2026-12-07 14:42
 11,cloudmetrics,tile: canopy points (> 2 ft) match R (within 1%),hard,TRUE,62176,62176,pass,2026-12-07 14:42
 11,cloudmetrics,cloudmetrics /shape: exits with status 0,hard,TRUE,0,0,pass,2026-12-07 14:42
 11,cloudmetrics,per-plot metrics CSV written,hard,TRUE,cloudmetrics_plots.csv,cloudmetrics_plots.csv,pass,2026-12-07 14:42
@@ -169,8 +169,8 @@ step,tool,check,severity,passed,observed,expected,result,build_modified
 17,gridmetrics,DSM raster metrics raster: coordinate system attached,soft,TRUE,present,present,pass,2026-12-07 14:42
 17,gridmetrics,DSM raster: no intensity bands (a raster has no intensity),hard,TRUE,0,0,pass,2026-12-07 14:42
 17,gridmetrics,DSM raster: per-cell pixel counts match R,hard,TRUE,0,0 mismatched cells,pass,2026-12-07 14:42
-17,gridmetrics,DSM raster: elev_max matches R in every cell (within 0.0201 m),hard,TRUE,0.01,< 0.0201,pass,2026-12-07 14:42
-17,gridmetrics,DSM raster: elev_mean matches R in every cell (within 0.0201 m),hard,TRUE,0.0025,< 0.0201,pass,2026-12-07 14:42
+17,gridmetrics,DSM raster: ht_max matches R in every cell (within 0.0201 m),hard,TRUE,0.01,< 0.0201,pass,2026-12-07 14:42
+17,gridmetrics,DSM raster: ht_mean matches R in every cell (within 0.0201 m),hard,TRUE,0.0025,< 0.0201,pass,2026-12-07 14:42
 17,gridmetrics,CHM raster: metrics raster written,hard,TRUE,meta_chm_gridmetrics.tif,meta_chm_gridmetrics.tif,pass,2026-12-07 14:42
 17,gridmetrics,CHM raster: metrics table written,hard,TRUE,meta_chm_table.csv,meta_chm_table.csv,pass,2026-12-07 14:42
 17,gridmetrics,CHM raster: grid covers the raster's extent,hard,TRUE," 425750,  426250, 5180750, 5181250"," 425750,  426250, 5180750, 5181250",pass,2026-12-07 14:42
@@ -178,8 +178,8 @@ step,tool,check,severity,passed,observed,expected,result,build_modified
 17,gridmetrics,CHM raster metrics raster: coordinate system attached,soft,TRUE,present,present,pass,2026-12-07 14:42
 17,gridmetrics,CHM raster: no intensity bands (a raster has no intensity),hard,TRUE,0,0,pass,2026-12-07 14:42
 17,gridmetrics,CHM raster: per-cell pixel counts match R,hard,TRUE,0,0 mismatched cells,pass,2026-12-07 14:42
-17,gridmetrics,CHM raster: elev_max matches R in every cell (within 0.0101 m),hard,TRUE,0.01,< 0.0101,pass,2026-12-07 14:42
-17,gridmetrics,CHM raster: elev_mean matches R in every cell (within 0.0101 m),hard,TRUE,0.01,< 0.0101,pass,2026-12-07 14:42
+17,gridmetrics,CHM raster: ht_max matches R in every cell (within 0.0101 m),hard,TRUE,0.01,< 0.0101,pass,2026-12-07 14:42
+17,gridmetrics,CHM raster: ht_mean matches R in every cell (within 0.0101 m),hard,TRUE,0.01,< 0.0101,pass,2026-12-07 14:42
 17,gridmetrics,/profile: timing table lists every section,hard,TRUE,6,6,pass,2026-12-07 14:42
 17,gridmetrics,/profile: sections add up to the total (within 0.003 s),hard,TRUE,3.08,3.081,pass,2026-12-07 14:42
 18,gridmetrics,gridmetrics batch: exits with status 0,hard,TRUE,0,0,pass,2026-12-07 14:42
@@ -188,13 +188,13 @@ step,tool,check,severity,passed,observed,expected,result,build_modified
 18,gridmetrics,batch virtual raster written,hard,TRUE,project_gridmetrics.vrt,project_gridmetrics.vrt,pass,2026-12-07 14:42
 18,gridmetrics,no /extent: grid is the input's extent snapped to the cell size,hard,TRUE,"1023750, 1023960,  598870,  599080","1023750, 1023960,  598870,  599080",pass,2026-12-07 14:42
 18,gridmetrics,batch virtual raster: coordinate system attached,soft,TRUE,present,present,pass,2026-12-07 14:42
-18,gridmetrics,virtual raster band names match the tile rasters',hard,TRUE,"elev_min,elev_max,elev_mean","elev_min,elev_max,elev_mean",pass,2026-12-07 14:42
+18,gridmetrics,virtual raster band names match the tile rasters',hard,TRUE,"ht_min,ht_max,ht_mean","ht_min,ht_max,ht_mean",pass,2026-12-07 14:42
 18,gridmetrics,/merge GeoTIFF written,hard,TRUE,project_gridmetrics_merged.tif,project_gridmetrics_merged.tif,pass,2026-12-07 14:42
-18,gridmetrics,/merge GeoTIFF band names match the tile rasters',hard,TRUE,"elev_min,elev_max,elev_mean","elev_min,elev_max,elev_mean",pass,2026-12-07 14:42
+18,gridmetrics,/merge GeoTIFF band names match the tile rasters',hard,TRUE,"ht_min,ht_max,ht_mean","ht_min,ht_max,ht_mean",pass,2026-12-07 14:42
 18,gridmetrics,returns summed over all cells equal the point count,hard,TRUE,70286,70286,pass,2026-12-07 14:42
 18,gridmetrics,"per-cell return counts match R, including along tile seams",hard,TRUE,0,0 mismatched cells,pass,2026-12-07 14:42
-18,gridmetrics,positional ground applied: no elev_max cell above the tallest point,hard,TRUE,0 cells; max 177.84,0 cells above 181.06 ft,pass,2026-12-07 14:42
-18,gridmetrics,elev_max matches R's tallest height per cell (median under 0.1 ft),hard,TRUE,0.0154,< 0.1 ft,pass,2026-12-07 14:42
+18,gridmetrics,positional ground applied: no ht_max cell above the tallest point,hard,TRUE,0 cells; max 177.84,0 cells above 181.06 ft,pass,2026-12-07 14:42
+18,gridmetrics,ht_max matches R's tallest height per cell (median under 0.1 ft),hard,TRUE,0.0154,< 0.1 ft,pass,2026-12-07 14:42
 18,gridmetrics,/strataraster: one count band per height layer,hard,TRUE,6,6,pass,2026-12-07 14:42
 18,gridmetrics,/strataraster: layer counts add to each cell's returns,hard,TRUE,0,0 mismatched cells,pass,2026-12-07 14:42
 18,gridmetrics,batch table written,hard,TRUE,gridmetrics_batch_table.csv,gridmetrics_batch_table.csv,pass,2026-12-07 14:42
@@ -240,14 +240,14 @@ step,tool,check,severity,passed,observed,expected,result,build_modified
 20,cloudmetrics,/zmult metrics CSV written,hard,TRUE,cloudmetrics_tile_meters.csv,cloudmetrics_tile_meters.csv,pass,2026-12-07 14:42
 20,cloudmetrics,/zmult: total points unchanged,hard,TRUE,70286,70286,pass,2026-12-07 14:42
 20,cloudmetrics,/zmult: canopy points (above 2 ft = 0.6096 m) within 3 of the feet run,hard,TRUE,62176,62176,pass,2026-12-07 14:42
-20,cloudmetrics,/zmult: elev_max is the feet value * 0.3048 (within 0.01 m),hard,TRUE,54.203,54.203,pass,2026-12-07 14:42
+20,cloudmetrics,/zmult: ht_max is the feet value * 0.3048 (within 0.01 m),hard,TRUE,54.203,54.203,pass,2026-12-07 14:42
 20,cloudmetrics,cloudmetrics /zmult_ground /zmult: exits with status 0,hard,TRUE,0,0,pass,2026-12-07 14:42
 20,cloudmetrics,/zmult_ground /zmult metrics CSV written,hard,TRUE,cloudmetrics_tile_ground_meters.csv,cloudmetrics_tile_ground_meters.csv,pass,2026-12-07 14:42
-20,cloudmetrics,/zmult_ground /zmult: elev_max equals the meters run (within 0.01 m),hard,TRUE,54.203,54.203,pass,2026-12-07 14:42
+20,cloudmetrics,/zmult_ground /zmult: ht_max equals the meters run (within 0.01 m),hard,TRUE,54.203,54.203,pass,2026-12-07 14:42
 20,gridmetrics,gridmetrics /zmult /zunits:m: exits with status 0,hard,TRUE,0,0,pass,2026-12-07 14:42
 20,gridmetrics,/zmult metrics raster written,hard,TRUE,TC_1372_forest200ft_gridmetrics.tif,TC_1372_forest200ft_gridmetrics.tif,pass,2026-12-07 14:42
 20,gridmetrics,/zmult: same grid as the feet run,hard,TRUE,400,400,pass,2026-12-07 14:42
-20,gridmetrics,"/zmult /zunits:m: elev_max in every cell is the feet value * 0.3048 (within the two rounding steps, 0.0196 m)",hard,TRUE,0.01862,< 0.0196 m,pass,2026-12-07 14:42
+20,gridmetrics,"/zmult /zunits:m: ht_max in every cell is the feet value * 0.3048 (within the two rounding steps, 0.0196 m)",hard,TRUE,0.01862,< 0.0196 m,pass,2026-12-07 14:42
 21,gridmetrics,gridmetrics /threads:1: exits with status 0,hard,TRUE,0,0,pass,2026-12-07 14:42
 21,gridmetrics,gridmetrics /threads:16: exits with status 0,hard,TRUE,0,0,pass,2026-12-07 14:42
 21,gridmetrics,/threads:1: metrics raster written,hard,TRUE,naip3d_dsm_gridmetrics.tif,naip3d_dsm_gridmetrics.tif,pass,2026-12-07 14:42

@@ -196,7 +196,7 @@ def main():
     # 5. cover and maximum height agree with a direct calculation
     expected_cover, expected_max = expected_cover_and_max(heights, nodata_as_zero=False)
     cover_name = next(n for n in names_single if n and "cover" in n.lower())
-    max_name = next(n for n in names_single if n and n.lower() in ("elev_max", "elev_maximum"))
+    max_name = next(n for n in names_single if n and n.lower() in ("ht_max", "ht_maximum"))
     assert_same(f"cover vs numpy ({cover_name})", bands_single[band_index(names_single, cover_name)], expected_cover)
     assert_same(f"max height vs numpy ({max_name})", bands_single[band_index(names_single, max_name)], expected_max)
 

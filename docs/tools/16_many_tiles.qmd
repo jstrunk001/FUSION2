@@ -14,7 +14,7 @@ If your workflow is "run gridmetrics across a large area," you don't need `pipel
 gridmetrics D:\project\las_tiles /outdir:D:\project\output\gridmetrics /tilesize:1000,1000 /buffer:50 /threads:8 /cellsize:10 /minht:2
 ```
 
-This tiles and buffers every LAS/LAZ file in `las_tiles`, computes grid metrics per tile in-process (no child processes, no `_processing` subfolder), and mosaics the results into `D:\project\output\gridmetrics\project_gridmetrics.vrt`, whose bands carry the same names as the tile rasters (`elev_max`, `elev_p95`, ...). `/merge` also writes `project_gridmetrics_merged.tif`.
+This tiles and buffers every LAS/LAZ file in `las_tiles`, computes grid metrics per tile in-process (no child processes, no `_processing` subfolder), and mosaics the results into `D:\project\output\gridmetrics\project_gridmetrics.vrt`, whose bands carry the same names as the tile rasters (`ht_max`, `ht_p95`, ...). `/merge` also writes `project_gridmetrics_merged.tif`.
 
 No `/extent` is needed: the project area defaults to the files' combined extent, snapped outward to whole cells, and an `/extent` that misses every file stops the run with an error naming where the files are. Give the ground surface as the second argument (`gridmetrics D:\project\las_tiles D:\project\dtm.tif ...`) or with `/ground:`. Each point is counted by exactly one tile, so the buffer does not double the returns along tile edges. @sec-gridmetrics-batch is a worked example with checks.
 

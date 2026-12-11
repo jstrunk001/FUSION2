@@ -208,8 +208,8 @@ bool WriteHeightRoundingMetadata(const std::filesystem::path& metaPath, const He
         metaFile << "    \"rule\": \"height = (floor(height * " << rounding.multiplier << ") + 0.5) / " << rounding.multiplier
                  << ", the middle of the step the height falls in, in output units, after /ground, /zmult, and /zshift\",\n";
         metaFile << "    \"max_change_per_height\": \"half a step (" << rounding.Step() / 2.0 << " " << rounding.units << ")\",\n";
-        metaFile << "    \"mode_bins\": \"each 0.5-unit elev_mode bin is a whole number of steps, so no height changes bin and elev_mode is the same as unrounded\",\n";
-        metaFile << "    \"affects\": \"the height-distribution metrics: elev_* bands and columns, elev_profile_area, allabovemean, allabovemode, afabovemean, afabovemode\",\n";
+        metaFile << "    \"mode_bins\": \"each 0.5-unit ht_mode bin is a whole number of steps, so no height changes bin and ht_mode is the same as unrounded\",\n";
+        metaFile << "    \"affects\": \"the height-distribution metrics: ht_* bands and columns, ht_profile_area, allabovemean, allabovemode, afabovemean, afabovemode\",\n";
         metaFile << "    \"not_affected\": \"/minht, /heightcut, /strata, and /outlier compare unrounded heights, so canopy_cover, point_density, return counts, and stratum counts are unchanged; intensity and spectral bands are not rounded\",\n";
         metaFile << "    \"opt_out\": \"/zexact\"\n";
     } else {

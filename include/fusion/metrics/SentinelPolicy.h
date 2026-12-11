@@ -44,7 +44,7 @@ inline SentinelValue ParseSentinelOption(const std::string& raw) {
 //   `nodata` written to every band/column, including counts and density.
 // - A cell/cloud with points present but none pass the height filter gets
 //   `noheight` written specifically to the bands whose only data source is
-//   the height-filtered point set (elev_*, int_*, per-stratum stats, etc).
+//   the height-filtered point set (ht_*, int_*, per-stratum stats, etc).
 // - Metrics well-defined directly from the unfiltered return count
 //   (canopy_cover, point_density, per-return-number counts, cover-variant
 //   bands) are never overridden by `noheight` -- a computed 0% cover when

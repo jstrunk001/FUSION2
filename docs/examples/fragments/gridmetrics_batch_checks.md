@@ -6,13 +6,13 @@
 | batch virtual raster written | pass | project_​gridmetrics.vrt | project_​gridmetrics.vrt |
 | no /​extent: grid is the input's extent snapped to the cell size | pass | 1023750,​ 1023960,​  598870,​  599080 | 1023750,​ 1023960,​  598870,​  599080 |
 | batch virtual raster: coordinate system attached | pass | present | present |
-| virtual raster band names match the tile rasters' | pass | elev_​min,​elev_​max,​elev_​mean | elev_​min,​elev_​max,​elev_​mean |
+| virtual raster band names match the tile rasters' | pass | ht_​min,​ht_​max,​ht_​mean | ht_​min,​ht_​max,​ht_​mean |
 | /​merge GeoTIFF written | pass | project_​gridmetrics_​merged.tif | project_​gridmetrics_​merged.tif |
-| /​merge GeoTIFF band names match the tile rasters' | pass | elev_​min,​elev_​max,​elev_​mean | elev_​min,​elev_​max,​elev_​mean |
+| /​merge GeoTIFF band names match the tile rasters' | pass | ht_​min,​ht_​max,​ht_​mean | ht_​min,​ht_​max,​ht_​mean |
 | returns summed over all cells equal the point count | pass | 70286 | 70286 |
 | per-cell return counts match R,​ including along tile seams | pass | 0 | 0 mismatched cells |
-| positional ground applied: no elev_​max cell above the tallest point | pass | 0 cells; max 177.84 | 0 cells above 181.06 ft |
-| elev_​max matches R's tallest height per cell (median under 0.1 ft) | pass | 0.0154 | < 0.1 ft |
+| positional ground applied: no ht_​max cell above the tallest point | pass | 0 cells; max 177.84 | 0 cells above 181.06 ft |
+| ht_​max matches R's tallest height per cell (median under 0.1 ft) | pass | 0.0154 | < 0.1 ft |
 | /​strataraster: one count band per height layer | pass | 6 | 6 |
 | /​strataraster: layer counts add to each cell's returns | pass | 0 | 0 mismatched cells |
 | batch table written | pass | gridmetrics_​batch_​table.csv | gridmetrics_​batch_​table.csv |

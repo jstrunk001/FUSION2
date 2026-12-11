@@ -46,7 +46,7 @@ compared in output vertical units after the transform.
 
 - **`TC_1372_forest200ft_gridmetrics.tif`**: one multiband GeoTIFF with
   176 named bands on this run. They include height statistics
-  (`elev_min` to `elev_p99`, L-moments, and others), canopy cover and
+  (`ht_min` to `ht_p99`, L-moments, and others), canopy cover and
   its variants (`canopy_cover`, `allcover`, `afcover`, and others),
   `point_density`, counts by return number (`r1count` to `r9count`),
   intensity statistics (`int_*`), `surface_area_ratio`, `roughness`, and
@@ -126,9 +126,9 @@ predicted from imagery by Meta, with no ground raster.
 
 ### Height rounding (`/zexact`, `/zunits`) {#sec-gridmetrics-rounding}
 
-Before the height-distribution metrics (the `elev_*` bands) are computed, each height is set to the middle of a fixed step: 2 cm for heights in meters, 1/16 ft for heights in feet. No height moves by more than half a step (1 cm). Each cell's heights can then be put in order by counting how many fall in each step, which replaces the sort that took most of the metric time. On 12 NAIP-CHM tiles and two NAIP3D DSM tiles with a ground raster, runs took 22 to 42% less time.
+Before the height-distribution metrics (the `ht_*` bands) are computed, each height is set to the middle of a fixed step: 2 cm for heights in meters, 1/16 ft for heights in feet. No height moves by more than half a step (1 cm). Each cell's heights can then be put in order by counting how many fall in each step, which replaces the sort that took most of the metric time. On 12 NAIP-CHM tiles and two NAIP3D DSM tiles with a ground raster, runs took 22 to 42% less time.
 
-- **What changes**: the `elev_*` bands, `elev_profile_area`, and the above-mean and above-mode cover bands change by at most half a step in the heights they are computed from. Percentiles, minimum, maximum, and mean move by at most 1 cm. A 0.5-unit `elev_mode` bin is a whole number of steps, so no height changes mode bin and `elev_mode` is the same as without rounding.
+- **What changes**: the `ht_*` bands, `ht_profile_area`, and the above-mean and above-mode cover bands change by at most half a step in the heights they are computed from. Percentiles, minimum, maximum, and mean move by at most 1 cm. A 0.5-unit `ht_mode` bin is a whole number of steps, so no height changes mode bin and `ht_mode` is the same as without rounding.
 - **What does not change**: `/minht`, `/heightcut`, `/strata`, and `/outlier` compare unrounded heights, so `canopy_cover`, `point_density`, return counts, and stratum counts are unchanged. Intensity and spectral bands are not rounded.
 - **Units**: the step follows the units of the output heights, after `/zmult` and `/zshift`. They are read from the linear unit of the input's coordinate system, or the ground raster's. `/zunits:m` or `/zunits:ft` sets them, which is needed when heights are not in that unit. NAIP-CHM, for example, stores centimeters in a coordinate system measured in meters; with `/zmult:0.01` the heights are meters. Without `/zunits` and without a projected coordinate system in meters or feet, heights are not rounded.
 - **Opting out**: `/zexact` keeps heights unrounded, with the results of earlier versions.
@@ -293,7 +293,7 @@ tiles, the part read is a far smaller fraction of the whole.
 suited to data that feed these metrics. Its file is about half the size of
 the lossless ZSTD copy, but each height percentile changes in a third or
 more of the cells, by up to tens of centimetres, because the moved pixels
-change places in each cell's order of heights. `elev_mode` changes by
+change places in each cell's order of heights. `ht_mode` changes by
 metres in some cells, and the cover above the mode by tens of percentage
 points, because a pixel moved by less than
 1 cm can cross the edge of a 0.5 m height bin and change which bin holds
@@ -386,7 +386,7 @@ second command gives an `/extent` that misses the data.
   `tile_NNNN.csv` for each when `/output-table` is given: one multiband
   GeoTIFF per processing tile.
 - **`project_gridmetrics.vrt`**: a virtual raster joining the tiles,
-  with the same band names as the tile rasters (`elev_min`, `elev_max`,
+  with the same band names as the tile rasters (`ht_min`, `ht_max`,
   ...).
 - **`project_gridmetrics_merged.tif`**: with `/merge`, the virtual raster
   copied into one GeoTIFF, with the same band names.

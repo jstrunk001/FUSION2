@@ -22,7 +22,7 @@ r_all = terra::rast(path_tif)
 cat("Opened", path_tif, "--", terra::nlyr(r_all), "bands,",
     terra::ncol(r_all), "x", terra::nrow(r_all), "cells\n")
 
-nms_core = intersect(c("elev_mean", "canopy_cover", "point_density"), names(r_all))
+nms_core = intersect(c("ht_mean", "canopy_cover", "point_density"), names(r_all))
 nms_strata_mean = grep("^(stratum|intstratum)_[0-9]+_mean$", names(r_all), value = TRUE)
 nms_wanted = c(nms_core, nms_strata_mean)
 if (length(nms_wanted) == 0) {

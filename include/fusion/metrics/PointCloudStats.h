@@ -28,7 +28,7 @@ PointStatBundle ComputePointStatBundle(std::vector<float> values);
 // this, so its metrics come from exactly the same code as the general path.
 PointStatBundle ComputePointStatBundleFromSorted(const std::vector<float>& values);
 
-// "elev_" or "int_" (or a spectral-channel prefix like "red_") -> full
+// "ht_" or "int_" (or a spectral-channel prefix like "red_") -> full
 // column-name list, in the same order PointStatBundleAsVector emits values,
 // so the two can't drift out of sync with each other.
 std::vector<std::string> PointStatBundleColumnNames(const std::string& prefix);

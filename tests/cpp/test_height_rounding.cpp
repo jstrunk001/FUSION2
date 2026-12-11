@@ -1,4 +1,4 @@
-// Tests for the height rounding used by gridmetrics' elev_* metrics, and for
+// Tests for the height rounding used by gridmetrics' ht_* metrics, and for
 // BilinearSampler, the fast ground lookup that must return exactly what
 // GDALRaster::GetElevation() returns.
 #include "fusion/metrics/HeightRounding.h"
