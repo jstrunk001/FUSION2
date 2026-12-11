@@ -6,19 +6,19 @@ See @sec-cli-options for the full option reference for every tool named here.
 
 ---
 
-## When you only need gridmetrics: its own batch/tiled mode
+## When you only need gridmetrics: its own batch mode
 
 If your workflow is "run gridmetrics across a large area," you don't need `pipeline.exe` at all -- point `gridmetrics.exe` at a directory instead of a file:
 
 ```bash
-gridmetrics D:\project\las_tiles /outdir:D:\project\output\gridmetrics /tilesize:1000,1000 /buffer:50 /threads:8 /cellsize:10 /minht:2
+gridmetrics D:\project\las_tiles /ground:D:\project\dtm.tif /outdir:D:\project\output\gridmetrics /threads:16 /cellsize:10 /minht:2
 ```
 
-This tiles and buffers every LAS/LAZ file in `las_tiles`, computes grid metrics per tile in-process (no child processes, no `_processing` subfolder), and mosaics the results into `D:\project\output\gridmetrics\project_gridmetrics.vrt`, whose bands carry the same names as the tile rasters (`ht_max`, `ht_p95`, ...). `/merge` also writes `project_gridmetrics_merged.tif`.
+For a folder of LAS/LAZ files, `gridmetrics` uses file-driven parallelism whenever the global output grid fits under `/maxmem` (default `32` GB; `/maxmem:0` for unlimited). Each worker thread reads one input file once with no temporary split files, shares one cached copy of the ground raster, and writes `D:\project\output\gridmetrics\project_gridmetrics.tif` directly (or `project_gridmetrics_merged.tif` with `/merge`). If you also pass `/tilesize:1000,1000`, `gridmetrics` slices the finished global grid into `tile_XXXX.tif` in parallel and builds `project_gridmetrics.vrt` (plus `project_gridmetrics_merged.tif` directly from memory when `/merge` is set).
 
-No `/extent` is needed: the project area defaults to the files' combined extent, snapped outward to whole cells, and an `/extent` that misses every file stops the run with an error naming where the files are. Give the ground surface as the second argument (`gridmetrics D:\project\las_tiles D:\project\dtm.tif ...`) or with `/ground:`. Each point is counted by exactly one tile, so the buffer does not double the returns along tile edges. @sec-gridmetrics-batch is a worked example with checks.
+No `/extent` is needed: the project area defaults to the files' combined extent, snapped outward to whole cells, and an `/extent` that misses every file stops the run with an error naming where the files are. Give the ground surface as the second argument (`gridmetrics D:\project\las_tiles D:\project\dtm.tif ...`) or with `/ground:`. @sec-gridmetrics-batch is a worked example with checks.
 
-Both tools run tiles in blocks of neighbouring tiles, each about two input files wide and tall and at most 256 tiles. Before a block runs, each plain LAS/LAZ file that overlaps two or more of its tiles is decompressed once, and its points are copied into one temporary file per tile. Tiles then read those files, so a file is decompressed about once per block rather than once for every tile it overlaps, and `/tilesize` can be chosen for memory and parallel work rather than to match the input file size. The temporary files go in `_tile_points` under `/outdir` for `gridmetrics` and under the `_processing` folder for `pipeline`. Each block's files are removed once its tiles finish. They take 64 bytes per point, so allow free disk space of about four input files' points at that size: about 4.4 GB for 17-million-point files. COPC files are not copied, because each tile already reads only the parts of a COPC file it needs.
+When `gridmetrics` falls back to tiled mode (output grid above `/maxmem`, or raster-folder input), and for all `pipeline` runs, tiles run in blocks of neighboring tiles, each about two input files wide and tall and at most 256 tiles. Before a block runs, each plain LAS/LAZ file that overlaps two or more of its tiles is decompressed once, and its points are copied into one temporary file per tile. Tiles then read those files, so a file is decompressed about once per block rather than once for every tile it overlaps, and `/tilesize` can be chosen for memory and parallel work rather than to match the input file size. The temporary files go in `_tile_points` under `/outdir` for `gridmetrics` and under the `_processing` folder for `pipeline`. Each block's files are removed once its tiles finish. They take 64 bytes per point, so allow free disk space of about four input files' points at that size: about 4.4 GB for 17-million-point files. COPC files are not copied, because each tile already reads only the parts of a COPC file it needs.
 
 ## Single-stage runs of any other tool: `pipeline.exe /tool:<name>`
 

@@ -42,5 +42,6 @@ Options:
   /output-table:<value>	Write the full per-cell metrics table alongside the raster (path ending in .csv or .sqlite) -- omit to skip table output entirely (default: )
   /zunits:<value>	Units of the output heights for rounding: m or ft. Default: the linear unit of the input's CRS. Needed when heights are not in that unit (for example NAIP-CHM centimeters converted with /zmult:0.01 are meters) (default: )
   /tilesize:<value>	Batch/tiled mode: tile width,height in project units (default: 1000,1000)
-  /threads:<value>	Number of worker threads. Batch/tiled mode: tiles processed at once. A single raster input: threads sharing the raster's pixels (and GDAL's decompression, unless GDAL_NUM_THREADS is set); the output does not depend on the thread count (default: 4)
+  /threads:<value>	Number of worker threads. Batch/tiled mode: input files (or tiles) processed at once. A single raster input: threads sharing the raster's pixels (and GDAL's decompression, unless GDAL_NUM_THREADS is set); the output does not depend on the thread count (default: 4)
+  /maxmem:<value>	Batch/tiled mode: maximum output-grid memory in GB for file-parallel mode before falling back to tiled mode (0 = unlimited) (default: 32)
 ```

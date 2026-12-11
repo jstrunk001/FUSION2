@@ -340,12 +340,20 @@ that the file is smaller than the ZSTD copy.
 ### What it does
 
 Given a folder instead of a file, `gridmetrics` treats every LAS/LAZ
-file in it as one project. It divides the project area into processing
-tiles, reads each tile's points plus a buffer of its neighbours' points,
-computes the metrics for several tiles at once, and joins the tile
-rasters into one virtual raster (`.vrt`). Each point is counted by
-exactly one tile, so the buffer never doubles the returns along tile
-edges. @sec-many-tiles compares batch mode with `pipeline`.
+file in it as one project. Whenever the global output grid fits under
+`/maxmem` (default `32` GB; `/maxmem:0` removes the cap), it runs in
+file-parallel mode: each worker thread reads one input file once into a
+private cell grid, computes interior cells immediately with no locks,
+and merges border cells in deterministic file order as soon as their
+last covering file finishes. Without `/tilesize`, it writes one global
+GeoTIFF directly (`project_gridmetrics.tif`, or
+`project_gridmetrics_merged.tif` with `/merge`). When `/tilesize` is
+given, it slices the finished global grid into `tile_XXXX.tif` in
+parallel, builds `project_gridmetrics.vrt`, and (with `/merge`) writes
+`project_gridmetrics_merged.tif` directly from memory. If the global
+output grid exceeds `/maxmem`, it falls back automatically to tiled mode,
+which buffers and processes tiles in blocks. @sec-many-tiles compares
+batch mode with `pipeline`.
 
 Without `/extent`, the project area is the input files' combined extent,
 snapped outward to whole cells. With an `/extent` that no input file
@@ -354,10 +362,11 @@ actually are. The ground raster can be given as the second argument, as
 in single-file mode, or with `/ground:`. A ground raster that cannot be
 opened stops the run before any tile is processed.
 
-The example runs batch mode on a folder holding the example tile, cut
-into 100 ft tiles. Snapped outward to 10 ft cells, the tile's
-200 x 200 ft area becomes 210 x 210 ft, so the run uses nine tiles. A
-second command gives an `/extent` that misses the data.
+The example runs batch mode on a folder holding the example tile, first
+with `/tilesize:100,100` (which slices the 210 x 210 ft snapped area
+into nine tiles and joins them), then directly without `/tilesize` to
+write one global `project_gridmetrics.tif`. A third command gives an
+`/extent` that misses the data.
 
 ### Example commands
 
@@ -370,13 +379,14 @@ second command gives an `/extent` that misses the data.
 | (first input) | `out/gridmetrics_batch_input` | A folder of LAS/LAZ files. A folder, rather than a file, selects batch mode. |
 | (second input) | `out/ground_dem.tif` | Ground raster. `/ground:` works too. |
 | `/outdir` | `out/gridmetrics_batch` | Folder for the tile rasters, the virtual raster, and the log. |
-| `/tilesize` | `100,100` | Processing tile width and height, 100 ft. |
-| `/buffer` | `20` | Extra points read around each tile, 20 ft. |
-| `/threads` | `2` | Number of tiles processed at once. |
+| `/tilesize` | `100,100` | First command only: slice the finished grid into 100 ft tile rasters (`tile_XXXX.tif`) and build a `.vrt`. Omit to write one global GeoTIFF directly. |
+| `/buffer` | `20` | Extra points read around each tile in tiled fallback mode, 20 ft. |
+| `/threads` | `2` | Number of worker threads (input files, or tiles in tiled fallback mode, processed at once). |
+| `/maxmem` | `32` (default) | Cap on global output-grid memory in GB before falling back to tiled mode (`0` = unlimited). |
 | `/strata`, `/strataraster` | `0.5,2,5,10,20` | Per-layer summaries, written as raster bands as well as table columns. |
-| `/output-table` | `.../gridmetrics_batch_table.csv` | Write each tile's table, then join them in tile order into this one table. |
-| `/merge` | | Also copy the virtual raster into one GeoTIFF. |
-| `/extent` | `0,0,1000,1000` | Second command only: an area that misses the data, which stops the run. |
+| `/output-table` | `.../gridmetrics_batch_table.csv` | Write the per-cell table across the project. |
+| `/merge` | | Also write `project_gridmetrics_merged.tif` covering the full extent. |
+| `/extent` | `0,0,1000,1000` | Off-data command only: an area that misses the data, which stops the run. |
 
 : Options used in the batch-mode example. {#tbl-options-gridmetrics-batch}
 

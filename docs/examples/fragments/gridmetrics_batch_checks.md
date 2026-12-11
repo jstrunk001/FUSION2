@@ -18,6 +18,10 @@
 | batch table written | pass | gridmetrics_​batch_​table.csv | gridmetrics_​batch_​table.csv |
 | batch table has one row per cell | pass | 441 | 441 |
 | batch table's TotalReturns sum to the point count | pass | 70286 | 70286 |
+| gridmetrics batch,​ direct without /​tilesize: exits with status 0 | pass | 0 | 0 |
+| direct batch GeoTIFF written | pass | project_​gridmetrics.tif | project_​gridmetrics.tif |
+| direct batch GeoTIFF band names match /​tilesize /​merge | pass | ht_​min,​ht_​max,​ht_​mean | ht_​min,​ht_​max,​ht_​mean |
+| direct batch GeoTIFF matches /​tilesize /​merge across every band | pass | max_​diff=0,​ na_​match=TRUE | max_​diff=0,​ na_​match=TRUE |
 
 : Automated checks on the example run of `gridmetrics` batch mode. {#tbl-checks-gridmetrics-batch}
 

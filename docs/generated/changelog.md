@@ -5,6 +5,34 @@ Versions match the `VERSION` set in `CMakeLists.txt`'s `project()` call,
 which `build.ps1` reads to build each release's tag and title -- see the
 README's "Distributing built tools" section.
 
+## [0.0.7] - 2026-12-11
+
+- `gridmetrics` now uses file-driven parallelism when given a folder of
+  LAS/LAZ files, so every worker thread stays busy reading its own input
+  file once instead of waiting behind block-by-block tile splitting.
+  - Each worker bins its file's points into a private cell grid with no
+    locks in the per-point loop; cells covered by one file compute their
+    metrics and free point memory immediately, and cells shared across
+    file borders merge in deterministic file order as soon as their last
+    covering file finishes. The ground raster is cached once and shared
+    read-only across all threads.
+  - Without `/tilesize`, `gridmetrics` writes the global GeoTIFF directly
+    (`project_gridmetrics.tif`, or `project_gridmetrics_merged.tif` with
+    `/merge`, or single-band rasters with `/output-mode:singleband`).
+    With `/tilesize`, it slices the finished global grid into
+    `tile_XXXX.tif` in parallel, builds `project_gridmetrics.vrt`, and
+    (with `/merge`) writes `project_gridmetrics_merged.tif` directly from
+    memory instead of re-reading the tiles through GDAL.
+  - Added `/maxmem:<GB>` (default `32`, `0` = unlimited) to cap the
+    global output-grid memory before falling back automatically to the
+    tiled `BatchPipeline` mode.
+  - `/profile` now prints a wall-clock timing breakdown in file-parallel
+    batch mode as well as single-file mode.
+  - On a 36-file NAIP3D region (6.2 GB LAZ, 20 m cells, 187 bands, 32
+    threads, files in disk cache), elapsed time dropped from 253–289 s to
+    46.9 s with `/tilesize:2040,2040 /merge` (40.3 s without `/tilesize`)
+    with bit-for-bit identical output across all 187 bands.
+
 ## [0.0.6] - 2026-12-10
 
 - The height metric bands and columns of `gridmetrics` and `cloudmetrics`

@@ -9,7 +9,7 @@
 | canopymodel | 23 | 23 | 0 | 0 |
 | returndensity |  8 |  8 | 0 | 0 |
 | densitymetrics |  8 |  8 | 0 | 0 |
-| gridmetrics | 84 | 84 | 0 | 0 |
+| gridmetrics | 88 | 88 | 0 | 0 |
 | cloudmetrics | 18 | 18 | 0 | 0 |
 | topometrics | 16 | 16 | 0 | 0 |
 | gridsurfacestats |  8 |  8 | 0 | 0 |

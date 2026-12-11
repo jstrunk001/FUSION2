@@ -21,7 +21,7 @@
 | CHM raster: ht_​max matches R in every cell (within 0.0101 m) | pass | 0.01 | < 0.0101 |
 | CHM raster: ht_​mean matches R in every cell (within 0.0101 m) | pass | 0.01 | < 0.0101 |
 | /​profile: timing table lists every section | pass | 6 | 6 |
-| /​profile: sections add up to the total (within 0.003 s) | pass | 3.08 | 3.081 |
+| /​profile: sections add up to the total (within 0.003 s) | pass | 0.335 | 0.336 |
 
 : Automated checks on the example run of `gridmetrics` on a surface raster. {#tbl-checks-gridmetrics-surface}
 

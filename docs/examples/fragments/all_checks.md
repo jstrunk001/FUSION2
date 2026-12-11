@@ -170,8 +170,8 @@
 | gridmetrics | DSM raster metrics raster: coordinate system attached | soft | pass | present | present |
 | gridmetrics | DSM raster: no intensity bands (a raster has no intensity) | hard | pass | 0 | 0 |
 | gridmetrics | DSM raster: per-cell pixel counts match R | hard | pass | 0 | 0 mismatched cells |
-| gridmetrics | DSM raster: ht_​max matches R in every cell (within 0.02... | hard | pass | 0.01 | < 0.0201 |
-| gridmetrics | DSM raster: ht_​mean matches R in every cell (within 0.0... | hard | pass | 0.0025 | < 0.0201 |
+| gridmetrics | DSM raster: ht_​max matches R in every cell (within 0.0201 m) | hard | pass | 0.01 | < 0.0201 |
+| gridmetrics | DSM raster: ht_​mean matches R in every cell (within 0.020... | hard | pass | 0.0025 | < 0.0201 |
 | gridmetrics | CHM raster: metrics raster written | hard | pass | meta_​chm_​gridmetrics.tif | meta_​chm_​gridmetrics.tif |
 | gridmetrics | CHM raster: metrics table written | hard | pass | meta_​chm_​table.csv | meta_​chm_​table.csv |
 | gridmetrics | CHM raster: grid covers the raster's extent | hard | pass | 425750,​  426250,​ 5180750,​ 5... | 425750,​  426250,​ 5180750,​ 5... |
@@ -179,10 +179,10 @@
 | gridmetrics | CHM raster metrics raster: coordinate system attached | soft | pass | present | present |
 | gridmetrics | CHM raster: no intensity bands (a raster has no intensity) | hard | pass | 0 | 0 |
 | gridmetrics | CHM raster: per-cell pixel counts match R | hard | pass | 0 | 0 mismatched cells |
-| gridmetrics | CHM raster: ht_​max matches R in every cell (within 0.01... | hard | pass | 0.01 | < 0.0101 |
-| gridmetrics | CHM raster: ht_​mean matches R in every cell (within 0.0... | hard | pass | 0.01 | < 0.0101 |
+| gridmetrics | CHM raster: ht_​max matches R in every cell (within 0.0101 m) | hard | pass | 0.01 | < 0.0101 |
+| gridmetrics | CHM raster: ht_​mean matches R in every cell (within 0.010... | hard | pass | 0.01 | < 0.0101 |
 | gridmetrics | /​profile: timing table lists every section | hard | pass | 6 | 6 |
-| gridmetrics | /​profile: sections add up to the total (within 0.003 s) | hard | pass | 3.08 | 3.081 |
+| gridmetrics | /​profile: sections add up to the total (within 0.003 s) | hard | pass | 0.335 | 0.336 |
 | gridmetrics | gridmetrics batch: exits with status 0 | hard | pass | 0 | 0 |
 | gridmetrics | gridmetrics batch,​ /​extent off the data: stops with a non... | hard | pass | 1 | > 0 |
 | gridmetrics | /​extent off the data: error message names the files' extent | hard | pass | message given | message given |
@@ -194,13 +194,17 @@
 | gridmetrics | /​merge GeoTIFF band names match the tile rasters' | hard | pass | ht_​min,​ht_​max,​ht_​mean | ht_​min,​ht_​max,​ht_​mean |
 | gridmetrics | returns summed over all cells equal the point count | hard | pass | 70286 | 70286 |
 | gridmetrics | per-cell return counts match R,​ including along tile seams | hard | pass | 0 | 0 mismatched cells |
-| gridmetrics | positional ground applied: no ht_​max cell above the tal... | hard | pass | 0 cells; max 177.84 | 0 cells above 181.06 ft |
-| gridmetrics | ht_​max matches R's tallest height per cell (median unde... | hard | pass | 0.0154 | < 0.1 ft |
+| gridmetrics | positional ground applied: no ht_​max cell above the talle... | hard | pass | 0 cells; max 177.84 | 0 cells above 181.06 ft |
+| gridmetrics | ht_​max matches R's tallest height per cell (median under ... | hard | pass | 0.0154 | < 0.1 ft |
 | gridmetrics | /​strataraster: one count band per height layer | hard | pass | 6 | 6 |
 | gridmetrics | /​strataraster: layer counts add to each cell's returns | hard | pass | 0 | 0 mismatched cells |
 | gridmetrics | batch table written | hard | pass | gridmetrics_​batch_​table.csv | gridmetrics_​batch_​table.csv |
 | gridmetrics | batch table has one row per cell | hard | pass | 441 | 441 |
 | gridmetrics | batch table's TotalReturns sum to the point count | hard | pass | 70286 | 70286 |
+| gridmetrics | gridmetrics batch,​ direct without /​tilesize: exits with s... | hard | pass | 0 | 0 |
+| gridmetrics | direct batch GeoTIFF written | hard | pass | project_​gridmetrics.tif | project_​gridmetrics.tif |
+| gridmetrics | direct batch GeoTIFF band names match /​tilesize /​merge | hard | pass | ht_​min,​ht_​max,​ht_​mean | ht_​min,​ht_​max,​ht_​mean |
+| gridmetrics | direct batch GeoTIFF matches /​tilesize /​merge across ever... | hard | pass | max_​diff=0,​ na_​match=TRUE | max_​diff=0,​ na_​match=TRUE |
 | pipeline | pipeline chain,​ 4 threads: exits with status 0 | hard | pass | 0 | 0 |
 | pipeline | pipeline chain,​ 1 thread: exits with status 0 | hard | pass | 0 | 0 |
 | pipeline | chain run state table written | hard | pass | pipeline_​state.csv | pipeline_​state.csv |
@@ -244,11 +248,11 @@
 | cloudmetrics | /​zmult: ht_​max is the feet value * 0.3048 (within 0.01 m) | hard | pass | 54.203 | 54.203 |
 | cloudmetrics | cloudmetrics /​zmult_​ground /​zmult: exits with status 0 | hard | pass | 0 | 0 |
 | cloudmetrics | /​zmult_​ground /​zmult metrics CSV written | hard | pass | cloudmetrics_​tile_​ground_​me... | cloudmetrics_​tile_​ground_​me... |
-| cloudmetrics | /​zmult_​ground /​zmult: ht_​max equals the meters run (wit... | hard | pass | 54.203 | 54.203 |
+| cloudmetrics | /​zmult_​ground /​zmult: ht_​max equals the meters run (withi... | hard | pass | 54.203 | 54.203 |
 | gridmetrics | gridmetrics /​zmult /​zunits:m: exits with status 0 | hard | pass | 0 | 0 |
 | gridmetrics | /​zmult metrics raster written | hard | pass | TC_​1372_​forest200ft_​gridmet... | TC_​1372_​forest200ft_​gridmet... |
 | gridmetrics | /​zmult: same grid as the feet run | hard | pass | 400 | 400 |
-| gridmetrics | /​zmult /​zunits:m: ht_​max in every cell is the feet valu... | hard | pass | 0.01862 | < 0.0196 m |
+| gridmetrics | /​zmult /​zunits:m: ht_​max in every cell is the feet value ... | hard | pass | 0.01862 | < 0.0196 m |
 | gridmetrics | gridmetrics /​threads:1: exits with status 0 | hard | pass | 0 | 0 |
 | gridmetrics | gridmetrics /​threads:16: exits with status 0 | hard | pass | 0 | 0 |
 | gridmetrics | /​threads:1: metrics raster written | hard | pass | naip3d_​dsm_​gridmetrics.tif | naip3d_​dsm_​gridmetrics.tif |
