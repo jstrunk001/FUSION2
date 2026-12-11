@@ -6,7 +6,7 @@ Versions match the `VERSION` set in `CMakeLists.txt`'s `project()` call,
 which `build.ps1` reads to build each release's tag and title -- see the
 README's "Distributing built tools" section.
 
-## [Unreleased]
+## [0.0.6] - 2026-12-10
 
 - `elev_stddev`, `int_stddev`, the stratum `_stddev` bands, and the
   skewness, kurtosis, and coefficient of variation built from them now use
