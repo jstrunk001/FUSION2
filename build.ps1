@@ -646,16 +646,19 @@ Write-Host "Created bundle: $bundle_path (verified all $($tool_names.Count) exec
 if ($Publish) {
     Write-Host "Publishing $bundle_path to GitHub Releases..."
     $release_tag = "tools-v$bundle_version"
+
+    # A. list the earlier tools releases, to remove once the new one exists
     $existing_releases = & gh release list --limit 100 --json tagName --jq ".[].tagName" 2>$null |
-        Where-Object { $_ -like "tools-v*" }
-    foreach ($existing_tag in $existing_releases) {
-        Write-Host "Deleting previous release: $existing_tag"
-        & gh release delete $existing_tag --yes --cleanup-tag
-    }
+        Where-Object { $_ -like "tools-v*" -and $_ -ne $release_tag }
+
+    # B. collect the files to attach
     $release_assets = @($bundle_path)
     if (Test-Path $pdf_doc_path) {
         $release_assets += $pdf_doc_path
     }
+
+    # C. build the release notes and write them to a file; long notes passed
+    #    on the command line are mangled by Windows PowerShell 5.1 and gh fails
     $version_notes = Get-VersionChangelogNotes -ChangelogPath $changelog_src -Version $project_version
     $release_notes = if ($version_notes) {
         "FUSION2 v$bundle_version release.`n`n### Changes in v$project_version`n`n$version_notes"
@@ -663,11 +666,25 @@ if ($Publish) {
         "Automated build bundle of all $($tool_names.Count) CLI executables ($($tool_names -join ', ')) and documentation manual."
     }
     $release_notes += "`n`n### Build`n`n$compiler_line"
+    $notes_path = Join-Path $dist_dir "release_notes_$bundle_version.md"
+    [System.IO.File]::WriteAllText($notes_path, $release_notes, (New-Object System.Text.UTF8Encoding($false)))
 
+    # D. create the new release at the commit that was built, and stop if it fails
+    $built_commit = (& git rev-parse HEAD).Trim()
     & gh release create $release_tag @release_assets `
+        --target $built_commit `
         --title "FUSION2 v$bundle_version" `
-        --notes $release_notes
+        --notes-file $notes_path
+    if ($LASTEXITCODE -ne 0) {
+        throw "gh release create failed for $release_tag (exit $LASTEXITCODE); earlier releases were left in place."
+    }
     Write-Host "Published release: $release_tag"
+
+    # E. remove the earlier releases and their tags only after the new one exists
+    foreach ($existing_tag in $existing_releases) {
+        Write-Host "Deleting previous release: $existing_tag"
+        & gh release delete $existing_tag --yes --cleanup-tag
+    }
 }
 
 $build_lock.Dispose()
