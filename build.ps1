@@ -27,6 +27,7 @@ itself (see -LocalRoot's default below and its comment for why):
   bin/      -- flat copy of the 13 built .exe files
   dist/     -- the current versioned zip bundle only
   archive/  -- previous zip bundles, moved here when a new one is made
+Each new bundle is also copied to Box under -BoxReleaseRoot, in a v<version> folder.
 #>
 
 param(
@@ -49,6 +50,10 @@ param(
   , [ValidateSet("auto", "msvc", "mingw")]
     [string]$Toolchain = "auto"
   , [switch]$Reconfigure
+  # Every new build is also placed in a version-named folder on Box, so each
+  # version stays available on every computer. -SkipBoxCopy is for test builds.
+  , [string]$BoxReleaseRoot = (Join-Path $env:USERPROFILE "Box\sync\coding\FUSION\FUSION2_releases")
+  , [switch]$SkipBoxCopy
   , [switch]$FullGDAL
   , [string]$GDALDir = ""
   )
@@ -641,6 +646,31 @@ if ($missing_names.Count -gt 0) {
     throw "Bundle is missing executables: $($missing_names -join ', ') -- not publishing an incomplete zip."
 }
 Write-Host "Created bundle: $bundle_path (verified all $($tool_names.Count) executables present)"
+
+#7b. place this version on Box: <BoxReleaseRoot>\v<version>\ holds the zip and
+#    the extracted files. An existing version folder is never overwritten.
+#    A failed copy prints a warning and the build still finishes.
+if (-not $SkipBoxCopy) {
+    try {
+        $box_version_dir = Join-Path $BoxReleaseRoot "v$bundle_version"
+        if (Test-Path $box_version_dir) {
+            Write-Warning "Box copy skipped: $box_version_dir already exists."
+        } else {
+            New-Item -ItemType Directory -Path $box_version_dir -ErrorAction Stop | Out-Null
+            Copy-Item $bundle_path $box_version_dir -ErrorAction Stop
+            Expand-Archive -Path $bundle_path -DestinationPath $box_version_dir -ErrorAction Stop
+            $box_zip_path = Join-Path $box_version_dir $bundle_name
+            $box_exe_count = @(Get-ChildItem -Path $box_version_dir -Filter "*.exe").Count
+            if (-not (Test-Path $box_zip_path) -or $box_exe_count -ne $tool_names.Count) {
+                Write-Warning "Box copy at $box_version_dir is incomplete ($box_exe_count of $($tool_names.Count) executables)."
+            } else {
+                Write-Host "Placed version on Box: $box_version_dir"
+            }
+        }
+    } catch {
+        Write-Warning "Box copy failed: $($_.Exception.Message). The build finished; copy $bundle_path to $BoxReleaseRoot later."
+    }
+}
 
 #8. publish to GitHub Releases, replacing the previous release, if -Publish was passed
 if ($Publish) {
