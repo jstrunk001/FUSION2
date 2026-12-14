@@ -58,6 +58,7 @@ README's "Distributing built tools" section.
 
 ## [0.0.5] - 2026-12-09
 
+- `build.ps1` places every new build on Box, in `coding\FUSION\FUSION2_releases\v<version>\` (the zip plus the extracted files), so each version is available on every computer. An existing version folder is never overwritten, a failed copy prints a warning and the build still finishes, and `-SkipBoxCopy` turns the copy off for test builds.
 - `gridmetrics` reads only the part of the ground raster under the input
   (its extent plus one cell size and two ground cells on every side)
   instead of the whole file. A ground model that is a VRT of several DTM

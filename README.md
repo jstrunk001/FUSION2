@@ -117,7 +117,7 @@ The standard build uses Microsoft's C++ compiler (MSVC) with static GDAL, PROJ, 
 | Visual Studio C++ tools, CMake, and vcpkg | MSVC, in `build_msvc/` |
 | Visual Studio or vcpkg missing | MinGW/Rtools with the minimal GDAL below, in `build/` |
 
-Each bundle carries a `build_info.txt` that states which build it is.
+Each bundle carries a `build_info.txt` that states which build it is. Every new build is also copied to Box at `coding\FUSION\FUSION2_releases\v<version>\` (`-BoxReleaseRoot` changes the folder, `-SkipBoxCopy` skips the copy).
 
 Setting up the MSVC build on a new computer:
 1. Install Visual Studio 2022 with the "Desktop development with C++" workload.
