@@ -94,6 +94,19 @@ if (-not (Test-Path $source_dir)) {
     }
 }
 
+# 3b. LASzip 3.5.0 uses std::filesystem and structured bindings (C++17), but
+#     its cmake/macros.cmake sets CXX_STANDARD 11 on each library target, which
+#     puts -std=gnu++11 after any C++17 flag given on the command line. Change
+#     that one setting in the extracted copy; the downloaded archive is kept
+#     as it was. Running this twice changes nothing.
+$laszip_macros_path = Join-Path $source_dir "cmake\macros.cmake"
+$laszip_macros_text = [System.IO.File]::ReadAllText($laszip_macros_path)
+if ($laszip_macros_text.Contains("CXX_STANDARD 11")) {
+    $laszip_macros_text = $laszip_macros_text.Replace("CXX_STANDARD 11", "CXX_STANDARD 17")
+    [System.IO.File]::WriteAllText($laszip_macros_path, $laszip_macros_text)
+    Write-Host "Set the LASzip library C++ standard to 17."
+}
+
 # 4. Configure minimal static LASzip (static libs, no tests/examples, zero external deps)
 Write-Host "Configuring minimal static LASzip..."
 $configure_args = @(
@@ -107,10 +120,6 @@ $configure_args = @(
     # which newer GCC (13+) no longer pulls in transitively -- force-include
     # it for every translation unit rather than patching the vendored source.
   , "-DCMAKE_CXX_FLAGS=-include cstdint"
-    # LASzip 3.5.0 uses std::filesystem and structured bindings (C++17), and
-    # Rtools' GCC does not select C++17 by default.
-  , "-DCMAKE_CXX_STANDARD=17"
-  , "-DCMAKE_CXX_STANDARD_REQUIRED=ON"
 )
 
 & cmake @configure_args
