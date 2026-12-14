@@ -337,6 +337,19 @@ if (-not $use_msvc -and (-not $have_cmake -or -not $have_make)) {
     Write-Host "cmake/make not on PATH -- using Rtools toolchain at $($rtools_root.FullName)"
 }
 
+# Minimal static LASzip (MinGW only; the MSVC build takes LASzip from vcpkg).
+# deps/ is not tracked in git, so a fresh clone builds it here.
+if (-not $use_msvc) {
+    $minimal_laszip_lib = Join-Path $repo_root "deps\laszip_minimal\lib\liblaszip3.a"
+    if (-not (Test-Path $minimal_laszip_lib)) {
+        Write-Host "Minimal static LASzip not found. Building it now via build_laszip_minimal.ps1..."
+        & powershell -ExecutionPolicy Bypass -File (Join-Path $repo_root "build_laszip_minimal.ps1")
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to build minimal static LASzip."
+        }
+    }
+}
+
 # Determine GDAL directory (MinGW only; the MSVC build takes GDAL from vcpkg)
 if ($use_msvc) {
     if ($GDALDir -or $FullGDAL) {
@@ -404,10 +417,9 @@ if (-not (Test-Path $cache_path) -or $is_mode_changed) {
         if ($gdal_dir_override) {
             $configure_args += "-DGDAL_DIR=$gdal_dir_override"
         }
-        if ($VcpkgRoot) {
-            $toolchain_file = Join-Path $VcpkgRoot "scripts\buildsystems\vcpkg.cmake"
-            $configure_args += "-DCMAKE_TOOLCHAIN_FILE=$toolchain_file"
-        }
+        # The vcpkg toolchain file is deliberately not passed here. With it,
+        # vcpkg.json switches vcpkg on and installs a Windows-only GDAL whose
+        # libraries cannot link into a MinGW build.
     }
     if ($is_mode_changed) {
         $configure_args = @("--fresh") + $configure_args

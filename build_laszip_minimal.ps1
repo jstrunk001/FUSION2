@@ -107,6 +107,10 @@ $configure_args = @(
     # which newer GCC (13+) no longer pulls in transitively -- force-include
     # it for every translation unit rather than patching the vendored source.
   , "-DCMAKE_CXX_FLAGS=-include cstdint"
+    # LASzip 3.5.0 uses std::filesystem and structured bindings (C++17), and
+    # Rtools' GCC does not select C++17 by default.
+  , "-DCMAKE_CXX_STANDARD=17"
+  , "-DCMAKE_CXX_STANDARD_REQUIRED=ON"
 )
 
 & cmake @configure_args

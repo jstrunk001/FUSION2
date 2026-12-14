@@ -232,7 +232,10 @@ $configure_args = @(
   , "-DGDAL_USE_TILEDB=OFF"
   , "-DGDAL_USE_WEBP=OFF"
   , "-DGDAL_USE_XERCESC=OFF"
-  , "-DGDAL_USE_ZSTD=OFF"
+  # ZSTD is on so the GeoTIFF reader opens ZSTD-compressed rasters, which
+  # the MSVC (vcpkg) build also reads. Rtools ships a static libzstd, and
+  # CMakeLists.txt already links it.
+  , "-DGDAL_USE_ZSTD=ON"
   , "-DGDAL_BUILD_PYTHON_BINDINGS=OFF"
 )
 
