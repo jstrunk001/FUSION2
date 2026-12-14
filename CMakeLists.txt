@@ -127,6 +127,9 @@ add_library(fusion_core STATIC
     src/libfusion_core/ChmSmoothing.cpp
     src/libfusion_core/GroundFilter.cpp
     src/libfusion_core/PointDensity.cpp
+    src/libfusion_core/ProjSupport.cpp
+    src/libfusion_core/CoordRef.cpp
+    src/libfusion_core/CoordTransform.cpp
     deps/sqlite3_amalgamation/sqlite3.c
 )
 
@@ -269,6 +272,7 @@ add_executable(fusion_tests
     tests/cpp/test_tile_point_source.cpp
     tests/cpp/test_pipeline_state.cpp
     tests/cpp/test_height_rounding.cpp
+    tests/cpp/test_crs.cpp
 )
 target_link_libraries(fusion_tests PRIVATE fusion_core)
 add_test(NAME fusion_tests COMMAND fusion_tests)
