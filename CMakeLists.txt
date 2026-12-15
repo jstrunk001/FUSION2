@@ -26,8 +26,7 @@ if(MSVC)
     # PROJ, and LASzip the same way; mixing /MT and /MD fails to link.
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     # Drop unused functions and merge identical ones in Release builds.
-    # /Gy is an MSVC flag, so it is limited to C and C++ files; nvcc
-    # rejects it when it is passed to .cu files.
+    # /Gy is an MSVC flag, so it is limited to C and C++ files.
     add_compile_options($<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:/Gy>)
     add_link_options(
         $<$<CONFIG:Release>:/OPT:REF>
