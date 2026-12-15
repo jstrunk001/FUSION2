@@ -9,14 +9,16 @@ Usage:
                                  and delete the previous release
   .\build.ps1 -VcpkgRoot "C:\vcpkg"   # pass a vcpkg toolchain file
   .\build.ps1 -LocalRoot "G:\FUSION2_build"   # use a different local drive
-  .\build.ps1 -Toolchain mingw   # force the MinGW/Rtools build
-  .\build.ps1 -Toolchain msvc    # require the MSVC build; stop if its tools are missing
+  .\build.ps1 -Toolchain mingw   # the MinGW/Rtools build (same as the default)
+  .\build.ps1 -Toolchain msvc    # the MSVC build; stop if its tools are missing
 
-Toolchain (-Toolchain auto, the default):
-  The standard build uses Microsoft's C++ compiler (MSVC) with static GDAL,
-  PROJ, and LASzip from vcpkg (triplet x64-windows-static), so every exe is
-  self-contained. With MSVC or vcpkg missing, it falls back to the
-  MinGW/Rtools build with the minimal GDAL in deps/. Both are CPU only; the
+Toolchain (-Toolchain auto, the default, means MinGW):
+  The standard build uses the MinGW/Rtools compiler with the minimal static
+  GDAL and LASzip in deps/ (built on the first run if missing), so every exe
+  is self-contained. -Toolchain msvc builds with Microsoft's C++ compiler
+  (MSVC) and static GDAL, PROJ, and LASzip from vcpkg (triplet
+  x64-windows-static) instead; it stops with a list of what is missing if
+  Visual Studio, CMake, or vcpkg is not installed. Both are CPU only; the
   CUDA GPU code is kept on the gpu-cuda branch.
   The MSVC build uses build_msvc/ and the MinGW build uses build/, so the
   two never share a CMake cache.
@@ -264,17 +266,15 @@ function Find-MsvcInstall {
         }
     }
 
-    # C. decide; -Toolchain msvc stops here when a required tool is missing
+    # C. decide: MinGW unless -Toolchain msvc was given; -Toolchain msvc stops
+    #    here when a required tool is missing
     $missing_msvc_tools = @()
     if (-not $msvc_install) { $missing_msvc_tools += "Visual Studio C++ compiler (cl.exe)" }
     if (-not $has_cmake) { $missing_msvc_tools += "CMake" }
     if (-not $has_vcpkg) { $missing_msvc_tools += "vcpkg (pass -VcpkgRoot or set VCPKG_ROOT)" }
-    $use_msvc = ($Toolchain -ne "mingw") -and ($missing_msvc_tools.Count -eq 0)
+    $use_msvc = ($Toolchain -eq "msvc") -and ($missing_msvc_tools.Count -eq 0)
     if ($Toolchain -eq "msvc" -and -not $use_msvc) {
         throw "-Toolchain msvc was requested, but these are missing: $($missing_msvc_tools -join '; ')"
-    }
-    if ($Toolchain -eq "auto" -and -not $use_msvc) {
-        Write-Warning "MSVC build not possible (missing: $($missing_msvc_tools -join '; ')). Falling back to the MinGW/Rtools build."
     }
 
     # D. pick the build folder for the chosen toolchain, unless -BuildDir was given

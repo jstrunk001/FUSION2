@@ -6,6 +6,19 @@ Versions match the `VERSION` set in `CMakeLists.txt`'s `project()` call,
 which `build.ps1` reads to build each release's tag and title -- see the
 README's "Distributing built tools" section.
 
+## [Unreleased]
+
+- `build.ps1` places every new build on Box, in `coding\FUSION\FUSION2_releases\v<version>\` (the zip plus the extracted files), so each version is available on every computer. An existing version folder is never overwritten, a failed copy prints a warning and the build still finishes, and `-SkipBoxCopy` turns the copy off for test builds.
+- The standard build is now MinGW/Rtools; `.\build.ps1 -Toolchain msvc`
+  still builds with MSVC and vcpkg. On a NAIP3D DSM tile stored with
+  DEFLATE, ZSTD, and LERC, `gridmetrics` from the MinGW build gave output
+  identical to the MSVC build's at 1 and 8 threads, in the same run time
+  (about 0.3 s). Four fixes made the MinGW build work from a fresh clone:
+  it no longer passes the vcpkg toolchain file when vcpkg is installed,
+  `build.ps1` builds the minimal LASzip when it is missing,
+  `build_laszip_minimal.ps1` compiles LASzip as C++17, and the minimal GDAL
+  is built with ZSTD so it reads ZSTD-compressed GeoTIFFs.
+
 ## [0.0.7] - 2026-12-11
 
 - `gridmetrics` now uses file-driven parallelism when given a folder of
@@ -58,7 +71,6 @@ README's "Distributing built tools" section.
 
 ## [0.0.5] - 2026-12-09
 
-- `build.ps1` places every new build on Box, in `coding\FUSION\FUSION2_releases\v<version>\` (the zip plus the extracted files), so each version is available on every computer. An existing version folder is never overwritten, a failed copy prints a warning and the build still finishes, and `-SkipBoxCopy` turns the copy off for test builds.
 - `gridmetrics` reads only the part of the ground raster under the input
   (its extent plus one cell size and two ground cells on every side)
   instead of the whole file. A ground model that is a VRT of several DTM
