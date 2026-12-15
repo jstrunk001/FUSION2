@@ -130,6 +130,8 @@ add_library(fusion_core STATIC
     src/libfusion_core/ProjSupport.cpp
     src/libfusion_core/CoordRef.cpp
     src/libfusion_core/CoordTransform.cpp
+    src/libfusion_core/LasCrs.cpp
+    src/libfusion_core/CrsOptions.cpp
     deps/sqlite3_amalgamation/sqlite3.c
 )
 
@@ -273,6 +275,7 @@ add_executable(fusion_tests
     tests/cpp/test_pipeline_state.cpp
     tests/cpp/test_height_rounding.cpp
     tests/cpp/test_crs.cpp
+    tests/cpp/test_las_reprojection.cpp
 )
 target_link_libraries(fusion_tests PRIVATE fusion_core)
 add_test(NAME fusion_tests COMMAND fusion_tests)

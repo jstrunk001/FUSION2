@@ -26,6 +26,15 @@ public:
     MergedPointCloudReader& operator=(MergedPointCloudReader&&) noexcept;
 
     bool Open(const std::vector<std::filesystem::path>& files);
+
+    // Same, with every file read in spec.target coordinates (see
+    // LASReader::SetReprojection). The header's extent is then the union of
+    // the files' converted extents, and its CRS is the target. message gets
+    // one line for each kind of problem found, with the number of files
+    // affected (for example files that declare no CRS and are read as
+    // already in the target CRS). Returns false, with message naming the
+    // file, when a file cannot be converted.
+    bool Open(const std::vector<std::filesystem::path>& files, const Reprojection& spec, std::string& message);
     void Close();
     bool IsOpen() const;
 
@@ -35,6 +44,10 @@ public:
     bool ReadNextPoint(PointRecord& pt);
     void Rewind();
 
+    // Points left out because PROJ could not convert them, over all files
+    // read so far.
+    uint64_t ReprojectionFailures() const;
+
 private:
     bool OpenFileAtIndex(size_t index);
 
@@ -43,6 +56,8 @@ private:
     LASReader m_currentReader;
     LASHeaderInfo m_header;
     bool m_isOpen{false};
+    Reprojection m_reprojection;
+    uint64_t m_failuresInClosedFiles{0};
 };
 
 } // namespace fusion::lidar

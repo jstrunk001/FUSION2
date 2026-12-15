@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <map>
 
 namespace fusion::lidar {
 
@@ -12,7 +13,18 @@ MergedPointCloudReader::MergedPointCloudReader(MergedPointCloudReader&&) noexcep
 MergedPointCloudReader& MergedPointCloudReader::operator=(MergedPointCloudReader&&) noexcept = default;
 
 bool MergedPointCloudReader::Open(const std::vector<std::filesystem::path>& files) {
+    std::string ignoredMessage;
+    return Open(files, Reprojection(), ignoredMessage);
+}
+
+bool MergedPointCloudReader::Open(const std::vector<std::filesystem::path>& files, const Reprojection& spec,
+                                  std::string& message) {
     Close();
+    message.clear();
+    m_reprojection = spec;
+
+    // one line per kind of message, with how many files it applies to
+    std::map<std::string, int> fileCountByMessage;
 
     if (files.empty()) {
         return false;
@@ -38,6 +50,14 @@ bool MergedPointCloudReader::Open(const std::vector<std::filesystem::path>& file
         LASReader peek;
         if (!peek.Open(file)) {
             return false;
+        }
+        std::string fileMessage;
+        if (!peek.SetReprojection(spec, fileMessage)) {
+            message = file.string() + ": " + fileMessage;
+            return false;
+        }
+        if (!fileMessage.empty()) {
+            ++fileCountByMessage[fileMessage];
         }
         const LASHeaderInfo& h = peek.GetHeader();
 
@@ -67,12 +87,48 @@ bool MergedPointCloudReader::Open(const std::vector<std::filesystem::path>& file
         merged.maxY = (std::max)(merged.maxY, h.maxY);
         merged.maxZ = (std::max)(merged.maxZ, h.maxZ);
         anyCompressed = anyCompressed || h.isCompressed;
+
+        // the files' own extents, for callers that want them
+        if (h.isReprojected) {
+            double ownMinX = h.nativeMinX, ownMaxX = h.nativeMaxX;
+            double ownMinY = h.nativeMinY, ownMaxY = h.nativeMaxY;
+            double ownMinZ = h.nativeMinZ, ownMaxZ = h.nativeMaxZ;
+            if (!merged.isReprojected) {
+                merged.nativeMinX = ownMinX; merged.nativeMaxX = ownMaxX;
+                merged.nativeMinY = ownMinY; merged.nativeMaxY = ownMaxY;
+                merged.nativeMinZ = ownMinZ; merged.nativeMaxZ = ownMaxZ;
+            } else {
+                merged.nativeMinX = (std::min)(merged.nativeMinX, ownMinX);
+                merged.nativeMaxX = (std::max)(merged.nativeMaxX, ownMaxX);
+                merged.nativeMinY = (std::min)(merged.nativeMinY, ownMinY);
+                merged.nativeMaxY = (std::max)(merged.nativeMaxY, ownMaxY);
+                merged.nativeMinZ = (std::min)(merged.nativeMinZ, ownMinZ);
+                merged.nativeMaxZ = (std::max)(merged.nativeMaxZ, ownMaxZ);
+            }
+            merged.isReprojected = true;
+        }
+    }
+
+    // With a target CRS the merged header is in that CRS, whichever files
+    // needed converting, so every output carries one consistent CRS.
+    if (spec.IsActive()) {
+        merged.projectionWKT = spec.target.WKT();
+        merged.geoKeyVLRs.clear();
+        merged.globalEncoding |= 0x0010; // bit 4: the coordinate system is WKT
+    }
+
+    for (const auto& entry : fileCountByMessage) {
+        if (!message.empty()) {
+            message += "\n";
+        }
+        message += std::to_string(entry.second) + " file(s) " + entry.first;
     }
 
     merged.isCompressed = anyCompressed;
     m_header = merged;
     m_files = files;
     m_currentFileIndex = 0;
+    m_failuresInClosedFiles = 0;
 
     if (!OpenFileAtIndex(0)) {
         Close();
@@ -84,11 +140,16 @@ bool MergedPointCloudReader::Open(const std::vector<std::filesystem::path>& file
 }
 
 bool MergedPointCloudReader::OpenFileAtIndex(size_t index) {
+    m_failuresInClosedFiles += m_currentReader.ReprojectionFailures();
     m_currentReader.Close();
     if (index >= m_files.size()) {
         return false;
     }
-    return m_currentReader.Open(m_files[index]);
+    if (!m_currentReader.Open(m_files[index])) {
+        return false;
+    }
+    std::string ignoredMessage; // the same messages were reported when the set was opened
+    return m_currentReader.SetReprojection(m_reprojection, ignoredMessage);
 }
 
 void MergedPointCloudReader::Close() {
@@ -118,10 +179,16 @@ bool MergedPointCloudReader::ReadNextPoint(PointRecord& pt) {
     return true;
 }
 
+uint64_t MergedPointCloudReader::ReprojectionFailures() const {
+    return m_failuresInClosedFiles + m_currentReader.ReprojectionFailures();
+}
+
 void MergedPointCloudReader::Rewind() {
     if (!m_isOpen) {
         return;
     }
+    m_currentReader.Close(); // starts the failure count of the next pass at zero
+    m_failuresInClosedFiles = 0;
     m_currentFileIndex = 0;
     OpenFileAtIndex(0);
 }

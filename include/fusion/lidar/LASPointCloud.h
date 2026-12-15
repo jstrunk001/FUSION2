@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <functional>
 
+#include "fusion/crs/CoordRef.h"
+
 namespace fusion::lidar {
 
 struct PointRecord {
@@ -73,6 +75,40 @@ struct LASHeaderInfo {
         std::vector<uint8_t> data;
     };
     std::vector<RawVLR> geoKeyVLRs;
+
+    // Set by LASReader::SetReprojection when the reader converts this file's
+    // coordinates to another CRS. The min/max fields above, and projectionWKT,
+    // then describe the new CRS (min/max as the smallest box that holds the
+    // converted file extent, heights in the new height unit), and the
+    // GeoTIFF-key records are cleared because they describe the old CRS. The
+    // file's own extent, as stored in the file, is kept below. The scale
+    // factors and offsets are the file's own and do not suit converted
+    // coordinates; code that writes converted points must pick new ones.
+    bool isReprojected{false};
+    double nativeMinX{0.0};
+    double nativeMaxX{0.0};
+    double nativeMinY{0.0};
+    double nativeMaxY{0.0};
+    double nativeMinZ{0.0};
+    double nativeMaxZ{0.0};
+};
+
+// What a reader should do about coordinate systems. Leave target empty to
+// read coordinates as the file stores them.
+struct Reprojection {
+    // The CRS the caller wants coordinates in.
+    fusion::crs::CoordRef target;
+
+    // When not empty, used as every file's CRS in place of what its header
+    // declares (the /lascrs option). Also supplies a CRS for files that
+    // declare none.
+    fusion::crs::CoordRef sourceOverride;
+
+    // Multiply heights by the ratio of the two height units when both are
+    // known and differ (the default). False leaves heights as stored.
+    bool convertHeights{true};
+
+    bool IsActive() const { return !target.IsEmpty(); }
 };
 
 class LASReader {
@@ -95,6 +131,28 @@ public:
     bool ReadNextPoint(PointRecord& pt);
     void Rewind();
 
+    // Makes this reader return coordinates in spec.target. Call after Open()
+    // and before reading. The file's own CRS is spec.sourceOverride when
+    // given, else what its header declares (see fusion/crs/LasCrs.h). A file
+    // that declares nothing is read as already being in the target CRS; that
+    // is not a failure, and message then says so. Returns false, with message
+    // saying why, when a conversion is needed and PROJ cannot build one.
+    // After a successful call GetHeader() describes the converted file (see
+    // LASHeaderInfo::isReprojected). Points are converted in blocks as they
+    // are read, so a file that needs no conversion costs nothing extra.
+    bool SetReprojection(const Reprojection& spec, std::string& message);
+
+    // The CRS this file's coordinates are stored in (what SetReprojection
+    // used as the source); empty when unknown or SetReprojection was not called.
+    const fusion::crs::CoordRef& SourceCrs() const;
+
+    // True when reads convert coordinates.
+    bool IsReprojecting() const;
+
+    // Number of points left out of reads because PROJ could not convert them
+    // (coordinates outside the area a projection is defined for).
+    uint64_t ReprojectionFailures() const;
+
     // True if the opened file carries a valid COPC (Cloud Optimized Point
     // Cloud) info VLR -- detected at Open() time.
     bool IsCOPC() const;
@@ -106,6 +164,8 @@ public:
     // file, falls back to a plain sequential read-and-filter over every
     // point (today's existing pattern, just wrapped behind the same call).
     // Rewinds the reader first, so it always scans from the start.
+    // The extent is in the coordinates this reader returns, so after
+    // SetReprojection it is in the target CRS.
     void ReadPointsInExtent(double minX, double minY, double maxX, double maxY,
                              const std::function<void(const PointRecord&)>& callback);
 

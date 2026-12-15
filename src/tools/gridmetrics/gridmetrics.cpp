@@ -7,6 +7,7 @@
 #include "fusion/raster/RasterPointReader.h"
 #include "fusion/lidar/InputResolver.h"
 #include "fusion/lidar/MergedPointCloudReader.h"
+#include "fusion/cli/CrsOptions.h"
 #include "fusion/lidar/LASPointCloud.h"
 #include "fusion/lidar/PointFilter.h"
 #include "fusion/batch/BatchPipeline.h"
@@ -2127,6 +2128,7 @@ int main(int argc, char* argv[]) {
     fusion::lidar::PointFilter::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterGroundOptions(parser);
+    fusion::cli::CrsOptions::RegisterOptions(parser);
     parser.AddFlag("first", "Use only first returns for metric calculations");
     parser.AddFlag("all", "Use all returns for canopy cover and metric calculations");
     parser.AddFlag("nointensity", "Skip computing intensity metrics");
@@ -2190,6 +2192,26 @@ int main(int argc, char* argv[]) {
     fusion::lidar::PointFilter pointFilter = fusion::lidar::PointFilter::FromParser(parser);
     fusion::cli::ZTransform zTransform = fusion::cli::ZTransform::FromParser(parser);
     fusion::cli::ZTransform groundTransform = fusion::cli::ZTransform::FromGroundParser(parser);
+
+    // coordinate system options (/outcrs, /lascrs, /groundcrs, /noautoz)
+    fusion::cli::CrsOptions crsOptions;
+    std::string crsError;
+    if (!fusion::cli::CrsOptions::FromParser(parser, crsOptions, crsError)) {
+        std::cerr << "Error: " << crsError << "\n";
+        return 1;
+    }
+    if (crsOptions.HasOutCrs() && (std::filesystem::is_directory(inputPath) || DirectoryHoldsOnlyRasters(inputPath))) {
+        std::cerr << "Error: /outcrs is not yet supported when the input is a folder (batch/tiled mode). "
+                  << "Give the point cloud files by name, or convert the folder's files first.\n";
+        return 1;
+    }
+    if (crsOptions.HasOutCrs() && IsRasterFileExtension(inputPath.extension().string())) {
+        std::cerr << "Error: /outcrs does not apply to raster input; the output stays in the raster's own coordinate system.\n";
+        return 1;
+    }
+    if (!crsOptions.HasOutCrs() && (!crsOptions.lasCrs.IsEmpty() || !crsOptions.groundCrs.IsEmpty())) {
+        std::cout << "Note: /lascrs and /groundcrs only matter together with /outcrs; nothing is converted.\n";
+    }
 
     // A ground raster that was given but cannot be opened stops the run --
     // otherwise heights stay as raw elevations and, with /outlier, every
@@ -2281,6 +2303,24 @@ int main(int argc, char* argv[]) {
         std::cout << "[GridMetrics] Loaded ground surface DEM: " << groundPathStr << "\n";
     }
 
+    // The ground raster is read at the points' own x and y, so with /outcrs
+    // it has to be in the output CRS already. Stop here, rather than sample
+    // it at the wrong places, until a ground raster in another CRS can be
+    // converted.
+    if (hasGround && crsOptions.HasOutCrs()) {
+        fusion::crs::CoordRef groundCrs = crsOptions.groundCrs;
+        if (groundCrs.IsEmpty() && !groundRaster.GetInfo().projectionWKT.empty()) {
+            std::string groundCrsProblem;
+            groundCrs = fusion::crs::CoordRef::FromText(groundRaster.GetInfo().projectionWKT, groundCrsProblem);
+        }
+        if (!groundCrs.IsEmpty() && !groundCrs.IsConsistentHoriz(crsOptions.outCrs)) {
+            std::cerr << "Error: the ground raster is in " << groundCrs.Name() << " (" << groundCrs.Codes()
+                      << ") but /outcrs is " << crsOptions.outCrs.Name() << " (" << crsOptions.outCrs.Codes()
+                      << "). Converting a ground raster is not supported yet; give a ground raster in the output CRS.\n";
+            return 1;
+        }
+    }
+
     // threads for a single raster input: the pixel loop splits the grid's
     // cell columns among them, and GDAL decompresses blocks with the same
     // number unless GDAL_NUM_THREADS is already set
@@ -2333,9 +2373,18 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
-        if (!lasReader.Open(inputFiles)) {
-            std::cerr << "Error: Failed to open point cloud file(s).\n";
+        std::string reprojectionMessage;
+        if (!lasReader.Open(inputFiles, crsOptions.ToReprojection(), reprojectionMessage)) {
+            std::cerr << "Error: Failed to open point cloud file(s)"
+                      << (reprojectionMessage.empty() ? std::string() : ": " + reprojectionMessage) << ".\n";
             return 1;
+        }
+        if (!reprojectionMessage.empty()) {
+            std::cerr << "Warning: " << reprojectionMessage << "\n";
+        }
+        if (crsOptions.HasOutCrs()) {
+            std::cout << "[GridMetrics] Output coordinate system: " << crsOptions.outCrs.Name()
+                      << " (" << crsOptions.outCrs.Codes() << "); points are converted to it as they are read.\n";
         }
 
         auto header = lasReader.GetHeader();

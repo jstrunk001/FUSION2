@@ -1,5 +1,7 @@
 #include "fusion/lidar/LASPointCloud.h"
 #include "fusion/lidar/COPCIndex.h"
+#include "fusion/crs/CoordTransform.h"
+#include "fusion/crs/LasCrs.h"
 
 #include <iostream>
 #include <cstring>
@@ -24,8 +26,51 @@ public:
     bool isCOPC{false};
     COPCIndex copcIndex;
 
+    // Coordinate conversion (see LASReader::SetReprojection). transform is
+    // null when reads return coordinates as stored. Converted points are
+    // read ahead in blocks: PROJ converts a block of points far faster than
+    // the same points one call at a time.
+    static constexpr size_t kBlockSize = 4096;
+    LASHeaderInfo nativeHeader;
+    fusion::crs::CoordRef sourceCrs;
+    const fusion::crs::CoordTransform* transform{nullptr};
+    std::vector<PointRecord> block;
+    size_t blockNext{0};
+    uint64_t reprojectionFailures{0};
+
     ~Impl() {
         CloseHandle();
+    }
+
+    void ResetReprojection() {
+        sourceCrs = fusion::crs::CoordRef();
+        transform = nullptr;
+        block.clear();
+        blockNext = 0;
+        reprojectionFailures = 0;
+    }
+
+    // Converts the points in place and removes any PROJ could not convert.
+    static void ConvertPoints(const fusion::crs::CoordTransform& transform, std::vector<PointRecord>& points,
+                              uint64_t& failureCount) {
+        if (points.empty()) {
+            return;
+        }
+        size_t failed = transform.Transform(&points[0].x, &points[0].y, &points[0].z, points.size(), sizeof(PointRecord));
+        if (failed == 0) {
+            return;
+        }
+        size_t kept = 0;
+        for (size_t point_i = 0; point_i < points.size(); ++point_i) {
+            if (std::isfinite(points[point_i].x) && std::isfinite(points[point_i].y)) {
+                if (kept != point_i) {
+                    points[kept] = points[point_i];
+                }
+                ++kept;
+            }
+        }
+        points.resize(kept);
+        failureCount += failed;
     }
 
     void CloseHandle() {
@@ -47,6 +92,7 @@ LASReader& LASReader::operator=(LASReader&&) noexcept = default;
 
 bool LASReader::Open(const std::filesystem::path& filePath) {
     Close();
+    m_impl->ResetReprojection();
 
     if (laszip_create(&m_impl->handle) != 0) {
         m_impl->handle = nullptr;
@@ -130,6 +176,7 @@ bool LASReader::Open(const std::filesystem::path& filePath) {
     }
 
     m_impl->currentPointIndex = 0;
+    m_impl->nativeHeader = m_header;
 
     m_impl->isCOPC = COPCIndex::IsCOPCFile(filePath);
     if (m_impl->isCOPC) {
@@ -142,6 +189,7 @@ bool LASReader::Open(const std::filesystem::path& filePath) {
 void LASReader::Close() {
     if (m_impl) {
         m_impl->CloseHandle();
+        m_impl->ResetReprojection();
     }
     m_header = {};
 }
@@ -190,18 +238,146 @@ static void DecodePointRecord(const laszip_point_struct& p, const LASHeaderInfo&
 }
 
 bool LASReader::ReadNextPoint(PointRecord& pt) {
-    if (!IsOpen() || m_impl->currentPointIndex >= m_header.pointCount) {
+    if (!IsOpen()) {
         return false;
     }
 
-    if (laszip_read_point(m_impl->handle) != 0) {
-        return false;
+    // 1. coordinates as stored: one point per call
+    if (m_impl->transform == nullptr) {
+        if (m_impl->currentPointIndex >= m_header.pointCount) {
+            return false;
+        }
+        if (laszip_read_point(m_impl->handle) != 0) {
+            return false;
+        }
+        DecodePointRecord(*m_impl->point, m_header, pt);
+        m_impl->currentPointIndex++;
+        return true;
     }
 
-    DecodePointRecord(*m_impl->point, m_header, pt);
-
-    m_impl->currentPointIndex++;
+    // 2. converted coordinates: serve from the block, refilling it when empty.
+    //    A block can come back empty when every point in it failed to
+    //    convert, so keep reading until there is a point or the file ends.
+    while (m_impl->blockNext >= m_impl->block.size()) {
+        m_impl->block.clear();
+        m_impl->blockNext = 0;
+        if (m_impl->currentPointIndex >= m_header.pointCount) {
+            return false;
+        }
+        uint64_t remaining = m_header.pointCount - m_impl->currentPointIndex;
+        size_t wanted = static_cast<size_t>((std::min)(static_cast<uint64_t>(Impl::kBlockSize), remaining));
+        m_impl->block.resize(wanted);
+        size_t decoded = 0;
+        for (size_t point_i = 0; point_i < wanted; ++point_i) {
+            if (laszip_read_point(m_impl->handle) != 0) {
+                break;
+            }
+            DecodePointRecord(*m_impl->point, m_header, m_impl->block[decoded]);
+            ++decoded;
+            m_impl->currentPointIndex++;
+        }
+        m_impl->block.resize(decoded);
+        if (decoded == 0) {
+            return false;
+        }
+        Impl::ConvertPoints(*m_impl->transform, m_impl->block, m_impl->reprojectionFailures);
+    }
+    pt = m_impl->block[m_impl->blockNext++];
     return true;
+}
+
+bool LASReader::SetReprojection(const Reprojection& spec, std::string& message) {
+    message.clear();
+    if (!IsOpen()) {
+        message = "no file is open";
+        return false;
+    }
+
+    // 1. start from the file as stored, so a second call replaces the first
+    m_header = m_impl->nativeHeader;
+    m_impl->ResetReprojection();
+    Rewind();
+    if (!spec.IsActive()) {
+        return true;
+    }
+
+    // 2. the file's own CRS: the override, else what the header declares
+    fusion::crs::CoordRef source = spec.sourceOverride;
+    if (source.IsEmpty()) {
+        std::string problem;
+        source = fusion::crs::CrsFromLasHeader(m_impl->nativeHeader, problem);
+        if (source.IsEmpty()) {
+            message = "declares no usable coordinate system, so its coordinates are taken as already in the output CRS";
+            if (!problem.empty()) {
+                message += " (" + problem + ")";
+            }
+            return true;
+        }
+    }
+    m_impl->sourceCrs = source;
+
+    // 3. heights are only converted when asked; otherwise the target
+    //    is given the source's height unit so the transform leaves them alone
+    fusion::crs::CoordRef target = spec.target;
+    if (!spec.convertHeights) {
+        target.SetZUnit(source.ZUnit());
+    }
+    const fusion::crs::CoordTransform& transform = fusion::crs::CoordTransform::Get(source, target);
+    if (!transform.IsValid()) {
+        message = transform.Error();
+        return false;
+    }
+    if (transform.IsIdentity()) {
+        return true;
+    }
+
+    // 4. the header's extent in the new coordinates
+    const LASHeaderInfo& native = m_impl->nativeHeader;
+    double minX = native.minX;
+    double minY = native.minY;
+    double maxX = native.maxX;
+    double maxY = native.maxY;
+    if (!transform.TransformExtent(native.minX, native.minY, native.maxX, native.maxY, minX, minY, maxX, maxY)) {
+        message = "the file's extent could not be converted to the output CRS";
+        return false;
+    }
+    m_header.minX = minX;
+    m_header.minY = minY;
+    m_header.maxX = maxX;
+    m_header.maxY = maxY;
+    if (transform.NeedsZConversion()) {
+        m_header.minZ = native.minZ * transform.ZFactor();
+        m_header.maxZ = native.maxZ * transform.ZFactor();
+    }
+
+    // 5. the header now describes the converted file
+    m_header.isReprojected = true;
+    m_header.nativeMinX = native.minX;
+    m_header.nativeMaxX = native.maxX;
+    m_header.nativeMinY = native.minY;
+    m_header.nativeMaxY = native.maxY;
+    m_header.nativeMinZ = native.minZ;
+    m_header.nativeMaxZ = native.maxZ;
+    if (transform.NeedsHorizontal()) {
+        m_header.projectionWKT = target.WKT();
+        m_header.geoKeyVLRs.clear();
+        m_header.globalEncoding |= 0x0010; // bit 4: the coordinate system is WKT
+    }
+
+    m_impl->transform = &transform;
+    return true;
+}
+
+const fusion::crs::CoordRef& LASReader::SourceCrs() const {
+    return m_impl->sourceCrs;
+}
+
+bool LASReader::IsReprojecting() const {
+    return m_impl && m_impl->transform != nullptr;
+}
+
+uint64_t LASReader::ReprojectionFailures() const {
+    return m_impl ? m_impl->reprojectionFailures : 0;
 }
 
 bool LASReader::IsCOPC() const {
@@ -222,26 +398,53 @@ void LASReader::ReadPointsInExtent(double minX, double minY, double maxX, double
         // needed here. A chunk's own bounds are a bounding box, so points
         // inside a partially-overlapping chunk still need the exact x/y
         // filter below.
-        auto chunks = m_impl->copcIndex.QueryChunks(minX, minY, maxX, maxY);
-        PointRecord pt;
-        for (const auto& chunk : chunks) {
-            if (laszip_seek_point(m_impl->handle, static_cast<laszip_I64>(chunk.startingPointIndex)) != 0) {
-                continue;
-            }
-            for (int32_t i = 0; i < chunk.pointCount; ++i) {
-                if (laszip_read_point(m_impl->handle) != 0) {
-                    break;
-                }
-                DecodePointRecord(*m_impl->point, m_header, pt);
-                if (pt.x >= minX && pt.x <= maxX && pt.y >= minY && pt.y <= maxY) {
-                    callback(pt);
-                }
-            }
+        //
+        // After SetReprojection the extent is in the converted coordinates
+        // and the chunk index is in the file's own, so the extent is first
+        // converted back to a box in the file's coordinates; each chunk's
+        // points are converted before the exact filter.
+        double chunkMinX = minX;
+        double chunkMinY = minY;
+        double chunkMaxX = maxX;
+        double chunkMaxY = maxY;
+        bool canQueryChunks = true;
+        if (m_impl->transform != nullptr) {
+            const fusion::crs::CoordTransform& inverse = fusion::crs::CoordTransform::Get(
+                m_impl->transform->Destination(), m_impl->transform->Source());
+            canQueryChunks = inverse.IsValid()
+                             && inverse.TransformExtent(minX, minY, maxX, maxY, chunkMinX, chunkMinY, chunkMaxX, chunkMaxY);
         }
-        // Leave the reader positioned at a defined, reusable state for any
-        // caller that follows with a plain ReadNextPoint() loop.
-        Rewind();
-        return;
+        if (canQueryChunks) {
+            auto chunks = m_impl->copcIndex.QueryChunks(chunkMinX, chunkMinY, chunkMaxX, chunkMaxY);
+            std::vector<PointRecord> chunkPoints;
+            PointRecord pt;
+            for (const auto& chunk : chunks) {
+                if (laszip_seek_point(m_impl->handle, static_cast<laszip_I64>(chunk.startingPointIndex)) != 0) {
+                    continue;
+                }
+                chunkPoints.clear();
+                for (int32_t i = 0; i < chunk.pointCount; ++i) {
+                    if (laszip_read_point(m_impl->handle) != 0) {
+                        break;
+                    }
+                    DecodePointRecord(*m_impl->point, m_header, pt);
+                    chunkPoints.push_back(pt);
+                }
+                if (m_impl->transform != nullptr) {
+                    Impl::ConvertPoints(*m_impl->transform, chunkPoints, m_impl->reprojectionFailures);
+                }
+                for (const PointRecord& chunkPoint : chunkPoints) {
+                    if (chunkPoint.x >= minX && chunkPoint.x <= maxX && chunkPoint.y >= minY && chunkPoint.y <= maxY) {
+                        callback(chunkPoint);
+                    }
+                }
+            }
+            // Leave the reader positioned at a defined, reusable state for any
+            // caller that follows with a plain ReadNextPoint() loop.
+            Rewind();
+            return;
+        }
+        // the extent could not be converted back: use the sequential read below
     }
 
     // Non-COPC fallback: today's plain sequential read, filtered inline.
@@ -258,6 +461,8 @@ void LASReader::Rewind() {
     if (IsOpen()) {
         laszip_seek_point(m_impl->handle, 0);
         m_impl->currentPointIndex = 0;
+        m_impl->block.clear();
+        m_impl->blockNext = 0;
     }
 }
 

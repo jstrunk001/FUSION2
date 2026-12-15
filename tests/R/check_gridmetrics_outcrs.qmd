@@ -1,0 +1,109 @@
+---
+title: "check gridmetrics /outcrs against a run without it"
+format: html
+---
+
+Not rendered. Run the chunks one at a time. Compares the raster written by
+`gridmetrics` for one point cloud file without `/outcrs` (the base run) with the
+raster written for the same file with `/outcrs` (the converted run). Set three
+environment variables before running:
+
+- `CRS_CHECK_BASE_TIF`: raster from the run without `/outcrs`
+- `CRS_CHECK_OUT_TIF`: raster from the run with `/outcrs`
+- `CRS_CHECK_OUT_CODE`: the EPSG number given to `/outcrs`, for example `32610`
+- `CRS_CHECK_Z_FACTOR` (optional): output height unit divided by the file's height
+  unit, for example `0.3048006096` when US survey feet became meters; default 1
+
+## Setup
+
+Read the two rasters and the settings.
+
+```{r, setup_check, eval=T}
+
+    # 1. read settings from the environment
+    path_base_tif = Sys.getenv("CRS_CHECK_BASE_TIF")
+    path_out_tif = Sys.getenv("CRS_CHECK_OUT_TIF")
+    code_out_crs = Sys.getenv("CRS_CHECK_OUT_CODE")
+    z_factor = as.numeric(Sys.getenv("CRS_CHECK_Z_FACTOR", unset = "1"))
+
+    # Validation 1 (STOP). confirm every setting was given
+    if(!file.exists(path_base_tif) | !file.exists(path_out_tif) | code_out_crs == ""){
+        stop("Set CRS_CHECK_BASE_TIF, CRS_CHECK_OUT_TIF, and CRS_CHECK_OUT_CODE.")
+    }
+
+    # 2. read the two rasters
+    rast_base = terra::rast(path_base_tif)
+    rast_out = terra::rast(path_out_tif)
+
+```
+
+## Check the coordinate system and extent
+
+The converted raster is in the requested system, and its extent holds the base
+raster's extent converted by an independent route (terra's own projection).
+
+```{r, check_crs_extent, eval=T}
+
+    # 1. the coordinate system code of the converted raster
+    df_out_crs = terra::crs(rast_out, describe = TRUE)
+    code_found = df_out_crs$code
+
+    # Validation 1 (STOP). confirm the converted raster is in the requested system
+    if(code_found != code_out_crs){
+        stop("Converted raster is EPSG:", code_found, ", expected EPSG:", code_out_crs)
+    }
+
+    # 2. the base extent converted by terra
+    poly_base_extent = terra::as.polygons(terra::ext(rast_base), crs = terra::crs(rast_base))
+    poly_base_in_out = terra::project(poly_base_extent, terra::crs(rast_out))
+    ext_expected = terra::ext(poly_base_in_out)
+
+    # 3. the gap between the two extents, in output cells
+    cell_size = terra::res(rast_out)[1]
+    gap_cells = c(
+        xmin = (terra::xmin(ext_expected) - terra::xmin(rast_out)) / cell_size
+        , xmax = (terra::xmax(rast_out) - terra::xmax(ext_expected)) / cell_size
+        , ymin = (terra::ymin(ext_expected) - terra::ymin(rast_out)) / cell_size
+        , ymax = (terra::ymax(rast_out) - terra::ymax(ext_expected)) / cell_size
+    )
+    print(round(gap_cells, 2))
+
+    # Validation 3 (STOP). confirm the converted raster holds the expected extent, within two cells
+    if(any(gap_cells < -2) | any(gap_cells > 2)){
+        stop("Converted raster extent differs from the converted base extent by more than two cells.")
+    }
+
+```
+
+## Check the counts and heights
+
+The same points are in both runs, so the total number of first returns matches,
+and the highest height matches after the unit factor.
+
+```{r, check_counts_heights, eval=T}
+
+    # 1. total first-return count in each raster
+    total_r1_base = terra::global(rast_base[["r1count"]], "sum", na.rm = TRUE)[1, 1]
+    total_r1_out = terra::global(rast_out[["r1count"]], "sum", na.rm = TRUE)[1, 1]
+    cat("first returns: base", total_r1_base, " converted", total_r1_out, "\n")
+
+    # Validation 1 (STOP). confirm no points were lost or added by the conversion
+    if(total_r1_base != total_r1_out){
+        stop("First-return totals differ.")
+    }
+
+    # 2. highest height in each raster
+    max_ht_base = terra::global(rast_base[["ht_max"]], "max", na.rm = TRUE)[1, 1]
+    max_ht_out = terra::global(rast_out[["ht_max"]], "max", na.rm = TRUE)[1, 1]
+    cat("highest ht_max: base", max_ht_base, " converted", max_ht_out,
+        " base times factor", max_ht_base * z_factor, "\n")
+
+    # Validation 2 (STOP). confirm the highest height agrees after the unit factor, within 0.05 height units
+    if(abs(max_ht_base * z_factor - max_ht_out) > 0.05){
+        stop("Highest height differs after the unit factor.")
+    }
+
+    # Validation 3 (INSPECT). confirm the totals above look as expected
+    cat("checks passed\n")
+
+```
