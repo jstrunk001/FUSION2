@@ -54,7 +54,8 @@ bool AppendPoints(const std::filesystem::path& path, std::vector<fusion::lidar::
 
 // Reads one input file once and writes each point to the split file of
 // every job tile whose buffered extent holds it.
-bool RunSplitJob(const SplitJob& job, const std::vector<InputFileInfo>& files, const std::vector<TileInfo>& blockTiles) {
+bool RunSplitJob(const SplitJob& job, const std::vector<InputFileInfo>& files, const std::vector<TileInfo>& blockTiles,
+                 const fusion::lidar::Reprojection& reprojection) {
     const InputFileInfo& file = files[job.fileIndex];
     size_t numTiles = job.tileIndexes.size();
 
@@ -95,8 +96,11 @@ bool RunSplitJob(const SplitJob& job, const std::vector<InputFileInfo>& files, c
     //3. open the input file
     //  - an unreadable file gives no points, as the tile loops have always
     //    skipped a file they cannot open
+    //  - the points are converted as they are read, so they are split by
+    //    their coordinates in the target CRS
     fusion::lidar::LASReader reader;
-    if (!reader.Open(file.path)) return true;
+    std::string openMessage;
+    if (!OpenInputFile(reader, file.path, reprojection, openMessage)) return true;
 
     //4. read every point once and buffer it for each tile that holds it
     size_t bufferPoints = (std::max)(kMinBufferPoints, kSplitBufferBytes / sizeof(fusion::lidar::PointRecord) / numTiles);
@@ -135,11 +139,24 @@ bool RunSplitJob(const SplitJob& job, const std::vector<InputFileInfo>& files, c
 
 } // namespace
 
-std::vector<InputFileInfo> ScanInputFiles(const std::filesystem::path& inputPath) {
+bool OpenInputFile(fusion::lidar::LASReader& reader, const std::filesystem::path& path,
+                   const fusion::lidar::Reprojection& reprojection, std::string& message) {
+    if (!reader.Open(path)) return false;
+    if (!reprojection.IsActive()) return true;
+    if (!reader.SetReprojection(reprojection, message)) {
+        reader.Close();
+        return false;
+    }
+    return true;
+}
+
+std::vector<InputFileInfo> ScanInputFiles(const std::filesystem::path& inputPath,
+                                          const fusion::lidar::Reprojection& reprojection) {
     std::vector<InputFileInfo> files;
     for (const auto& path : fusion::lidar::ResolveInputFiles({inputPath.string()})) {
         fusion::lidar::LASReader reader;
-        if (!reader.Open(path)) continue;
+        std::string openMessage;
+        if (!OpenInputFile(reader, path, reprojection, openMessage)) continue;
         const auto& h = reader.GetHeader();
         InputFileInfo info;
         info.path = path;
@@ -206,7 +223,8 @@ std::vector<std::vector<TileInfo>> GroupTilesIntoBlocks(const std::vector<TileIn
 
 bool SplitInputsForTiles(std::vector<TileInfo>& blockTiles, const std::vector<InputFileInfo>& files,
                          const std::vector<bool>& needsPoints, const std::filesystem::path& splitDir,
-                         int numThreads, std::string& error) {
+                         int numThreads, std::string& error,
+                         const fusion::lidar::Reprojection& reprojection) {
     //1. start every tile with no inputs
     for (auto& tile : blockTiles) {
         tile.inputs.clear();
@@ -253,7 +271,7 @@ bool SplitInputsForTiles(std::vector<TileInfo>& blockTiles, const std::vector<In
             while (true) {
                 size_t j = nextJob.fetch_add(1);
                 if (j >= jobs.size()) break;
-                jobOk[j] = RunSplitJob(jobs[j], files, blockTiles) ? 1 : 0;
+                jobOk[j] = RunSplitJob(jobs[j], files, blockTiles, reprojection) ? 1 : 0;
             }
         });
     }
@@ -274,12 +292,13 @@ bool SplitInputsForTiles(std::vector<TileInfo>& blockTiles, const std::vector<In
 
 bool ForEachTilePoint(const TileInfo& tile, const std::filesystem::path& inputPath,
                       const std::function<void(const fusion::lidar::LASHeaderInfo&)>& onInputFile,
-                      const std::function<void(const fusion::lidar::PointRecord&)>& onPoint) {
+                      const std::function<void(const fusion::lidar::PointRecord&)>& onPoint,
+                      const fusion::lidar::Reprojection& reprojection) {
     //1. without assigned inputs, read every overlapping input file directly
     std::vector<TileInputSource> inputs = tile.inputs;
     if (!tile.inputsAssigned) {
         inputs.clear();
-        for (const auto& file : ScanInputFiles(inputPath)) {
+        for (const auto& file : ScanInputFiles(inputPath, reprojection)) {
             if (InputOverlapsTile(file, tile)) inputs.push_back({file.path, {}});
         }
     }
@@ -288,7 +307,8 @@ bool ForEachTilePoint(const TileInfo& tile, const std::filesystem::path& inputPa
     //2. read each input file's points, directly or from its split file
     for (const auto& src : inputs) {
         fusion::lidar::LASReader reader;
-        if (!reader.Open(src.inputFile)) continue;
+        std::string openMessage;
+        if (!OpenInputFile(reader, src.inputFile, reprojection, openMessage)) continue;
         if (onInputFile) onInputFile(reader.GetHeader());
 
         //  - COPC files seek to the chunks overlapping the extent; a plain

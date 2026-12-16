@@ -1,0 +1,415 @@
+---
+title: "check gridmetrics on folders and rasters in mixed coordinate systems"
+format: html
+---
+
+Not rendered. Run the chunks one at a time. The sample point cloud
+`TC_1372_forest200ft.laz` and the ground raster `usgs_3dep_dtm.tif` are in EPSG:2927
+(feet). The check builds copies of them in EPSG:32610 (UTM zone 10N, meters), runs
+`gridmetrics` on folders and rasters that mix the two systems, and compares each run
+with the run on the original files in EPSG:2927.
+
+Settings come from environment variables, with the defaults below:
+
+- `FUSION2_BIN`: folder holding `gridmetrics.exe`
+- `FUSION2_EXAMPLES`: the `FUSION2-examples` folder
+- `FUSION2_CHECK_DIR`: folder for the test data and outputs (default: a temporary folder)
+
+## Setup
+
+Find the tools and the sample data, and make folders for the test data and outputs.
+
+```{r, setup_check, eval=T}
+
+    # 1. read settings from the environment
+    dir_bin = Sys.getenv("FUSION2_BIN", unset = "C:/Users/jstrunk/AppData/Local/FUSION2_build/crs_build")
+    dir_examples = Sys.getenv("FUSION2_EXAMPLES", unset = "C:/Users/jstrunk/Box/sync/coding/FUSION/FUSION2-examples")
+    dir_check = Sys.getenv("FUSION2_CHECK_DIR", unset = file.path(tempdir(), "batch_crs_check"))
+    path_gridmetrics = file.path(dir_bin, "gridmetrics.exe")
+    path_laz = file.path(dir_examples, "data/raw/lidar/TC_1372_forest200ft.laz")
+    path_dtm_feet = file.path(dir_examples, "data/raw/lidar_dtm_examples/site_tc_1372_forest/usgs_3dep_dtm.tif")
+    feet_to_meters = 1200 / 3937
+
+    # Validation 1 (STOP). confirm the program and both input files exist
+    if(!file.exists(path_gridmetrics) | !file.exists(path_laz) | !file.exists(path_dtm_feet)){
+        stop("Set FUSION2_BIN and FUSION2_EXAMPLES so gridmetrics.exe and the sample data are found.")
+    }
+
+    # 2. make the folders
+    dir.create(dir_check, showWarnings = FALSE, recursive = TRUE)
+    dir_points_mixed = file.path(dir_check, "points_mixed")
+    dir.create(dir_points_mixed, showWarnings = FALSE, recursive = TRUE)
+
+    # 3. define the function that runs gridmetrics and returns the printed text and the rasters written
+    fn_run_gridmetrics = function(input_path, nm_run, extra_args = character(0)){
+
+        # A. a folder for this run, emptied of earlier output of the same name
+        dir_run = file.path(dir_check, "runs", nm_run)
+        unlink(dir_run, recursive = TRUE)
+        dir.create(dir_run, showWarnings = FALSE, recursive = TRUE)
+
+        # B. the command line
+        args_run = c(input_path, paste0("/outdir:", dir_run), extra_args)
+
+        # C. run it and keep what it printed
+        text_run = system2(path_gridmetrics, args_run, stdout = TRUE, stderr = TRUE)
+        writeLines(text_run, file.path(dir_check, "runs", paste0(nm_run, "_log.txt")))
+
+        # D. the rasters it wrote
+        paths_tif = list.files(dir_run, pattern = "\\.tif$", full.names = TRUE)
+        list(dir_run = dir_run, paths_tif = paths_tif, text_log = text_run)
+    }
+
+    # 4. define the function that reads the merged output raster of a run
+    fn_read_output = function(run_result){
+        paths_tif = run_result$paths_tif
+        if(length(paths_tif) == 0){
+            stop("The run wrote no raster. See the log in ", dirname(run_result$dir_run))
+        }
+        terra::rast(paths_tif[1])
+    }
+
+```
+
+## Make point clouds in two coordinate systems
+
+Split the sample file into three strips by easting. The west and middle strips stay in
+EPSG:2927; the east strip is converted to EPSG:32610 with heights in meters.
+
+```{r, make_points_mixed, eval=T}
+
+    # 1. read the sample point cloud
+    las_all = lidR::readLAS(path_laz)
+    df_all = las_all@data
+    x_break_west = min(df_all$X) + (max(df_all$X) - min(df_all$X)) / 3
+    x_break_east = min(df_all$X) + 2 * (max(df_all$X) - min(df_all$X)) / 3
+
+    # 2. the west and middle strips, unchanged
+    las_west = lidR::filter_poi(las_all, X < x_break_west)
+    las_middle = lidR::filter_poi(las_all, X >= x_break_west & X < x_break_east)
+    lidR::writeLAS(las_west, file.path(dir_points_mixed, "a_west_2927.las"))
+    lidR::writeLAS(las_middle, file.path(dir_points_mixed, "b_middle_2927.las"))
+
+    # 3. the east strip converted to UTM zone 10N, heights in meters
+    df_east = lidR::filter_poi(las_all, X >= x_break_east)@data
+    sf_east = sf::st_as_sf(df_east[, c("X", "Y")], coords = c("X", "Y"), crs = 2927)
+    sf_east_utm = sf::st_transform(sf_east, 32610)
+    xy_east_utm = sf::st_coordinates(sf_east_utm)
+    df_east_utm = data.table::copy(df_east)
+    df_east_utm[, X := xy_east_utm[, 1]]
+    df_east_utm[, Y := xy_east_utm[, 2]]
+    df_east_utm[, Z := Z * feet_to_meters]
+    las_east_utm = lidR::LAS(df_east_utm)
+    sf::st_crs(las_east_utm) = sf::st_crs(32610)
+    path_east_utm = file.path(dir_points_mixed, "c_east_32610.las")
+    lidR::writeLAS(las_east_utm, path_east_utm)
+
+    # Validation 3a (STOP). confirm the east file carries its coordinate system
+    code_east_written = sf::st_crs(lidR::readLASheader(path_east_utm))$epsg
+    if(is.na(code_east_written) || code_east_written != 32610){
+        stop("The east strip was written without EPSG:32610.")
+    }
+
+    # Validation 3b (STOP). confirm the three strips hold every point of the sample file
+    n_strips = nrow(las_west@data) + nrow(las_middle@data) + nrow(df_east_utm)
+    if(n_strips != nrow(df_all)){
+        stop("The strips hold ", n_strips, " points, the sample file holds ", nrow(df_all), ".")
+    }
+
+```
+
+## Make the baseline folder and the ground rasters
+
+The baseline folder holds the original point file. Every comparison below uses the same
+`/extent` (in EPSG:2927) and cell size, so the runs write the same cells.
+
+```{r, make_baseline_and_ground, eval=T}
+
+    # 1. the baseline folder: the original point file alone, in EPSG:2927
+    dir_points_original = file.path(dir_check, "points_original")
+    dir.create(dir_points_original, showWarnings = FALSE, recursive = TRUE)
+    file.copy(path_laz, file.path(dir_points_original, basename(path_laz)), overwrite = TRUE)
+
+    # 2. the ground raster in UTM zone 10N with heights in meters
+    rast_dtm_feet = terra::rast(path_dtm_feet)
+    rast_template_utm = terra::project(rast_dtm_feet, "EPSG:32610")
+    terra::res(rast_template_utm) = 1
+    rast_dtm_utm = terra::project(rast_dtm_feet, rast_template_utm, method = "bilinear") * feet_to_meters
+    path_dtm_utm = file.path(dir_check, "dtm_utm10n_meters.tif")
+    terra::writeRaster(rast_dtm_utm, path_dtm_utm, overwrite = TRUE)
+
+    # 3. the settings every run shares
+    args_extent_2927 = "/extent:1023740,598860,1023960,599080"
+    args_common = c("/cellsize:20", args_extent_2927)
+
+    # Validation 3 (STOP). confirm the baseline file and the UTM ground raster exist
+    if(!file.exists(file.path(dir_points_original, basename(path_laz))) | !file.exists(path_dtm_utm)){
+        stop("The baseline folder or the UTM ground raster was not made.")
+    }
+
+```
+
+## Check 1: a folder of point files in two coordinate systems
+
+With no `/outcrs`, the files are converted to the system most files use (EPSG:2927). The
+result must match the run on the original file.
+
+```{r, check_mixed_folder, eval=T}
+
+    # 1. run the baseline and the mixed folder
+    run_base = fn_run_gridmetrics(dir_points_original, "points_base", args_common)
+    run_mixed = fn_run_gridmetrics(dir_points_mixed, "points_mixed", args_common)
+    rast_base = fn_read_output(run_base)
+    rast_mixed = fn_read_output(run_mixed)
+
+    # Validation 1a (STOP). confirm the mixed run printed the conversion warning and wrote EPSG:2927
+    is_warned = any(grepl("inputs declare 2 different coordinate system", run_mixed$text_log, fixed = TRUE))
+    code_mixed = terra::crs(rast_mixed, describe = TRUE)$code
+    if(!is_warned | code_mixed != "2927"){
+        stop("The mixed folder run did not warn, or did not write EPSG:2927 (found ", code_mixed, ").")
+    }
+
+    # Validation 1b (STOP). confirm the baseline run did not print a conversion warning
+    if(any(grepl("different coordinate system", run_base$text_log, fixed = TRUE))){
+        stop("The baseline run printed a conversion warning.")
+    }
+
+    # 2. compare first-return counts cell by cell
+    count_base = terra::values(rast_base[["r1count"]])[, 1]
+    count_mixed = terra::values(rast_mixed[["r1count"]])[, 1]
+    count_base[is.na(count_base)] = 0
+    count_mixed[is.na(count_mixed)] = 0
+    cat("first returns: baseline", sum(count_base), " mixed", sum(count_mixed),
+        " largest cell difference", max(abs(count_base - count_mixed)), "\n")
+
+    # Validation 2a (STOP). confirm no first returns were lost or added
+    if(sum(count_base) != sum(count_mixed)){
+        stop("First-return totals differ between the baseline and the mixed folder.")
+    }
+
+    # 2b. the points that landed in another cell: half the sum of the cell differences
+    n_points_moved = sum(abs(count_base - count_mixed)) / 2
+    cat("points in another cell than in the baseline:", n_points_moved, "of", sum(count_base), "\n")
+
+    # Validation 2b (STOP). confirm at most 0.1 percent of points changed cell (only points within the 0.003 foot
+    #   rounding of the converted file's coordinates of a cell edge can)
+    if(n_points_moved > 0.001 * sum(count_base)){
+        stop("More than 0.1 percent of the points changed cell.")
+    }
+
+    # 3. compare the highest height
+    ht_max_base = terra::global(rast_base[["ht_max"]], "max", na.rm = TRUE)[1, 1]
+    ht_max_mixed = terra::global(rast_mixed[["ht_max"]], "max", na.rm = TRUE)[1, 1]
+    cat("ht_max: baseline", ht_max_base, " mixed", ht_max_mixed, "\n")
+
+    # Validation 3 (STOP). confirm the highest height agrees within 0.1 foot
+    if(abs(ht_max_base - ht_max_mixed) > 0.1){
+        stop("The highest height differs between the baseline and the mixed folder.")
+    }
+
+```
+
+## Check 2: /outcrs on a folder
+
+```{r, check_outcrs_folder, eval=T}
+
+    # 1. run the mixed folder with /outcrs and no /extent (the grid comes from the converted files)
+    run_out = fn_run_gridmetrics(dir_points_mixed, "points_mixed_outcrs", c("/cellsize:20", "/outcrs:EPSG:32610"))
+    rast_out = fn_read_output(run_out)
+
+    # Validation 1a (STOP). confirm the raster is in EPSG:32610
+    code_out = terra::crs(rast_out, describe = TRUE)$code
+    if(code_out != "32610"){
+        stop("The /outcrs run wrote EPSG:", code_out, ", expected 32610.")
+    }
+
+    # 2. the totals
+    total_out = terra::global(rast_out[["r1count"]], "sum", na.rm = TRUE)[1, 1]
+    ht_max_out = terra::global(rast_out[["ht_max"]], "max", na.rm = TRUE)[1, 1]
+    cat("first returns: baseline", sum(count_base), " /outcrs", total_out, "\n")
+    cat("ht_max (m): /outcrs", ht_max_out, " baseline times factor", ht_max_base * feet_to_meters, "\n")
+
+    # Validation 2a (STOP). confirm no first returns were lost or added
+    if(total_out != sum(count_base)){
+        stop("First-return totals differ between the baseline and the /outcrs run.")
+    }
+
+    # Validation 2b (STOP). confirm the highest height agrees after the unit factor, within 0.05 m
+    if(abs(ht_max_out - ht_max_base * feet_to_meters) > 0.05){
+        stop("The highest height differs after the unit factor.")
+    }
+
+```
+
+## Check 3: a ground raster in another coordinate system, with a folder
+
+```{r, check_ground_folder, eval=T}
+
+    # 1. the mixed folder with the ground raster in EPSG:2927 (feet), and with the one in EPSG:32610 (meters)
+    run_ground_feet = fn_run_gridmetrics(dir_points_mixed, "ground_feet", c(args_common, paste0("/ground:", path_dtm_feet)))
+    run_ground_utm = fn_run_gridmetrics(dir_points_mixed, "ground_utm", c(args_common, paste0("/ground:", path_dtm_utm)))
+    rast_ground_feet = fn_read_output(run_ground_feet)
+    rast_ground_utm = fn_read_output(run_ground_utm)
+
+    # Validation 1a (STOP). confirm the UTM ground raster run printed the ground conversion warning
+    is_ground_warned = any(grepl("each point is converted to the raster's coordinates", run_ground_utm$text_log, fixed = TRUE))
+    if(!is_ground_warned){
+        stop("The UTM ground raster run did not print the ground conversion warning.")
+    }
+
+    # 2. compare mean heights cell by cell
+    diff_ht_mean = terra::values(rast_ground_utm[["ht_mean"]] - rast_ground_feet[["ht_mean"]])[, 1]
+    diff_ht_mean = diff_ht_mean[!is.na(diff_ht_mean)]
+    cat("ground in UTM vs ground in feet, ht_mean (feet): cells", length(diff_ht_mean),
+        " mean abs diff", round(mean(abs(diff_ht_mean)), 4), " max abs diff", round(max(abs(diff_ht_mean)), 4), "\n")
+
+    # Validation 2 (STOP). confirm the two ground rasters give the same heights, within 0.5 foot
+    if(length(diff_ht_mean) == 0 | max(abs(diff_ht_mean)) > 0.5){
+        stop("The UTM ground raster gives heights that differ from the feet ground raster by more than 0.5 foot.")
+    }
+
+    # 3. the same with /outcrs, so the ground raster is read at converted points, in meters
+    run_out_ground = fn_run_gridmetrics(dir_points_mixed, "outcrs_ground_feet", c("/cellsize:20", "/outcrs:EPSG:32610", paste0("/ground:", path_dtm_feet)))
+    rast_out_ground = fn_read_output(run_out_ground)
+    run_out_ground_utm = fn_run_gridmetrics(dir_points_mixed, "outcrs_ground_utm", c("/cellsize:20", "/outcrs:EPSG:32610", paste0("/ground:", path_dtm_utm)))
+    rast_out_ground_utm = fn_read_output(run_out_ground_utm)
+    diff_out = terra::values(rast_out_ground_utm[["ht_mean"]] - rast_out_ground[["ht_mean"]])[, 1]
+    diff_out = diff_out[!is.na(diff_out)]
+    cat("with /outcrs, ground in feet vs ground in meters, ht_mean (m): cells", length(diff_out),
+        " max abs diff", round(max(abs(diff_out)), 4), "\n")
+
+    # Validation 3 (STOP). confirm both ground rasters give the same heights in meters, within 0.2 m
+    if(length(diff_out) == 0 | max(abs(diff_out)) > 0.2){
+        stop("With /outcrs the two ground rasters give heights that differ by more than 0.2 m.")
+    }
+
+```
+
+## Make rasters in two coordinate systems
+
+The ground raster serves as a canopy height raster here: every pixel counts as one
+first return with the pixel value as its height. The east half is projected to UTM zone
+10N with heights in meters.
+
+```{r, make_rasters, eval=T}
+
+    # 1. the whole raster in EPSG:2927, in its own folder
+    dir_raster_original = file.path(dir_check, "rasters_original")
+    dir.create(dir_raster_original, showWarnings = FALSE, recursive = TRUE)
+    path_raster_whole = file.path(dir_raster_original, "chm_whole_2927.tif")
+    terra::writeRaster(rast_dtm_feet, path_raster_whole, overwrite = TRUE)
+
+    # 2. split it into a west half (EPSG:2927) and an east half (EPSG:32610, meters)
+    dir_raster_mixed = file.path(dir_check, "rasters_mixed")
+    dir.create(dir_raster_mixed, showWarnings = FALSE, recursive = TRUE)
+    x_middle = (terra::xmin(rast_dtm_feet) + terra::xmax(rast_dtm_feet)) / 2
+    rast_west = terra::crop(rast_dtm_feet, terra::ext(terra::xmin(rast_dtm_feet), x_middle, terra::ymin(rast_dtm_feet), terra::ymax(rast_dtm_feet)))
+    rast_east = terra::crop(rast_dtm_feet, terra::ext(x_middle, terra::xmax(rast_dtm_feet), terra::ymin(rast_dtm_feet), terra::ymax(rast_dtm_feet)))
+    rast_east_template = terra::project(rast_east, "EPSG:32610")
+    terra::res(rast_east_template) = 3 * feet_to_meters
+    rast_east_utm = terra::project(rast_east, rast_east_template, method = "near") * feet_to_meters
+    terra::writeRaster(rast_west, file.path(dir_raster_mixed, "a_west_2927.tif"), overwrite = TRUE)
+    terra::writeRaster(rast_east_utm, file.path(dir_raster_mixed, "b_east_32610.tif"), overwrite = TRUE)
+
+    # 3. the number of pixels and the highest value of the whole raster
+    n_pixel_whole = terra::ncell(rast_dtm_feet) - terra::global(rast_dtm_feet, "isNA")[1, 1]
+    max_value_whole = terra::global(rast_dtm_feet, "max", na.rm = TRUE)[1, 1]
+    cat("whole raster: pixels", n_pixel_whole, " highest value", max_value_whole, "\n")
+
+```
+
+## Check 4: one raster with /outcrs
+
+```{r, check_raster_outcrs, eval=T}
+
+    # 1. run the whole raster with /outcrs
+    run_raster_out = fn_run_gridmetrics(path_raster_whole, "raster_outcrs", c("/cellsize:20", "/outcrs:EPSG:32610"))
+    rast_raster_out = fn_read_output(run_raster_out)
+
+    # Validation 1a (STOP). confirm the raster is in EPSG:32610
+    code_raster_out = terra::crs(rast_raster_out, describe = TRUE)$code
+    if(code_raster_out != "32610"){
+        stop("The raster /outcrs run wrote EPSG:", code_raster_out, ", expected 32610.")
+    }
+
+    # 2. the counts and the highest height
+    total_raster_out = terra::global(rast_raster_out[["r1count"]], "sum", na.rm = TRUE)[1, 1]
+    ht_max_raster_out = terra::global(rast_raster_out[["ht_max"]], "max", na.rm = TRUE)[1, 1]
+    cat("pixels counted:", total_raster_out, " of", n_pixel_whole, "; ht_max (m):", ht_max_raster_out,
+        " expected about", max_value_whole * feet_to_meters, "\n")
+
+    # Validation 2a (STOP). confirm every pixel was counted once
+    if(total_raster_out != n_pixel_whole){
+        stop("The raster /outcrs run counted ", total_raster_out, " pixels, expected ", n_pixel_whole, ".")
+    }
+
+    # Validation 2b (STOP). confirm the highest height is the highest pixel value in meters, within 0.05 m
+    if(abs(ht_max_raster_out - max_value_whole * feet_to_meters) > 0.05){
+        stop("The highest height differs from the highest pixel value in meters.")
+    }
+
+```
+
+## Check 5: a folder of rasters in two coordinate systems
+
+```{r, check_raster_folder, eval=T}
+
+    # 1. run the folder; no /outcrs, so the system most rasters use (a tie goes to the first file) is the target
+    run_raster_mixed = fn_run_gridmetrics(dir_raster_mixed, "raster_mixed", c("/cellsize:20"))
+    rast_raster_mixed = fn_read_output(run_raster_mixed)
+
+    # Validation 1a (STOP). confirm the run printed the conversion warning and wrote EPSG:2927
+    is_raster_warned = any(grepl("inputs declare 2 different coordinate system", run_raster_mixed$text_log, fixed = TRUE))
+    code_raster_mixed = terra::crs(rast_raster_mixed, describe = TRUE)$code
+    if(!is_raster_warned | code_raster_mixed != "2927"){
+        stop("The raster folder run did not warn, or did not write EPSG:2927 (found ", code_raster_mixed, ").")
+    }
+
+    # 2. the counts and the highest height
+    total_raster_mixed = terra::global(rast_raster_mixed[["r1count"]], "sum", na.rm = TRUE)[1, 1]
+    ht_max_raster_mixed = terra::global(rast_raster_mixed[["ht_max"]], "max", na.rm = TRUE)[1, 1]
+    cat("pixels counted:", total_raster_mixed, " of", n_pixel_whole, "; ht_max (ft):", ht_max_raster_mixed,
+        " expected about", max_value_whole, "\n")
+
+    # Validation 2a (STOP). confirm the pixel count is within 3 percent of the whole raster
+    if(abs(total_raster_mixed - n_pixel_whole) > 0.03 * n_pixel_whole){
+        stop("The raster folder run counted ", total_raster_mixed, " pixels, expected about ", n_pixel_whole, ".")
+    }
+
+    # Validation 2b (STOP). confirm the highest height is the highest pixel value in feet, within 0.5 foot
+    if(abs(ht_max_raster_mixed - max_value_whole) > 0.5){
+        stop("The highest height differs from the highest pixel value in feet.")
+    }
+
+```
+
+## Check 6: one raster with a ground raster in another coordinate system
+
+```{r, check_raster_ground, eval=T}
+
+    # 1. the raster minus the ground raster in feet, and minus the ground raster in meters
+    run_raster_ground_feet = fn_run_gridmetrics(path_raster_whole, "raster_ground_feet", c("/cellsize:20", paste0("/ground:", path_dtm_feet)))
+    run_raster_ground_utm = fn_run_gridmetrics(path_raster_whole, "raster_ground_utm", c("/cellsize:20", paste0("/ground:", path_dtm_utm)))
+    rast_raster_ground_feet = fn_read_output(run_raster_ground_feet)
+    rast_raster_ground_utm = fn_read_output(run_raster_ground_utm)
+
+    # Validation 1a (STOP). confirm the UTM ground raster run printed the ground conversion warning
+    is_raster_ground_warned = any(grepl("each point is converted to the raster's coordinates", run_raster_ground_utm$text_log, fixed = TRUE))
+    if(!is_raster_ground_warned){
+        stop("The raster run with the UTM ground raster did not print the ground conversion warning.")
+    }
+
+    # 2. the raster equals the ground raster, so every height above ground is near zero when the ground is read correctly
+    ht_max_ground_feet = terra::global(rast_raster_ground_feet[["ht_max"]], "max", na.rm = TRUE)[1, 1]
+    ht_max_ground_utm = terra::global(rast_raster_ground_utm[["ht_max"]], "max", na.rm = TRUE)[1, 1]
+    cat("raster minus its own ground, ht_max (ft): ground in feet", ht_max_ground_feet, " ground in meters", ht_max_ground_utm, "\n")
+
+    # Validation 2 (STOP). confirm both ground rasters give heights near zero, within 0.5 foot of each other
+    if(abs(ht_max_ground_utm - ht_max_ground_feet) > 0.5){
+        stop("The UTM ground raster gives different heights than the feet ground raster for a raster input.")
+    }
+
+    # Validation 3 (INSPECT). confirm the printed numbers look as expected
+    cat("checks passed\n")
+
+```

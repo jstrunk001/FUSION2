@@ -11,6 +11,7 @@
 #include <cstdint>
 #include "fusion/cli/ZTransform.h"
 #include "fusion/raster/GDALRaster.h"
+#include "fusion/lidar/LASPointCloud.h"
 
 namespace fusion::batch {
 
@@ -84,8 +85,12 @@ bool TileCellForPoint(double x, double y, const TileInfo& tile, const TileGridSp
 // messageOut holding the error, when the directory holds no readable
 // LAS/LAZ file or when none of the files overlap the given extent -- so a
 // run over the wrong area stops instead of writing a mosaic of empty tiles.
+//
+// With an active reprojection, the files' extents are their converted
+// extents, so spec (given or chosen) is in the reprojection's target CRS.
 bool ResolveProjectExtent(const std::filesystem::path& inputDir, bool hasExtent, double snapSize,
-                          TileGridSpec& spec, std::string& messageOut);
+                          TileGridSpec& spec, std::string& messageOut,
+                          const fusion::lidar::Reprojection& reprojection = fusion::lidar::Reprojection());
 
 // File extensions GDAL reads as raster input (the same list a folder of
 // raster tiles is scanned for). The extension is compared without regard
@@ -106,6 +111,11 @@ bool ResolveRasterProjectExtent(const fusion::raster::RasterInfo& rasterInfo, bo
 
 struct PipelineJobOptions {
     std::filesystem::path inputPointCloudDir;
+
+    // When active, every input point file is read in this reprojection's
+    // target CRS (see LASReader::SetReprojection), and the grid and the
+    // tile extents are in that CRS.
+    fusion::lidar::Reprojection reprojection;
     std::filesystem::path outputDir;
     std::string outputMode{"multiband"}; // "multiband" or "singleband"
     int numThreads{4};

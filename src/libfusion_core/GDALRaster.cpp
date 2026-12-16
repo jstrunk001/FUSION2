@@ -653,6 +653,18 @@ GridBilinearSampler::GridBilinearSampler(const GDALRaster& source, const RasterI
     }
 }
 
+void GridBilinearSampler::SetPointConversion(const fusion::crs::CoordTransform* targetToSource, double valueFactor) {
+    m_fallback.SetPointConversion(targetToSource, valueFactor);
+    if (targetToSource != nullptr) {
+        m_isSeparable = false;
+    }
+}
+
+std::vector<std::filesystem::path> GDALRaster::ListRasterFiles(const std::filesystem::path& inputDir) {
+    if (!std::filesystem::is_directory(inputDir)) return {};
+    return FindRasterTiles(inputDir);
+}
+
 void GridBilinearSampler::SetRow(int targetRow) {
     // the y of the row, and its source row terms; with inv[4] == 0 the x term of rowDouble is zero
     m_targetY = PixelCentreY(m_targetInfo, targetRow);

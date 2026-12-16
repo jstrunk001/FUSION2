@@ -6,6 +6,30 @@ Versions match the `VERSION` set in `CMakeLists.txt`'s `project()` call,
 which `build.ps1` reads to build each release's tag and title -- see the
 README's "Distributing built tools" section.
 
+## [Unreleased]
+
+- `gridmetrics` reads inputs in different coordinate systems (CRS):
+  - `/outcrs`, `/lascrs`, `/groundcrs`, and `/noautoz` work for a single
+    point cloud, a folder of point files, a single raster, and a folder of
+    rasters. Each point file converts to the output CRS as it is read; each
+    pixel center of a raster converts the same way, with the pixel value as
+    the height.
+  - A folder whose files declare different CRSs (or height units) no longer
+    needs `/outcrs`: with none given, the files are converted to the system
+    most of them declare (the first listed wins a tie), and one warning names
+    the systems found and how many files are converted.
+  - A `/ground` raster in a different CRS or height unit than the points is
+    read at each point converted to the raster's CRS (the raster is not
+    resampled), and the sampled height is converted to the points' height
+    unit. With no `/outcrs` a mismatch prints one warning and converts.
+    `/groundcrs` replaces the CRS the raster declares, and `/noautoz` leaves
+    the heights in the raster's unit.
+  - `/extent` is in the output CRS. A raster folder in more than one CRS is
+    not mosaicked; each raster is read on its own.
+  - With no CRS differences and no CRS option, behavior is unchanged.
+  - Not yet converted: the other tools (`cloudmetrics`, `canopymaxima`,
+    `treeseg`, `topometrics`, `gridsurfacestats`, `groundfilter`, `pipeline`).
+
 ## [0.0.7] - 2026-12-11
 
 - `gridmetrics` now uses file-driven parallelism when given a folder of

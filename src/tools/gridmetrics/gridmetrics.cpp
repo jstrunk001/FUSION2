@@ -280,6 +280,88 @@ static bool ForEachTilePixel(const std::string& rasterPath, const fusion::batch:
     return !pixelReader.HadReadError();
 }
 
+// One raster of a raster input that is read pixel by pixel with its pixel
+// centers converted to the run's CRS (see ForEachTilePixelConverted).
+struct RasterSource {
+    std::string path;
+    fusion::raster::RasterInfo info;
+
+    // From the raster's CRS to the run's CRS, and back; both null when the
+    // raster is already in the run's CRS and height unit.
+    const fusion::crs::CoordTransform* toTarget{nullptr};
+    const fusion::crs::CoordTransform* fromTarget{nullptr};
+};
+
+// Like ForEachTilePixel, for rasters that may be in other CRSs than the run.
+// A raster in another CRS is read over the part of it that holds the tile
+// (the tile's box converted to the raster's CRS, with a pixel of margin), each
+// pixel center is converted to the run's CRS and its height by the height
+// unit factor, and the pixel is passed on only when the converted center lies
+// in the tile (lower edges included, upper edges excluded, so a pixel on a
+// seam goes to one tile). A pixel that cannot be converted is skipped.
+// Returns false when a raster cannot be opened or read.
+static bool ForEachTilePixelConverted(const std::vector<RasterSource>& sources, const fusion::batch::TileInfo& tile,
+                                      bool nodataAsZero,
+                                      const std::function<void(const fusion::lidar::PointRecord&)>& onPixel) {
+    for (size_t source_i = 0; source_i < sources.size(); ++source_i) {
+        const RasterSource& source = sources[source_i];
+
+        // 1. the window to read, in the raster's own coordinates
+        double windowMinX = tile.minX;
+        double windowMinY = tile.minY;
+        double windowMaxX = tile.maxX;
+        double windowMaxY = tile.maxY;
+        if (source.fromTarget != nullptr) {
+            bool is_extent_converted = source.fromTarget->TransformExtent(
+                tile.minX, tile.minY, tile.maxX, tile.maxY, windowMinX, windowMinY, windowMaxX, windowMaxY);
+            if (!is_extent_converted) {
+                continue;
+            }
+            double marginX = std::abs(source.info.pixelWidth);
+            double marginY = std::abs(source.info.pixelHeight);
+            windowMinX -= marginX;
+            windowMaxX += marginX;
+            windowMinY -= marginY;
+            windowMaxY += marginY;
+        }
+
+        // 2. skip a raster that does not reach the window
+        bool is_outside = windowMaxX < source.info.minX || windowMinX > source.info.maxX ||
+                          windowMaxY < source.info.minY || windowMinY > source.info.maxY;
+        if (is_outside) {
+            continue;
+        }
+
+        // 3. read the window
+        fusion::raster::RasterPointReader pixelReader;
+        if (!pixelReader.Open(source.path, nodataAsZero)) {
+            return false;
+        }
+        pixelReader.SetWindow(windowMinX, windowMinY, windowMaxX, windowMaxY);
+
+        // 4. convert each pixel and hand it on
+        fusion::lidar::PointRecord pixel;
+        while (pixelReader.ReadNextPoint(pixel)) {
+            if (source.toTarget != nullptr) {
+                size_t n_failed = source.toTarget->Transform(&pixel.x, &pixel.y, &pixel.z, 1, sizeof(double));
+                if (n_failed > 0 || !std::isfinite(pixel.x) || !std::isfinite(pixel.y)) {
+                    continue;
+                }
+                bool is_in_tile = pixel.x >= tile.minX && pixel.x < tile.maxX &&
+                                  pixel.y >= tile.minY && pixel.y < tile.maxY;
+                if (!is_in_tile) {
+                    continue;
+                }
+            }
+            onPixel(pixel);
+        }
+        if (pixelReader.HadReadError()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Appends all accumulated point values and counts from src into dst.
 // Used when two or more input files contribute points to the same grid cell.
 static void MergeCellAccumulator(CellAccumulator& dst, CellAccumulator&& src,
@@ -374,6 +456,7 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
                                     const fusion::batch::PipelineJobOptions& opts,
                                     const fusion::lidar::PointFilter& pointFilter,
                                     const fusion::metrics::HeightRounding& heightRounding,
+                                    const fusion::cli::CrsOptions::GroundConversion& groundConversion,
                                     const std::string& commandLine) {
     auto tTotal0 = std::chrono::steady_clock::now();
     bool enableProfile = parser.HasFlag("profile");
@@ -451,7 +534,7 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
     }
 
     // 2. scan input files, filter to project extent, and compute each file's padded cell box
-    std::vector<fusion::batch::InputFileInfo> allFiles = fusion::batch::ScanInputFiles(inputDir);
+    std::vector<fusion::batch::InputFileInfo> allFiles = fusion::batch::ScanInputFiles(inputDir, opts.reprojection);
     struct ActiveFile {
         size_t fileIndex{0}; // original ScanInputFiles order, for deterministic overlap merging
         fusion::batch::InputFileInfo info;
@@ -528,13 +611,37 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
             std::cerr << "Error: could not open ground raster '" << opts.groundPath << "'.\n";
             return 1;
         }
-        groundRaster.SetCacheWindowForExtent(
-            gridSpec.minX - res, gridSpec.minY - res, gridSpec.maxX + res, gridSpec.maxY + res);
+
+        // the part of the ground raster under the grid, in the raster's own
+        // coordinates when the points are in another CRS
+        double windowMinX = gridSpec.minX - res;
+        double windowMinY = gridSpec.minY - res;
+        double windowMaxX = gridSpec.maxX + res;
+        double windowMaxY = gridSpec.maxY + res;
+        if (groundConversion.IsActive()) {
+            double convertedMinX = 0.0, convertedMinY = 0.0, convertedMaxX = 0.0, convertedMaxY = 0.0;
+            bool is_extent_converted = groundConversion.pointsToGround->TransformExtent(
+                windowMinX, windowMinY, windowMaxX, windowMaxY
+                , convertedMinX, convertedMinY, convertedMaxX, convertedMaxY);
+            if (!is_extent_converted) {
+                std::cerr << "Error: the grid extent could not be converted to the ground raster's CRS.\n";
+                return 1;
+            }
+            double groundMargin = std::abs(groundRaster.GetInfo().pixelWidth) * 2.0;
+            windowMinX = convertedMinX - groundMargin;
+            windowMinY = convertedMinY - groundMargin;
+            windowMaxX = convertedMaxX + groundMargin;
+            windowMaxY = convertedMaxY + groundMargin;
+        }
+        groundRaster.SetCacheWindowForExtent(windowMinX, windowMinY, windowMaxX, windowMaxY);
         // Populate the band cache on the main thread before spawning workers
         groundRaster.GetCachedBandData(1);
         hasGround = true;
     }
     fusion::raster::BilinearSampler groundSampler(groundRaster);
+    if (groundConversion.IsActive()) {
+        groundSampler.SetPointConversion(groundConversion.pointsToGround, groundConversion.valueFactor);
+    }
 
     // 5. allocate global output band arrays (initialized to /nodata)
     float ND = opts.nodataValue;
@@ -893,7 +1000,8 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
                 };
 
                 fusion::lidar::LASReader reader;
-                if (reader.Open(af.info.path)) {
+                std::string readerMessage;
+                if (fusion::batch::OpenInputFile(reader, af.info.path, opts.reprojection, readerMessage)) {
                     if (reader.IsCOPC()) {
                         reader.ReadPointsInExtent(gridSpec.minX, gridSpec.minY, gridSpec.maxX, gridSpec.maxY, onPoint);
                     } else {
@@ -1413,31 +1521,163 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
                               const std::filesystem::path& outDir, const fusion::lidar::PointFilter& pointFilter,
                               const std::string& groundPath, bool isRasterInput, bool nodataAsZero,
                               const std::string& commandLine) {
-    // Raster input (a folder of rasters, or one raster/VRT run with /tilesize):
-    // a folder is mosaicked into one VRT file in the output folder, and every
-    // tile reads its own window of that raster.
-    std::string rasterInputPath;
-    fusion::raster::RasterInfo rasterInputInfo;
-    if (isRasterInput) {
-        std::filesystem::path rasterPath = inputDir;
-        if (std::filesystem::is_directory(inputDir)) {
-            rasterPath = outDir / "input_raster_mosaic.vrt";
-            if (!fusion::raster::GDALRaster::BuildVRTFromDirectory(inputDir, rasterPath)) {
-                std::cerr << "Error: could not mosaic the raster files in " << inputDir.string() << ".\n";
-                return 1;
-            }
-        }
-        fusion::raster::GDALRaster rasterProbe;
-        if (!rasterProbe.Open(rasterPath)) {
-            std::cerr << "Error: could not open input raster '" << rasterPath.string() << "'.\n";
+    // 1. the coordinate system options
+    fusion::cli::CrsOptions crsOptions;
+    {
+        std::string crsError;
+        if (!fusion::cli::CrsOptions::FromParser(parser, crsOptions, crsError)) {
+            std::cerr << "Error: " << crsError << "\n";
             return 1;
         }
-        rasterInputInfo = rasterProbe.GetInfo();
-        rasterProbe.Close();
-        rasterInputPath = rasterPath.string();
-        std::cout << "[GridMetrics] Tiled processing of raster input: " << rasterInputPath << " ("
-                  << rasterInputInfo.width << "x" << rasterInputInfo.height << " pixels, cell size "
-                  << rasterInputInfo.pixelWidth << "x" << rasterInputInfo.pixelHeight << ")\n";
+    }
+
+    // Raster input (a folder of rasters, or one raster/VRT run with /tilesize):
+    // a folder is mosaicked into one VRT file in the output folder, and every
+    // tile reads its own window of that raster. When the rasters are in more
+    // than one CRS, or /outcrs asks for another CRS, no mosaic is made:
+    // every raster is read on its own and its pixel centers are converted.
+    std::string rasterInputPath;
+    fusion::raster::RasterInfo rasterInputInfo;
+    std::vector<RasterSource> rasterSources;
+    bool isRasterConverted = false;
+    fusion::crs::CoordRef pointsCrs;   // the CRS of the points or pixels as the tiles read them
+    fusion::lidar::Reprojection batchReprojection;
+    if (isRasterInput) {
+
+        // 2. the rasters and the CRS each declares
+        std::vector<std::filesystem::path> rasterFiles;
+        if (std::filesystem::is_directory(inputDir)) {
+            rasterFiles = fusion::raster::GDALRaster::ListRasterFiles(inputDir);
+        }else{
+            rasterFiles.push_back(inputDir);
+        }
+        std::vector<fusion::raster::RasterInfo> rasterInfos;
+        std::vector<fusion::crs::CoordRef> rasterCrs;
+        for (size_t raster_i = 0; raster_i < rasterFiles.size(); ++raster_i) {
+            fusion::raster::GDALRaster rasterProbe;
+            if (!rasterProbe.Open(rasterFiles[raster_i])) {
+                std::cerr << "Error: could not open input raster '" << rasterFiles[raster_i].string() << "'.\n";
+                return 1;
+            }
+            rasterInfos.push_back(rasterProbe.GetInfo());
+            std::string rasterCrsProblem;
+            fusion::crs::CoordRef crs_i;
+            if (!rasterProbe.GetInfo().projectionWKT.empty()) {
+                crs_i = fusion::crs::CoordRef::FromText(rasterProbe.GetInfo().projectionWKT, rasterCrsProblem);
+            }
+            rasterCrs.push_back(crs_i);
+            rasterProbe.Close();
+        }
+        if (rasterFiles.empty()) {
+            std::cerr << "Error: no raster files found in " << inputDir.string() << ".\n";
+            return 1;
+        }
+
+        // 3. choose the CRS the pixels are read in (/lascrs is for point clouds only)
+        fusion::cli::CrsOptions rasterCrsOptions = crsOptions;
+        rasterCrsOptions.lasCrs = fusion::crs::CoordRef();
+        fusion::cli::CrsOptions::InputCrsSurvey rasterSurvey = rasterCrsOptions.SurveyInputCrs(rasterCrs);
+        if (!rasterSurvey.error.empty()) {
+            std::cerr << "Error: " << rasterSurvey.error << "\n";
+            return 1;
+        }
+        isRasterConverted = crsOptions.HasOutCrs() || rasterSurvey.isConversionNeeded;
+        pointsCrs = rasterSurvey.targetCrs;
+
+        if (!isRasterConverted) {
+
+            // 4. one CRS: the folder is mosaicked and every tile reads the mosaic
+            std::filesystem::path rasterPath = inputDir;
+            if (std::filesystem::is_directory(inputDir)) {
+                rasterPath = outDir / "input_raster_mosaic.vrt";
+                if (!fusion::raster::GDALRaster::BuildVRTFromDirectory(inputDir, rasterPath)) {
+                    std::cerr << "Error: could not mosaic the raster files in " << inputDir.string() << ".\n";
+                    return 1;
+                }
+            }
+            fusion::raster::GDALRaster rasterProbe;
+            if (!rasterProbe.Open(rasterPath)) {
+                std::cerr << "Error: could not open input raster '" << rasterPath.string() << "'.\n";
+                return 1;
+            }
+            rasterInputInfo = rasterProbe.GetInfo();
+            rasterProbe.Close();
+            rasterInputPath = rasterPath.string();
+            std::cout << "[GridMetrics] Tiled processing of raster input: " << rasterInputPath << " ("
+                      << rasterInputInfo.width << "x" << rasterInputInfo.height << " pixels, cell size "
+                      << rasterInputInfo.pixelWidth << "x" << rasterInputInfo.pixelHeight << ")\n";
+        }else{
+
+            // 5. convert the pixel centers of every raster that is not in the target CRS
+            double unionMinX = std::numeric_limits<double>::max();
+            double unionMinY = std::numeric_limits<double>::max();
+            double unionMaxX = std::numeric_limits<double>::lowest();
+            double unionMaxY = std::numeric_limits<double>::lowest();
+            for (size_t raster_i = 0; raster_i < rasterFiles.size(); ++raster_i) {
+                RasterSource source;
+                source.path = rasterFiles[raster_i].string();
+                source.info = rasterInfos[raster_i];
+                double sourceMinX = source.info.minX;
+                double sourceMinY = source.info.minY;
+                double sourceMaxX = source.info.maxX;
+                double sourceMaxY = source.info.maxY;
+                const fusion::crs::CoordRef& crs_i = rasterCrs[raster_i];
+                bool is_horizontal_different = !crs_i.IsEmpty() && !crs_i.IsConsistentHoriz(pointsCrs);
+                bool is_unit_different = !crs_i.IsEmpty() && crsOptions.convertHeights && !crs_i.IsConsistentZUnits(pointsCrs);
+                if (is_horizontal_different || is_unit_different) {
+                    source.toTarget = &fusion::crs::CoordTransform::Get(crs_i, pointsCrs);
+                    source.fromTarget = &fusion::crs::CoordTransform::Get(pointsCrs, crs_i);
+                    bool is_extent_converted = source.toTarget->TransformExtent(
+                        source.info.minX, source.info.minY, source.info.maxX, source.info.maxY
+                        , sourceMinX, sourceMinY, sourceMaxX, sourceMaxY);
+                    if (!is_extent_converted) {
+                        std::cerr << "Error: the extent of raster '" << source.path << "' could not be converted to "
+                                  << pointsCrs.Name() << ".\n";
+                        return 1;
+                    }
+                }
+                unionMinX = (std::min)(unionMinX, sourceMinX);
+                unionMinY = (std::min)(unionMinY, sourceMinY);
+                unionMaxX = (std::max)(unionMaxX, sourceMaxX);
+                unionMaxY = (std::max)(unionMaxY, sourceMaxY);
+                rasterSources.push_back(source);
+            }
+
+            // 6. the extent of all the rasters, in the target CRS, stands in for one raster's extent
+            rasterInputInfo = rasterInfos[0];
+            rasterInputInfo.minX = unionMinX;
+            rasterInputInfo.minY = unionMinY;
+            rasterInputInfo.maxX = unionMaxX;
+            rasterInputInfo.maxY = unionMaxY;
+            rasterInputInfo.projectionWKT = pointsCrs.WKT();
+            rasterInputPath = rasterFiles[0].string();
+            if (!rasterSurvey.summary.empty()) {
+                std::cerr << "Warning: " << rasterSurvey.summary << "\n";
+            }
+            std::cout << "[GridMetrics] Tiled processing of " << rasterSources.size() << " raster file(s), each pixel center"
+                      << " converted to " << pointsCrs.Name() << " (" << pointsCrs.Codes() << ") when it is in another system.\n";
+        }
+    }else{
+
+        // 7. the CRS of every point file, and the CRS the points are read in
+        std::vector<std::filesystem::path> pointFiles = fusion::lidar::ResolveInputFiles({inputDir.string()});
+        std::vector<fusion::crs::CoordRef> pointFileCrs = fusion::cli::CrsOptions::ReadPointFileCrs(pointFiles);
+        fusion::cli::CrsOptions::InputCrsSurvey pointSurvey = crsOptions.SurveyInputCrs(pointFileCrs);
+        if (!pointSurvey.error.empty()) {
+            std::cerr << "Error: " << pointSurvey.error << "\n";
+            return 1;
+        }
+        pointsCrs = pointSurvey.targetCrs;
+        if (crsOptions.HasOutCrs() || pointSurvey.isConversionNeeded) {
+            batchReprojection = crsOptions.ToReprojection(pointSurvey.targetCrs);
+        }
+        if (!pointSurvey.summary.empty()) {
+            std::cerr << "Warning: " << pointSurvey.summary << "\n";
+        }
+        if (crsOptions.HasOutCrs()) {
+            std::cout << "[GridMetrics] Output coordinate system: " << crsOptions.outCrs.Name()
+                      << " (" << crsOptions.outCrs.Codes() << "); points are converted to it as they are read.\n";
+        }
     }
 
     // Without /extent, the project extent comes from the LAS/LAZ headers
@@ -1471,7 +1711,7 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
             std::cerr << "Error: " << extentMessage << "\n";
             return 1;
         }
-    }else if (!fusion::batch::ResolveProjectExtent(inputDir, hasExtent, gridSpec.resolution, gridSpec, extentMessage)) {
+    }else if (!fusion::batch::ResolveProjectExtent(inputDir, hasExtent, gridSpec.resolution, gridSpec, extentMessage, batchReprojection)) {
         std::cerr << "Error: " << extentMessage << "\n";
         return 1;
     }
@@ -1479,6 +1719,7 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
 
     fusion::batch::PipelineJobOptions jobOpts;
     jobOpts.inputPointCloudDir = isRasterInput ? std::filesystem::path(rasterInputPath) : inputDir;
+    jobOpts.reprojection = batchReprojection;
     jobOpts.outputDir = outDir;
     jobOpts.outputMode = parser.GetOption("output-mode").value_or("multiband");
     jobOpts.numThreads = std::stoi(parser.GetOption("threads").value_or("4"));
@@ -1567,6 +1808,11 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
         }
     }
 
+    // Converted points are written in the target CRS, whatever the files declared
+    if (batchReprojection.IsActive()) {
+        jobOpts.projectionWKT = batchReprojection.target.WKT();
+    }
+
     // Fall back to ground DEM projection if point clouds carried no WKT VLR
     if (jobOpts.projectionWKT.empty() && !jobOpts.groundPath.empty()) {
         fusion::raster::GDALRaster groundProbe;
@@ -1594,13 +1840,31 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
 
     fusion::batch::StatusMessenger::Instance().SetLogFile(jobOpts.outputDir / "gridmetrics_batch.log");
 
+    // A ground raster in another CRS than the points or pixels is read at each
+    // point converted to the raster's CRS
+    fusion::cli::CrsOptions::GroundConversion groundConversion;
+    if (!jobOpts.groundPath.empty()) {
+        fusion::raster::GDALRaster groundProbeForCrs;
+        if (groundProbeForCrs.Open(jobOpts.groundPath)) {
+            groundConversion = crsOptions.PrepareGroundConversion(pointsCrs, groundProbeForCrs.GetInfo().projectionWKT);
+            groundProbeForCrs.Close();
+        }
+        if (!groundConversion.error.empty()) {
+            std::cerr << "Error: " << groundConversion.error << "\n";
+            return 1;
+        }
+        if (groundConversion.IsActive()) {
+            std::cerr << "Warning: " << groundConversion.warning << "\n";
+        }
+    }
+
     // Point-cloud directory input: use file-driven parallelism whenever the
     // global output grid fits under the 32 GB cap; fall back to BatchPipeline
     // tiled mode when it exceeds the cap.
     if (!isRasterInput) {
         fusion::batch::StatusMessenger::Instance().SendStatus("Initializing gridmetrics file-parallel pipeline...");
         int fpResult = RunBatchFileParallelMode(parser, inputDir, outDir, gridSpec, jobOpts,
-                                                pointFilter, heightRounding, commandLine);
+                                                pointFilter, heightRounding, groundConversion, commandLine);
         if (fpResult >= 0) {
             return fpResult;
         }
@@ -1610,7 +1874,7 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
 
     fusion::batch::BatchPipeline pipeline(gridSpec, jobOpts);
 
-    auto tileTask = [gridSpec, pointFilter, isRasterInput, rasterInputPath, nodataAsZero, heightRounding](const fusion::batch::TileInfo& tile, const fusion::batch::PipelineJobOptions& opts) -> bool {
+    auto tileTask = [gridSpec, pointFilter, isRasterInput, rasterInputPath, nodataAsZero, heightRounding, groundConversion, isRasterConverted, rasterSources](const fusion::batch::TileInfo& tile, const fusion::batch::PipelineJobOptions& opts) -> bool {
         std::filesystem::path outTif = opts.outputDir / (tile.name + ".tif");
 
         double res = gridSpec.resolution;
@@ -1642,6 +1906,9 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
         // ground lookups read the ground raster's in-memory band directly
         // (same values as GetElevation(), see BilinearSampler)
         fusion::raster::BilinearSampler groundSampler(groundRaster);
+        if (groundConversion.IsActive()) {
+            groundSampler.SetPointConversion(groundConversion.pointsToGround, groundConversion.valueFactor);
+        }
 
         fusion::metrics::SpectralChannelSelection spectralSelection;
         if (!opts.rgb.empty()) {
@@ -1753,9 +2020,13 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
         // read the tile's pixels (raster input) or points (point cloud input)
         bool pointsRead = false;
         if (isRasterInput) {
-            pointsRead = ForEachTilePixel(rasterInputPath, tile, nodataAsZero, onPoint);
+            if (isRasterConverted) {
+                pointsRead = ForEachTilePixelConverted(rasterSources, tile, nodataAsZero, onPoint);
+            }else{
+                pointsRead = ForEachTilePixel(rasterInputPath, tile, nodataAsZero, onPoint);
+            }
         }else{
-            pointsRead = fusion::batch::ForEachTilePoint(tile, opts.inputPointCloudDir, nullptr, onPoint);
+            pointsRead = fusion::batch::ForEachTilePoint(tile, opts.inputPointCloudDir, nullptr, onPoint, opts.reprojection);
         }
         if (!pointsRead) return false;
 
@@ -2156,7 +2427,7 @@ int main(int argc, char* argv[]) {
 
     // Batch/tiled mode options (used only when the positional input is a directory --
     // see RunBatchTiledMode above). Ignored in single-file mode.
-    parser.AddOption("extent", "Batch/tiled mode: project extent LLX,LLY,URX,URY (default: the extent of the input files, snapped to the cell size)");
+    parser.AddOption("extent", "Batch/tiled mode: project extent LLX,LLY,URX,URY, in the coordinate system the inputs are read in (the /outcrs system, or the one most input files declare) (default: the extent of the input files, snapped to the cell size)");
     parser.AddOption("tilesize", "Batch/tiled mode: tile width,height in project units", "1000,1000");
     parser.AddOption("buffer", "Batch/tiled mode: tile buffer distance", "50");
     parser.AddOption("threads", "Number of worker threads. Batch/tiled mode: input files (or tiles) processed at once. A single raster input: threads sharing the raster's pixels (and GDAL's decompression, unless GDAL_NUM_THREADS is set); the output does not depend on the thread count", "4");
@@ -2201,16 +2472,6 @@ int main(int argc, char* argv[]) {
         std::cerr << "Error: " << crsError << "\n";
         return 1;
     }
-    if (crsOptions.HasOutCrs() && (std::filesystem::is_directory(inputPath) || DirectoryHoldsOnlyRasters(inputPath))) {
-        std::cerr << "Error: /outcrs is not yet supported when the input is a folder (batch/tiled mode). "
-                  << "Give the point cloud files by name, or convert the folder's files first.\n";
-        return 1;
-    }
-    if (crsOptions.HasOutCrs() && IsRasterFileExtension(inputPath.extension().string())) {
-        std::cerr << "Error: /outcrs does not apply to raster input; the output stays in the raster's own coordinate system.\n";
-        return 1;
-    }
-
     // A ground raster that was given but cannot be opened stops the run --
     // otherwise heights stay as raw elevations and, with /outlier, every
     // point can be dropped while the run still reports success.
@@ -2231,13 +2492,13 @@ int main(int argc, char* argv[]) {
     }
 
     // Raster input runs in tiled mode when it is a folder of rasters, or a
-    // single raster or VRT given with /tilesize; a single raster without
-    // /tilesize is processed whole, as before.
+    // single raster or VRT given with /tilesize or /outcrs; a single raster
+    // without either is processed whole, as before.
     bool nodataAsZero = parser.HasFlag("nodata-as-zero");
     bool isRasterFolder = DirectoryHoldsOnlyRasters(inputPath);
     bool isRasterFileTiled = std::filesystem::is_regular_file(inputPath) &&
                              IsRasterFileExtension(inputPath.extension().string()) &&
-                             parser.WasExplicit("tilesize");
+                             (parser.WasExplicit("tilesize") || crsOptions.HasOutCrs());
     if (isRasterFolder || isRasterFileTiled) {
         std::filesystem::create_directories(outDir);
         return RunBatchTiledMode(parser, inputPath, outDir, pointFilter, groundPathStr, true, nodataAsZero, commandLine);
@@ -2393,16 +2654,23 @@ int main(int argc, char* argv[]) {
     // memory.
     // 1. decide whether the ground raster is in another CRS than the points
     fusion::cli::CrsOptions::GroundConversion groundConversion;
-    if (hasGround && !isRasterInput) {
+    if (hasGround) {
 
-        // A. the CRS the points are in when they are read
+        // A. the CRS the points (or the pixels of a raster input) are in when they are read
         fusion::crs::CoordRef pointsCrs = crsOptions.outCrs;
-        if (pointsCrs.IsEmpty()) {
-            pointsCrs = crsOptions.lasCrs;
-        }
-        if (pointsCrs.IsEmpty()) {
-            std::string headerCrsProblem;
-            pointsCrs = fusion::crs::CrsFromLasHeader(lasReader.GetHeader(), headerCrsProblem);
+        if (isRasterInput) {
+            std::string rasterCrsProblem;
+            if (!gridProjectionWKT.empty()) {
+                pointsCrs = fusion::crs::CoordRef::FromText(gridProjectionWKT, rasterCrsProblem);
+            }
+        }else{
+            if (pointsCrs.IsEmpty()) {
+                pointsCrs = crsOptions.lasCrs;
+            }
+            if (pointsCrs.IsEmpty()) {
+                std::string headerCrsProblem;
+                pointsCrs = fusion::crs::CrsFromLasHeader(lasReader.GetHeader(), headerCrsProblem);
+            }
         }
 
         // B. compare it with the raster's CRS
@@ -2762,6 +3030,9 @@ int main(int argc, char* argv[]) {
         groundSamplers.reserve(static_cast<size_t>(numThreads));
         for (int thread_i = 0; thread_i < numThreads; ++thread_i) {
             groundSamplers.emplace_back(groundRaster, dsmInfo);
+            if (groundConversion.IsActive()) {
+                groundSamplers.back().SetPointConversion(groundConversion.pointsToGround, groundConversion.valueFactor);
+            }
         }
         if (numThreads > 1) {
             std::cout << "[GridMetrics] Using " << numThreads << " threads for the raster's pixels.\n";

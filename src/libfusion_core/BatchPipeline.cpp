@@ -69,7 +69,8 @@ bool TileCellForPoint(double x, double y, const TileInfo& tile, const TileGridSp
 }
 
 bool ResolveProjectExtent(const std::filesystem::path& inputDir, bool hasExtent, double snapSize,
-                          TileGridSpec& spec, std::string& messageOut) {
+                          TileGridSpec& spec, std::string& messageOut,
+                          const fusion::lidar::Reprojection& reprojection) {
     //1. read every LAS/LAZ header: combined extent, and files overlapping spec
     int numFiles = 0;
     int numInExtent = 0;
@@ -80,7 +81,8 @@ bool ResolveProjectExtent(const std::filesystem::path& inputDir, bool hasExtent,
     //  - inputDir may also be a single LAS/LAZ file
     for (const auto& path : fusion::lidar::ResolveInputFiles({inputDir.string()})) {
         fusion::lidar::LASReader reader;
-        if (!reader.Open(path)) continue;
+        std::string openMessage;
+        if (!OpenInputFile(reader, path, reprojection, openMessage)) continue;
         const auto& h = reader.GetHeader();
         ++numFiles;
         dataMinX = (std::min)(dataMinX, h.minX);
@@ -191,7 +193,7 @@ bool BatchPipeline::ExecutePipeline(const std::function<bool(const TileInfo& til
     std::string tableExt = m_options.outputTablePath.extension().string();
 
     //1. group tiles into blocks of neighbours that share input files
-    std::vector<InputFileInfo> inputFiles = ScanInputFiles(m_options.inputPointCloudDir);
+    std::vector<InputFileInfo> inputFiles = ScanInputFiles(m_options.inputPointCloudDir, m_options.reprojection);
     std::vector<std::vector<TileInfo>> blocks = GroupTilesIntoBlocks(m_tiles, m_gridSpec, inputFiles);
     std::filesystem::path splitDir = m_options.splitDir.empty() ? (m_options.outputDir / "_tile_points") : m_options.splitDir;
     if (blocks.size() > 1) {
@@ -207,7 +209,7 @@ bool BatchPipeline::ExecutePipeline(const std::function<bool(const TileInfo& til
             for (size_t t = 0; t < blockTiles.size(); ++t) tileNeedsPoints[t] = needsPoints(blockTiles[t]);
         }
         std::string splitError;
-        if (!SplitInputsForTiles(blockTiles, inputFiles, tileNeedsPoints, splitDir, m_options.numThreads, splitError)) {
+        if (!SplitInputsForTiles(blockTiles, inputFiles, tileNeedsPoints, splitDir, m_options.numThreads, splitError, m_options.reprojection)) {
             std::cerr << "Error: " << splitError << "\n";
         }
 

@@ -85,6 +85,111 @@ fusion::lidar::Reprojection CrsOptions::ToReprojection() const {
     return reprojection;
 }
 
+fusion::lidar::Reprojection CrsOptions::ToReprojection(const fusion::crs::CoordRef& target) const {
+    fusion::lidar::Reprojection reprojection;
+    reprojection.target = target;
+    reprojection.sourceOverride = lasCrs;
+    reprojection.convertHeights = convertHeights;
+    return reprojection;
+}
+
+std::vector<fusion::crs::CoordRef> CrsOptions::ReadPointFileCrs(const std::vector<std::filesystem::path>& files) {
+    std::vector<fusion::crs::CoordRef> fileCrs;
+    for (size_t file_i = 0; file_i < files.size(); ++file_i) {
+        std::string problem;
+        fusion::crs::CoordRef crs = fusion::crs::CrsFromLasFile(files[file_i], problem);
+        fileCrs.push_back(crs);
+    }
+    return fileCrs;
+}
+
+CrsOptions::InputCrsSurvey CrsOptions::SurveyInputCrs(const std::vector<fusion::crs::CoordRef>& inputCrs) const {
+    InputCrsSurvey survey;
+
+    // 1. the CRS of each input: /lascrs replaces what the inputs declare
+    std::vector<fusion::crs::CoordRef> usedCrs = inputCrs;
+    if (!lasCrs.IsEmpty()) {
+        for (size_t input_i = 0; input_i < usedCrs.size(); ++input_i) {
+            usedCrs[input_i] = lasCrs;
+        }
+    }
+
+    // 2. group the inputs that declare the same system and height unit
+    std::vector<fusion::crs::CoordRef> groupCrs;
+    std::vector<size_t> groupCount;
+    for (size_t input_i = 0; input_i < usedCrs.size(); ++input_i) {
+        if (usedCrs[input_i].IsEmpty()) {
+            survey.numWithoutCrs++;
+            continue;
+        }
+        bool is_found = false;
+        for (size_t group_j = 0; group_j < groupCrs.size(); ++group_j) {
+            if (groupCrs[group_j].SameDefinitionAs(usedCrs[input_i])) {
+                groupCount[group_j]++;
+                is_found = true;
+                break;
+            }
+        }
+        if (!is_found) {
+            groupCrs.push_back(usedCrs[input_i]);
+            groupCount.push_back(1);
+        }
+    }
+
+    // 3. the target: /outcrs, else the most common declared CRS
+    if (!outCrs.IsEmpty()) {
+        survey.targetCrs = outCrs;
+    }else if (!groupCrs.empty()) {
+        size_t best_group = 0;
+        for (size_t group_j = 1; group_j < groupCrs.size(); ++group_j) {
+            if (groupCount[group_j] > groupCount[best_group]) {
+                best_group = group_j;
+            }
+        }
+        survey.targetCrs = groupCrs[best_group];
+    }
+    if (survey.targetCrs.IsEmpty()) {
+        return survey;
+    }
+
+    // 4. count the inputs that differ from the target
+    for (size_t input_i = 0; input_i < usedCrs.size(); ++input_i) {
+        if (usedCrs[input_i].IsEmpty()) {
+            continue;
+        }
+        bool is_horizontal_different = !usedCrs[input_i].IsConsistentHoriz(survey.targetCrs);
+        bool is_unit_different = convertHeights && !usedCrs[input_i].IsConsistentZUnits(survey.targetCrs);
+        if (is_horizontal_different || is_unit_different) {
+            survey.numConverted++;
+            const fusion::crs::CoordTransform& toTarget = fusion::crs::CoordTransform::Get(usedCrs[input_i], survey.targetCrs);
+            if (!toTarget.IsValid() && survey.error.empty()) {
+                survey.error = "no conversion from " + usedCrs[input_i].Name() + " (" + usedCrs[input_i].Codes()
+                               + ") to " + survey.targetCrs.Name() + " (" + survey.targetCrs.Codes() + ") could be built: "
+                               + toTarget.Error();
+            }
+        }
+    }
+    survey.isConversionNeeded = survey.numConverted > 0;
+
+    // 5. say what was found, when anything is converted
+    if (survey.isConversionNeeded) {
+        std::string text = "inputs declare " + std::to_string(groupCrs.size()) + " different coordinate system(s):";
+        for (size_t group_j = 0; group_j < groupCrs.size(); ++group_j) {
+            text += (group_j == 0 ? " " : "; ") + groupCrs[group_j].Name() + " (" + groupCrs[group_j].Codes()
+                    + ") in " + std::to_string(groupCount[group_j]) + " input(s)";
+        }
+        text += ". " + std::to_string(survey.numConverted) + " input(s) are converted to "
+                + survey.targetCrs.Name() + " (" + survey.targetCrs.Codes() + ")"
+                + (outCrs.IsEmpty() ? ", the most common system; use /outcrs to choose another" : ", from /outcrs");
+        if (survey.numWithoutCrs > 0) {
+            text += ". " + std::to_string(survey.numWithoutCrs) + " input(s) declare no coordinate system and are read as already in it";
+        }
+        text += ".";
+        survey.summary = text;
+    }
+    return survey;
+}
+
 CrsOptions::GroundConversion CrsOptions::PrepareGroundConversion(const fusion::crs::CoordRef& pointsCrs,
                                                                  const std::string& groundDeclaredWkt) const {
     GroundConversion conversion;

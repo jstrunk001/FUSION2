@@ -151,6 +151,10 @@ public:
     // .asc, .bil, .dtm; not recursive) into one VRT file at outputVRTPath,
     // with absolute source paths. Returns false when the folder holds no
     // raster file.
+    // The raster files BuildVRTFromDirectory would mosaic, sorted, with
+    // absolute paths; empty when inputDir is not a folder or holds none.
+    static std::vector<std::filesystem::path> ListRasterFiles(const std::filesystem::path& inputDir);
+
     static bool BuildVRTFromDirectory(const std::filesystem::path& inputDir,
                                       const std::filesystem::path& outputVRTPath);
 
@@ -238,6 +242,12 @@ private:
 class GridBilinearSampler {
 public:
     GridBilinearSampler(const GDALRaster& source, const RasterInfo& targetInfo);
+
+    // For a target grid in another CRS than the source raster: each target
+    // pixel center is converted to the source's CRS, and the sampled value is
+    // multiplied by valueFactor (see BilinearSampler::SetPointConversion).
+    // The source is then read point by point.
+    void SetPointConversion(const fusion::crs::CoordTransform* targetToSource, double valueFactor);
 
     // Prepares the row terms for one target row; call before Sample()
     void SetRow(int targetRow);
