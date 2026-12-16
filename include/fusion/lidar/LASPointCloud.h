@@ -100,7 +100,7 @@ struct Reprojection {
     fusion::crs::CoordRef target;
 
     // When not empty, used as every file's CRS in place of what its header
-    // declares (the /lascrs option). Also supplies a CRS for files that
+    // declares (the /incrs option). Also supplies a CRS for files that
     // declare none.
     fusion::crs::CoordRef sourceOverride;
 

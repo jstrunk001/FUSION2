@@ -18,11 +18,11 @@ namespace fusion::cli {
 //   /outcrs:<crs>     the CRS of everything the tool writes. When it is
 //                     given, every point cloud is converted to it as it is
 //                     read, and so is a ground raster that is in another CRS.
-//   /lascrs:<crs>     the CRS to assume for every point cloud file, in place
-//                     of what each header declares; also supplies one for
-//                     files that declare none.
-//   /groundcrs:<crs>  the CRS to assume for the ground raster, in place of
-//                     what the raster declares.
+//   /incrs:<crs>      the CRS to assume for every input file (point cloud or
+//                     raster), in place of what each file declares; also
+//                     supplies one for files that declare none.
+//   /dtmcrs:<crs>     the CRS to assume for the /ground elevation raster (the
+//                     DTM), in place of what the raster declares.
 //   /noautoz          do not convert heights between height units. Without
 //                     this, heights are multiplied by the unit ratio
 //                     (feet to meters, say) whenever both units are known.
@@ -35,8 +35,8 @@ namespace fusion::cli {
 // behave as they always have.
 struct CrsOptions {
     fusion::crs::CoordRef outCrs;
-    fusion::crs::CoordRef lasCrs;
-    fusion::crs::CoordRef groundCrs;
+    fusion::crs::CoordRef inCrs;
+    fusion::crs::CoordRef dtmCrs;
     bool convertHeights{true};
 
     static void RegisterOptions(ArgumentParser& parser);
@@ -82,7 +82,7 @@ struct CrsOptions {
     };
 
     // Looks at the CRS each input declares (inputCrs holds one entry per
-    // input, empty for an input that declares none; /lascrs, when given,
+    // input, empty for an input that declares none; /incrs, when given,
     // replaces every entry) and chooses the target CRS.
     InputCrsSurvey SurveyInputCrs(const std::vector<fusion::crs::CoordRef>& inputCrs) const;
 
@@ -100,7 +100,7 @@ struct CrsOptions {
         // Multiply a sampled value by this to bring it to the points' height unit.
         double valueFactor{1.0};
 
-        // The raster's CRS (given by /groundcrs or declared by the raster).
+        // The raster's CRS (given by /dtmcrs or declared by the raster).
         fusion::crs::CoordRef groundCrs;
 
         // One line for the user when a conversion is in use; empty otherwise.
@@ -114,7 +114,7 @@ struct CrsOptions {
 
     // Decides whether a ground raster must be converted. pointsCrs is the CRS
     // the points are in when the tool reads them (the /outcrs CRS when given,
-    // else what the point files declare or /lascrs says); groundDeclaredWkt is
+    // else what the point files declare or /incrs says); groundDeclaredWkt is
     // the CRS the raster declares (may be empty). A conversion is used when
     // both CRSs are known and the horizontal systems or the height units
     // differ; with /noautoz only a horizontal difference counts. When either

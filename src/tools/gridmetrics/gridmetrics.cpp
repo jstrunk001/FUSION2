@@ -1573,10 +1573,13 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
             return 1;
         }
 
-        // 3. choose the CRS the pixels are read in (/lascrs is for point clouds only)
-        fusion::cli::CrsOptions rasterCrsOptions = crsOptions;
-        rasterCrsOptions.lasCrs = fusion::crs::CoordRef();
-        fusion::cli::CrsOptions::InputCrsSurvey rasterSurvey = rasterCrsOptions.SurveyInputCrs(rasterCrs);
+        // 3. choose the CRS the pixels are read in; /incrs replaces what each raster declares
+        if (!crsOptions.inCrs.IsEmpty()) {
+            for (size_t raster_i = 0; raster_i < rasterCrs.size(); ++raster_i) {
+                rasterCrs[raster_i] = crsOptions.inCrs;
+            }
+        }
+        fusion::cli::CrsOptions::InputCrsSurvey rasterSurvey = crsOptions.SurveyInputCrs(rasterCrs);
         if (!rasterSurvey.error.empty()) {
             std::cerr << "Error: " << rasterSurvey.error << "\n";
             return 1;
@@ -1853,7 +1856,7 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
             std::cerr << "Error: " << groundConversion.error << "\n";
             return 1;
         }
-        if (groundConversion.IsActive()) {
+        if (!groundConversion.warning.empty()) {
             std::cerr << "Warning: " << groundConversion.warning << "\n";
         }
     }
@@ -2465,7 +2468,7 @@ int main(int argc, char* argv[]) {
     fusion::cli::ZTransform zTransform = fusion::cli::ZTransform::FromParser(parser);
     fusion::cli::ZTransform groundTransform = fusion::cli::ZTransform::FromGroundParser(parser);
 
-    // coordinate system options (/outcrs, /lascrs, /groundcrs, /noautoz)
+    // coordinate system options (/outcrs, /incrs, /dtmcrs, /noautoz)
     fusion::cli::CrsOptions crsOptions;
     std::string crsError;
     if (!fusion::cli::CrsOptions::FromParser(parser, crsOptions, crsError)) {
@@ -2660,12 +2663,14 @@ int main(int argc, char* argv[]) {
         fusion::crs::CoordRef pointsCrs = crsOptions.outCrs;
         if (isRasterInput) {
             std::string rasterCrsProblem;
-            if (!gridProjectionWKT.empty()) {
+            if (!crsOptions.inCrs.IsEmpty()) {
+                pointsCrs = crsOptions.inCrs;
+            }else if (!gridProjectionWKT.empty()) {
                 pointsCrs = fusion::crs::CoordRef::FromText(gridProjectionWKT, rasterCrsProblem);
             }
         }else{
             if (pointsCrs.IsEmpty()) {
-                pointsCrs = crsOptions.lasCrs;
+                pointsCrs = crsOptions.inCrs;
             }
             if (pointsCrs.IsEmpty()) {
                 std::string headerCrsProblem;
@@ -2679,7 +2684,7 @@ int main(int argc, char* argv[]) {
             std::cerr << "Error: " << groundConversion.error << "\n";
             return 1;
         }
-        if (groundConversion.IsActive()) {
+        if (!groundConversion.warning.empty()) {
             std::cerr << "Warning: " << groundConversion.warning << "\n";
         }
     }

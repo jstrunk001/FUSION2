@@ -3,8 +3,14 @@
 #include "fusion/cli/ArgumentParser.h"
 #include "fusion/cli/ParseUtil.h"
 #include "fusion/cli/ZTransform.h"
+#include "fusion/cli/CrsOptions.h"
+#include "fusion/crs/LasCrs.h"
 #include "fusion/raster/GDALRaster.h"
 #include "fusion/raster/RasterPointReader.h"
+#include <memory>
+#include <limits>
+#include <optional>
+#include <cmath>
 #include "fusion/batch/BatchPipeline.h"
 #include "fusion/lidar/InputResolver.h"
 #include "fusion/lidar/MergedPointCloudReader.h"
@@ -291,6 +297,7 @@ int main(int argc, char* argv[]) {
     fusion::lidar::PointFilter::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterGroundOptions(parser);
+    fusion::cli::CrsOptions::RegisterOptions(parser);
 
     if (!parser.Parse(argc, argv)) {
         return 0;
@@ -329,6 +336,16 @@ int main(int argc, char* argv[]) {
     fusion::lidar::PointFilter pointFilter = fusion::lidar::PointFilter::FromParser(parser);
     fusion::cli::ZTransform zTransform = fusion::cli::ZTransform::FromParser(parser);
     fusion::cli::ZTransform groundTransform = fusion::cli::ZTransform::FromGroundParser(parser);
+
+    // coordinate system options (/outcrs, /incrs, /dtmcrs, /noautoz)
+    fusion::cli::CrsOptions crsOptions;
+    {
+        std::string crsError;
+        if (!fusion::cli::CrsOptions::FromParser(parser, crsOptions, crsError)) {
+            std::cerr << "Error: " << crsError << "\n";
+            return 1;
+        }
+    }
 
     // 1. Resolve ground surface DTM (single file or directory of tiles)
     fusion::raster::GDALRaster groundRaster;
@@ -387,54 +404,232 @@ int main(int argc, char* argv[]) {
     fusion::lidar::MergedPointCloudReader reader;
     fusion::raster::RasterPointReader rasterReader;
     fusion::lidar::LASHeaderInfo inputHeader;
+
+    // the CRS the points (or pixels) are read in, for comparing with the ground raster
+    fusion::crs::CoordRef pointsCrs;
+
+    // rasters read one by one with their pixels converted (see below)
+    std::vector<std::unique_ptr<fusion::raster::RasterPointReader>> convertedRasterReaders;
+    size_t nextConvertedRaster = 0;
+
     if (isRasterInput) {
-        // a folder of rasters is mosaicked into a VRT file next to the output table
-        std::filesystem::path rasterPath = posArgs[0];
-        if (std::filesystem::is_directory(rasterPath)) {
-            std::filesystem::path outputFolder = std::filesystem::path(outputPath).parent_path();
-            if (outputFolder.empty()) outputFolder = ".";
-            rasterPath = outputFolder / "input_raster_mosaic.vrt";
-            if (!fusion::raster::GDALRaster::BuildVRTFromDirectory(posArgs[0], rasterPath)) {
-                std::cerr << "Error: could not mosaic the raster files in " << posArgs[0] << ".\n";
-                return 1;
-            }
+
+        // A. the rasters and the CRS each declares
+        std::vector<std::filesystem::path> rasterFiles;
+        if (std::filesystem::is_directory(posArgs[0])) {
+            rasterFiles = fusion::raster::GDALRaster::ListRasterFiles(posArgs[0]);
+        }else{
+            rasterFiles.push_back(posArgs[0]);
         }
-        if (!rasterReader.Open(rasterPath, nodataAsZero)) {
-            std::cerr << "Error: Failed to open input raster: " << rasterPath.string() << "\n";
+        if (rasterFiles.empty()) {
+            std::cerr << "Error: no raster files found in " << posArgs[0] << ".\n";
             return 1;
         }
-        inputFiles.push_back(rasterPath);
-        const auto& rasterInfo = rasterReader.GetInfo();
-        inputHeader.minX = rasterInfo.minX;
-        inputHeader.maxX = rasterInfo.maxX;
-        inputHeader.minY = rasterInfo.minY;
-        inputHeader.maxY = rasterInfo.maxY;
-        std::cout << "[CloudMetrics] Raster input: each pixel counts as one first return at its center ("
-                  << rasterInfo.width << "x" << rasterInfo.height << " pixels).\n";
+        std::vector<fusion::raster::RasterInfo> rasterInfos;
+        std::vector<fusion::crs::CoordRef> rasterCrs;
+        for (size_t raster_i = 0; raster_i < rasterFiles.size(); ++raster_i) {
+            fusion::raster::GDALRaster rasterProbe;
+            if (!rasterProbe.Open(rasterFiles[raster_i])) {
+                std::cerr << "Error: Failed to open input raster: " << rasterFiles[raster_i].string() << "\n";
+                return 1;
+            }
+            rasterInfos.push_back(rasterProbe.GetInfo());
+            fusion::crs::CoordRef crs_i;
+            std::string rasterCrsProblem;
+            if (!rasterProbe.GetInfo().projectionWKT.empty()) {
+                crs_i = fusion::crs::CoordRef::FromText(rasterProbe.GetInfo().projectionWKT, rasterCrsProblem);
+            }
+            rasterCrs.push_back(crs_i);
+            rasterProbe.Close();
+        }
+
+        // B. choose the CRS the pixels are read in; /incrs replaces what each raster declares
+        if (!crsOptions.inCrs.IsEmpty()) {
+            for (size_t raster_i = 0; raster_i < rasterCrs.size(); ++raster_i) {
+                rasterCrs[raster_i] = crsOptions.inCrs;
+            }
+        }
+        fusion::cli::CrsOptions::InputCrsSurvey rasterSurvey = crsOptions.SurveyInputCrs(rasterCrs);
+        if (!rasterSurvey.error.empty()) {
+            std::cerr << "Error: " << rasterSurvey.error << "\n";
+            return 1;
+        }
+        pointsCrs = rasterSurvey.targetCrs;
+        bool isRasterConverted = crsOptions.HasOutCrs() || rasterSurvey.isConversionNeeded;
+
+        if (!isRasterConverted) {
+
+            // C. one CRS: a folder of rasters is mosaicked into a VRT file next to the output table
+            std::filesystem::path rasterPath = posArgs[0];
+            if (std::filesystem::is_directory(rasterPath)) {
+                std::filesystem::path outputFolder = std::filesystem::path(outputPath).parent_path();
+                if (outputFolder.empty()) outputFolder = ".";
+                rasterPath = outputFolder / "input_raster_mosaic.vrt";
+                if (!fusion::raster::GDALRaster::BuildVRTFromDirectory(posArgs[0], rasterPath)) {
+                    std::cerr << "Error: could not mosaic the raster files in " << posArgs[0] << ".\n";
+                    return 1;
+                }
+            }
+            if (!rasterReader.Open(rasterPath, nodataAsZero)) {
+                std::cerr << "Error: Failed to open input raster: " << rasterPath.string() << "\n";
+                return 1;
+            }
+            inputFiles.push_back(rasterPath);
+            const auto& rasterInfo = rasterReader.GetInfo();
+            inputHeader.minX = rasterInfo.minX;
+            inputHeader.maxX = rasterInfo.maxX;
+            inputHeader.minY = rasterInfo.minY;
+            inputHeader.maxY = rasterInfo.maxY;
+            std::cout << "[CloudMetrics] Raster input: each pixel counts as one first return at its center ("
+                      << rasterInfo.width << "x" << rasterInfo.height << " pixels).\n";
+        }else{
+
+            // D. several CRSs, or /outcrs: read each raster on its own and convert its pixel centers
+            double unionMinX = std::numeric_limits<double>::max();
+            double unionMinY = std::numeric_limits<double>::max();
+            double unionMaxX = std::numeric_limits<double>::lowest();
+            double unionMaxY = std::numeric_limits<double>::lowest();
+            for (size_t raster_i = 0; raster_i < rasterFiles.size(); ++raster_i) {
+                auto rasterReader_i = std::make_unique<fusion::raster::RasterPointReader>();
+                if (!rasterReader_i->Open(rasterFiles[raster_i], nodataAsZero)) {
+                    std::cerr << "Error: Failed to open input raster: " << rasterFiles[raster_i].string() << "\n";
+                    return 1;
+                }
+                const fusion::raster::RasterInfo& info_i = rasterInfos[raster_i];
+                double extentMinX = info_i.minX;
+                double extentMinY = info_i.minY;
+                double extentMaxX = info_i.maxX;
+                double extentMaxY = info_i.maxY;
+                const fusion::crs::CoordRef& crs_i = rasterCrs[raster_i];
+                bool is_horizontal_different = !crs_i.IsEmpty() && !crs_i.IsConsistentHoriz(pointsCrs);
+                bool is_unit_different = !crs_i.IsEmpty() && crsOptions.convertHeights && !crs_i.IsConsistentZUnits(pointsCrs);
+                if (is_horizontal_different || is_unit_different) {
+                    const fusion::crs::CoordTransform& toTarget = fusion::crs::CoordTransform::Get(crs_i, pointsCrs);
+                    rasterReader_i->SetConversion(&toTarget);
+                    bool is_extent_converted = toTarget.TransformExtent(
+                        info_i.minX, info_i.minY, info_i.maxX, info_i.maxY, extentMinX, extentMinY, extentMaxX, extentMaxY);
+                    if (!is_extent_converted) {
+                        std::cerr << "Error: the extent of raster '" << rasterFiles[raster_i].string()
+                                  << "' could not be converted to " << pointsCrs.Name() << ".\n";
+                        return 1;
+                    }
+                }
+                unionMinX = (std::min)(unionMinX, extentMinX);
+                unionMinY = (std::min)(unionMinY, extentMinY);
+                unionMaxX = (std::max)(unionMaxX, extentMaxX);
+                unionMaxY = (std::max)(unionMaxY, extentMaxY);
+                inputFiles.push_back(rasterFiles[raster_i]);
+                convertedRasterReaders.push_back(std::move(rasterReader_i));
+            }
+            inputHeader.minX = unionMinX;
+            inputHeader.maxX = unionMaxX;
+            inputHeader.minY = unionMinY;
+            inputHeader.maxY = unionMaxY;
+            if (!rasterSurvey.summary.empty()) {
+                std::cerr << "Warning: " << rasterSurvey.summary << "\n";
+            }
+            std::cout << "[CloudMetrics] Raster input: " << rasterFiles.size() << " raster file(s), each pixel counts as one first return at its center,"
+                      << " converted to " << pointsCrs.Name() << " (" << pointsCrs.Codes() << ") when in another system.\n";
+        }
     }else{
         inputFiles = fusion::lidar::ResolveInputFiles(posArgs);
         if (inputFiles.empty()) {
             std::cerr << "Error: No valid .las, .laz, or raster files found from input arguments.\n";
             return 1;
         }
-        if (!reader.Open(inputFiles)) {
-            std::cerr << "Error: Failed to open input point cloud(s).\n";
+
+        // A. the CRS of every file, and the CRS they are all read in
+        std::vector<fusion::crs::CoordRef> pointFileCrs = fusion::cli::CrsOptions::ReadPointFileCrs(inputFiles);
+        fusion::cli::CrsOptions::InputCrsSurvey pointSurvey = crsOptions.SurveyInputCrs(pointFileCrs);
+        if (!pointSurvey.error.empty()) {
+            std::cerr << "Error: " << pointSurvey.error << "\n";
             return 1;
+        }
+        pointsCrs = pointSurvey.targetCrs;
+        fusion::lidar::Reprojection reprojection;
+        if (crsOptions.HasOutCrs() || pointSurvey.isConversionNeeded) {
+            reprojection = crsOptions.ToReprojection(pointSurvey.targetCrs);
+        }
+        if (!pointSurvey.summary.empty()) {
+            std::cerr << "Warning: " << pointSurvey.summary << "\n";
+        }
+
+        // B. open the files, converting each as it is read when needed
+        std::string reprojectionMessage;
+        if (!reader.Open(inputFiles, reprojection, reprojectionMessage)) {
+            std::cerr << "Error: Failed to open input point cloud(s)"
+                      << (reprojectionMessage.empty() ? std::string() : ": " + reprojectionMessage) << ".\n";
+            return 1;
+        }
+        if (!reprojectionMessage.empty()) {
+            std::cerr << "Warning: " << reprojectionMessage << "\n";
+        }
+        if (reprojection.IsActive()) {
+            std::cout << "[CloudMetrics] Points are read in " << pointsCrs.Name() << " (" << pointsCrs.Codes() << ").\n";
+            if (haveShape) {
+                std::cerr << "Note: /shape polygons are used as given, so they must be in " << pointsCrs.Name()
+                          << " (" << pointsCrs.Codes() << "), the system the points are read in.\n";
+            }
         }
         inputHeader = reader.GetHeader();
     }
 
-    // one way to read the next point and to close the input, for either kind of input
+    // one way to read the next point and to close the input, for any kind of input
     auto readNextPoint = [&](fusion::lidar::PointRecord& nextPoint) -> bool {
-        return isRasterInput ? rasterReader.ReadNextPoint(nextPoint) : reader.ReadNextPoint(nextPoint);
+        if (!isRasterInput) {
+            return reader.ReadNextPoint(nextPoint);
+        }
+        if (convertedRasterReaders.empty()) {
+            return rasterReader.ReadNextPoint(nextPoint);
+        }
+        while (nextConvertedRaster < convertedRasterReaders.size()) {
+            if (convertedRasterReaders[nextConvertedRaster]->ReadNextPoint(nextPoint)) {
+                return true;
+            }
+            nextConvertedRaster++;
+        }
+        return false;
     };
     auto closeInput = [&]() {
         if (isRasterInput) {
             rasterReader.Close();
+            for (size_t reader_i = 0; reader_i < convertedRasterReaders.size(); ++reader_i) {
+                convertedRasterReaders[reader_i]->Close();
+            }
         }else{
             reader.Close();
         }
     };
+    // A ground raster in another CRS or height unit than the points is read at
+    // each point converted to the raster's CRS
+    fusion::cli::CrsOptions::GroundConversion groundConversion;
+    if (hasGround) {
+        groundConversion = crsOptions.PrepareGroundConversion(pointsCrs, groundRaster.GetInfo().projectionWKT);
+        if (!groundConversion.error.empty()) {
+            std::cerr << "Error: " << groundConversion.error << "\n";
+            return 1;
+        }
+        if (!groundConversion.warning.empty()) {
+            std::cerr << "Warning: " << groundConversion.warning << "\n";
+        }
+    }
+    auto sampleGround = [&](double x, double y) -> std::optional<double> {
+        if (!groundConversion.IsActive()) {
+            return groundRaster.GetElevation(x, y);
+        }
+        double groundX = x;
+        double groundY = y;
+        size_t n_failed = groundConversion.pointsToGround->Transform(&groundX, &groundY, nullptr, 1, sizeof(double));
+        if (n_failed > 0 || !std::isfinite(groundX) || !std::isfinite(groundY)) {
+            return std::nullopt;
+        }
+        std::optional<double> groundValue = groundRaster.GetElevation(groundX, groundY);
+        if (!groundValue.has_value()) {
+            return std::nullopt;
+        }
+        return *groundValue * groundConversion.valueFactor;
+    };
+
     // point filters (return number, class, scan angle) do not describe pixels
     auto isPointKept = [&](const fusion::lidar::PointRecord& testPoint) -> bool {
         return isRasterInput || pointFilter.Keep(testPoint);
@@ -501,7 +696,7 @@ int main(int argc, char* argv[]) {
 
             double h = pt.z;
             if (hasGround && !pt.synthetic) {
-                auto gz = groundRaster.GetElevation(pt.x, pt.y);
+                auto gz = sampleGround(pt.x, pt.y);
                 if (!gz) {
                     continue;
                 }
@@ -622,7 +817,7 @@ int main(int argc, char* argv[]) {
         totalPts++;
         double h = pt.z;
         if (hasGround && !pt.synthetic) {
-            auto gz = groundRaster.GetElevation(pt.x, pt.y);
+            auto gz = sampleGround(pt.x, pt.y);
             if (!gz) {
                 continue;
             }

@@ -52,10 +52,10 @@ bool ReadCrsOption(const ArgumentParser& parser, const std::string& name, fusion
 void CrsOptions::RegisterOptions(ArgumentParser& parser) {
     parser.AddOption("outcrs",
         "Coordinate system of the output: an EPSG code such as EPSG:32610, WKT, a .prj file, or a raster/LAS file whose CRS to use. Points (and a ground raster in another CRS) are converted to it while processing. Without it nothing is converted");
-    parser.AddOption("lascrs",
-        "Coordinate system to assume for every point cloud file instead of the one in its header (same forms as /outcrs). Also gives one to files that declare none");
-    parser.AddOption("groundcrs",
-        "Coordinate system to assume for the /ground raster instead of the one it declares (same forms as /outcrs)");
+    parser.AddOption("incrs",
+        "Coordinate system to assume for every input file (point clouds and rasters) instead of the one each file declares (same forms as /outcrs). Also gives one to files that declare none");
+    parser.AddOption("dtmcrs",
+        "Coordinate system to assume for the /ground elevation raster (the DTM) instead of the one it declares (same forms as /outcrs)");
     parser.AddFlag("noautoz",
         "Do not convert heights between height units (feet to meters, for example) when points are converted to /outcrs or a /ground raster is in another unit than the points; /zmult and /zshift still apply");
 }
@@ -66,10 +66,10 @@ bool CrsOptions::FromParser(const ArgumentParser& parser, CrsOptions& options, s
     if (!ReadCrsOption(parser, "outcrs", options.outCrs, error)) {
         return false;
     }
-    if (!ReadCrsOption(parser, "lascrs", options.lasCrs, error)) {
+    if (!ReadCrsOption(parser, "incrs", options.inCrs, error)) {
         return false;
     }
-    if (!ReadCrsOption(parser, "groundcrs", options.groundCrs, error)) {
+    if (!ReadCrsOption(parser, "dtmcrs", options.dtmCrs, error)) {
         return false;
     }
     // a flag followed by a bare word is stored as an option by the parser
@@ -80,7 +80,7 @@ bool CrsOptions::FromParser(const ArgumentParser& parser, CrsOptions& options, s
 fusion::lidar::Reprojection CrsOptions::ToReprojection() const {
     fusion::lidar::Reprojection reprojection;
     reprojection.target = outCrs;
-    reprojection.sourceOverride = lasCrs;
+    reprojection.sourceOverride = inCrs;
     reprojection.convertHeights = convertHeights;
     return reprojection;
 }
@@ -88,7 +88,7 @@ fusion::lidar::Reprojection CrsOptions::ToReprojection() const {
 fusion::lidar::Reprojection CrsOptions::ToReprojection(const fusion::crs::CoordRef& target) const {
     fusion::lidar::Reprojection reprojection;
     reprojection.target = target;
-    reprojection.sourceOverride = lasCrs;
+    reprojection.sourceOverride = inCrs;
     reprojection.convertHeights = convertHeights;
     return reprojection;
 }
@@ -106,11 +106,11 @@ std::vector<fusion::crs::CoordRef> CrsOptions::ReadPointFileCrs(const std::vecto
 CrsOptions::InputCrsSurvey CrsOptions::SurveyInputCrs(const std::vector<fusion::crs::CoordRef>& inputCrs) const {
     InputCrsSurvey survey;
 
-    // 1. the CRS of each input: /lascrs replaces what the inputs declare
+    // 1. the CRS of each input: /incrs replaces what the inputs declare
     std::vector<fusion::crs::CoordRef> usedCrs = inputCrs;
-    if (!lasCrs.IsEmpty()) {
+    if (!inCrs.IsEmpty()) {
         for (size_t input_i = 0; input_i < usedCrs.size(); ++input_i) {
-            usedCrs[input_i] = lasCrs;
+            usedCrs[input_i] = inCrs;
         }
     }
 
@@ -171,7 +171,11 @@ CrsOptions::InputCrsSurvey CrsOptions::SurveyInputCrs(const std::vector<fusion::
     }
     survey.isConversionNeeded = survey.numConverted > 0;
 
-    // 5. say what was found, when anything is converted
+    // 5. say what was found, when anything is converted or an input declares no CRS
+    if (!survey.isConversionNeeded && survey.numWithoutCrs > 0) {
+        survey.summary = std::to_string(survey.numWithoutCrs) + " input(s) declare no coordinate system and are read as already in "
+                         + survey.targetCrs.Name() + " (" + survey.targetCrs.Codes() + "); give /incrs to say what they are in.";
+    }
     if (survey.isConversionNeeded) {
         std::string text = "inputs declare " + std::to_string(groupCrs.size()) + " different coordinate system(s):";
         for (size_t group_j = 0; group_j < groupCrs.size(); ++group_j) {
@@ -194,14 +198,25 @@ CrsOptions::GroundConversion CrsOptions::PrepareGroundConversion(const fusion::c
                                                                  const std::string& groundDeclaredWkt) const {
     GroundConversion conversion;
 
-    // 1. the raster's CRS: /groundcrs, else what the raster declares
-    conversion.groundCrs = groundCrs;
+    // 1. the raster's CRS: /dtmcrs, else what the raster declares
+    conversion.groundCrs = dtmCrs;
     if (conversion.groundCrs.IsEmpty() && !groundDeclaredWkt.empty()) {
         std::string problem;
         conversion.groundCrs = fusion::crs::CoordRef::FromText(groundDeclaredWkt, problem);
     }
 
     // 2. with either CRS unknown there is nothing to compare, so read the raster as before
+    //    and say so when only one of the two is known
+    if (pointsCrs.IsEmpty() && !conversion.groundCrs.IsEmpty()) {
+        conversion.warning = "the inputs declare no coordinate system, so the ground raster (" + conversion.groundCrs.Name()
+                             + ") is read at the inputs' own coordinates without any conversion; give /incrs (or /outcrs) if they are in another system.";
+        return conversion;
+    }
+    if (conversion.groundCrs.IsEmpty() && !pointsCrs.IsEmpty()) {
+        conversion.warning = "the ground raster declares no coordinate system, so it is read at the inputs' coordinates (" + pointsCrs.Name()
+                             + ") without any conversion; give /dtmcrs if it is in another system.";
+        return conversion;
+    }
     if (pointsCrs.IsEmpty() || conversion.groundCrs.IsEmpty()) {
         return conversion;
     }
@@ -232,7 +247,7 @@ CrsOptions::GroundConversion CrsOptions::PrepareGroundConversion(const fusion::c
     conversion.warning = "the ground raster is in " + conversion.groundCrs.Name() + " (" + conversion.groundCrs.Codes()
                          + ") but the points are in " + pointsCrs.Name() + " (" + pointsCrs.Codes()
                          + "); each point is converted to the raster's coordinates for the ground lookup ("
-                         + pointsToGround.Describe() + "). Give /groundcrs if the raster's CRS is wrong, or /outcrs to"
+                         + pointsToGround.Describe() + "). Give /dtmcrs if the raster's CRS is wrong, or /outcrs to"
                          + " choose the output CRS yourself.";
     return conversion;
 }

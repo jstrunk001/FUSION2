@@ -8,27 +8,33 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
-- `gridmetrics` reads inputs in different coordinate systems (CRS):
-  - `/outcrs`, `/lascrs`, `/groundcrs`, and `/noautoz` work for a single
-    point cloud, a folder of point files, a single raster, and a folder of
-    rasters. Each point file converts to the output CRS as it is read; each
-    pixel center of a raster converts the same way, with the pixel value as
-    the height.
+- `gridmetrics` and `cloudmetrics` read inputs in different coordinate systems (CRS):
+  - `/outcrs`, `/incrs`, `/dtmcrs`, and `/noautoz` work for a single point
+    cloud, a folder of point files, a single raster, and a folder of rasters.
+    Each point file converts to the output CRS as it is read; each pixel
+    center of a raster converts the same way, with the pixel value as the
+    height.
+  - `/incrs` gives the CRS to assume for every input file (point clouds and
+    rasters), in place of what each declares, and supplies one for files that
+    declare none. `/dtmcrs` does the same for the `/ground` elevation raster.
   - A folder whose files declare different CRSs (or height units) no longer
     needs `/outcrs`: with none given, the files are converted to the system
     most of them declare (the first listed wins a tie), and one warning names
-    the systems found and how many files are converted.
+    the systems found and how many files are converted. A file that declares
+    no CRS is read as already in the target, with a warning.
   - A `/ground` raster in a different CRS or height unit than the points is
     read at each point converted to the raster's CRS (the raster is not
     resampled), and the sampled height is converted to the points' height
     unit. With no `/outcrs` a mismatch prints one warning and converts.
-    `/groundcrs` replaces the CRS the raster declares, and `/noautoz` leaves
-    the heights in the raster's unit.
+    `/noautoz` leaves the heights in the raster's unit. A raster or point
+    cloud that declares no CRS next to one that does prints a warning that
+    nothing was converted.
   - `/extent` is in the output CRS. A raster folder in more than one CRS is
-    not mosaicked; each raster is read on its own.
+    not mosaicked; each raster is read on its own. `cloudmetrics /shape`
+    polygons are used as given and must be in the system the points are read in.
   - With no CRS differences and no CRS option, behavior is unchanged.
-  - Not yet converted: the other tools (`cloudmetrics`, `canopymaxima`,
-    `treeseg`, `topometrics`, `gridsurfacestats`, `groundfilter`, `pipeline`).
+  - Not yet converted: the other tools (`canopymaxima`, `treeseg`,
+    `topometrics`, `gridsurfacestats`, `groundfilter`, `pipeline`).
 
 ## [0.0.7] - 2026-12-11
 

@@ -1,5 +1,5 @@
 ---
-title: "check gridmetrics on folders and rasters in mixed coordinate systems"
+title: "check gridmetrics and cloudmetrics on inputs in mixed or missing coordinate systems"
 format: html
 ---
 
@@ -11,7 +11,7 @@ with the run on the original files in EPSG:2927.
 
 Settings come from environment variables, with the defaults below:
 
-- `FUSION2_BIN`: folder holding `gridmetrics.exe`
+- `FUSION2_BIN`: folder holding `gridmetrics.exe` and `cloudmetrics.exe`
 - `FUSION2_EXAMPLES`: the `FUSION2-examples` folder
 - `FUSION2_CHECK_DIR`: folder for the test data and outputs (default: a temporary folder)
 
@@ -458,5 +458,233 @@ first return with the pixel value as its height. The east half is projected to U
 
     # Validation 3 (INSPECT). confirm the printed numbers look as expected
     cat("checks passed\n")
+
+```
+
+## Check 7: inputs that declare no coordinate system
+
+A file or a ground raster with no coordinate system is read as it is, and a warning says
+so. `/incrs` and `/dtmcrs` give the missing systems, and then no warning is printed.
+
+```{r, check_missing_crs, eval=T}
+
+    # 1. a folder with the middle strip written without a coordinate system
+    dir_points_nocrs = file.path(dir_check, "points_nocrs")
+    dir.create(dir_points_nocrs, showWarnings = FALSE, recursive = TRUE)
+    file.copy(file.path(dir_points_mixed, "a_west_2927.las"), file.path(dir_points_nocrs, "a_west_2927.las"), overwrite = TRUE)
+    file.copy(file.path(dir_points_mixed, "c_east_32610.las"), file.path(dir_points_nocrs, "c_east_32610.las"), overwrite = TRUE)
+    las_middle_nocrs = lidR::LAS(las_middle@data)
+    lidR::writeLAS(las_middle_nocrs, file.path(dir_points_nocrs, "b_middle_nocrs.las"))
+
+    # Validation 1 (STOP). confirm the middle strip carries no coordinate system
+    if(!is.na(sf::st_crs(lidR::readLASheader(file.path(dir_points_nocrs, "b_middle_nocrs.las")))$epsg)){
+        stop("The middle strip was written with a coordinate system.")
+    }
+
+    # 2. run it: the strip with no system is read as already in the target (EPSG:2927, the first listed of the two systems)
+    run_nocrs = fn_run_gridmetrics(dir_points_nocrs, "points_nocrs", args_common)
+    rast_nocrs = fn_read_output(run_nocrs)
+    count_nocrs = terra::values(rast_nocrs[["r1count"]])[, 1]
+    count_nocrs[is.na(count_nocrs)] = 0
+    n_moved_nocrs = sum(abs(count_base - count_nocrs)) / 2
+    cat("missing CRS: first returns", sum(count_nocrs), " of", sum(count_base), "; points in another cell:", n_moved_nocrs, "\n")
+
+    # Validation 2a (STOP). confirm the run warned about the file with no coordinate system
+    if(!any(grepl("declare no coordinate system", run_nocrs$text_log, fixed = TRUE))){
+        stop("No warning was printed for the file with no coordinate system.")
+    }
+
+    # Validation 2b (STOP). confirm the points match the baseline: the strip was read as EPSG:2927, which it is in
+    if(sum(count_nocrs) != sum(count_base) | n_moved_nocrs > 0.001 * sum(count_base)){
+        stop("The run with a file of no coordinate system does not match the baseline.")
+    }
+
+    # 3. /incrs for a folder whose files declare nothing: no warning, and /outcrs converts from /incrs
+    dir_points_two = file.path(dir_check, "points_two_nocrs")
+    dir.create(dir_points_two, showWarnings = FALSE, recursive = TRUE)
+    file.copy(file.path(dir_points_nocrs, "b_middle_nocrs.las"), file.path(dir_points_two, "b_middle_nocrs.las"), overwrite = TRUE)
+    run_two_plain = fn_run_gridmetrics(dir_points_two, "points_two_incrs", c(args_common, "/incrs:EPSG:2927"))
+    run_two_out = fn_run_gridmetrics(dir_points_two, "points_two_incrs_outcrs", c("/cellsize:20", "/incrs:EPSG:2927", "/outcrs:EPSG:32610"))
+    rast_two_plain = fn_read_output(run_two_plain)
+    rast_two_out = fn_read_output(run_two_out)
+    total_two_plain = terra::global(rast_two_plain[["r1count"]], "sum", na.rm = TRUE)[1, 1]
+    total_two_out = terra::global(rast_two_out[["r1count"]], "sum", na.rm = TRUE)[1, 1]
+    code_two_out = terra::crs(rast_two_out, describe = TRUE)$code
+    cat("/incrs: first returns", total_two_plain, " with /outcrs", total_two_out, " output EPSG:", code_two_out, "\n")
+
+    # Validation 3a (STOP). confirm /incrs removed the warning
+    if(any(grepl("declare no coordinate system", run_two_plain$text_log, fixed = TRUE))){
+        stop("A warning about no coordinate system was printed although /incrs was given.")
+    }
+
+    # Validation 3b (STOP). confirm /outcrs converted from /incrs: EPSG:32610 output, no point lost
+    if(code_two_out != "32610" | total_two_out != total_two_plain | total_two_plain == 0){
+        stop("/incrs with /outcrs did not give the same points in EPSG:32610.")
+    }
+
+    # 4. a ground raster with no coordinate system: warned about, and /dtmcrs gives it one
+    rast_dtm_nocrs = rast_dtm_feet
+    terra::crs(rast_dtm_nocrs) = ""
+    path_dtm_nocrs = file.path(dir_check, "dtm_feet_nocrs.tif")
+    terra::writeRaster(rast_dtm_nocrs, path_dtm_nocrs, overwrite = TRUE)
+    rast_dtm_utm_nocrs = rast_dtm_utm
+    terra::crs(rast_dtm_utm_nocrs) = ""
+    path_dtm_utm_nocrs = file.path(dir_check, "dtm_utm_nocrs.tif")
+    terra::writeRaster(rast_dtm_utm_nocrs, path_dtm_utm_nocrs, overwrite = TRUE)
+
+    run_dtm_nocrs = fn_run_gridmetrics(dir_points_mixed, "dtm_nocrs", c(args_common, paste0("/ground:", path_dtm_nocrs)))
+    run_dtm_given = fn_run_gridmetrics(dir_points_mixed, "dtm_dtmcrs", c(args_common, paste0("/ground:", path_dtm_nocrs), "/dtmcrs:EPSG:2927"))
+    run_dtm_utm_given = fn_run_gridmetrics(dir_points_mixed, "dtm_utm_dtmcrs", c(args_common, paste0("/ground:", path_dtm_utm_nocrs), "/dtmcrs:EPSG:32610"))
+
+    # Validation 4a (STOP). confirm the missing system is warned about, and not once /dtmcrs is given
+    if(!any(grepl("ground raster declares no coordinate system", run_dtm_nocrs$text_log, fixed = TRUE))){
+        stop("No warning was printed for the ground raster with no coordinate system.")
+    }
+    if(any(grepl("ground raster declares no coordinate system", run_dtm_given$text_log, fixed = TRUE))){
+        stop("A warning was printed although /dtmcrs was given.")
+    }
+
+    # 5. the heights with the ground raster read as it is, and with /dtmcrs, equal the run with the declared raster
+    ht_nocrs = terra::values(fn_read_output(run_dtm_nocrs)[["ht_mean"]])[, 1]
+    ht_given = terra::values(fn_read_output(run_dtm_given)[["ht_mean"]])[, 1]
+    ht_declared = terra::values(rast_ground_feet[["ht_mean"]])[, 1]
+    ht_utm_given = terra::values(fn_read_output(run_dtm_utm_given)[["ht_mean"]])[, 1]
+    ht_utm_declared = terra::values(rast_ground_utm[["ht_mean"]])[, 1]
+    cat("ground with no system vs declared (feet):", max(abs(ht_nocrs - ht_declared), na.rm = TRUE),
+        "; with /dtmcrs:EPSG:2927:", max(abs(ht_given - ht_declared), na.rm = TRUE),
+        "; UTM with /dtmcrs:EPSG:32610 vs declared:", max(abs(ht_utm_given - ht_utm_declared), na.rm = TRUE), "\n")
+
+    # Validation 5 (STOP). confirm all three agree with the declared ground rasters, within 0.001 foot
+    if(max(abs(ht_nocrs - ht_declared), na.rm = TRUE) > 0.001 |
+       max(abs(ht_given - ht_declared), na.rm = TRUE) > 0.001 |
+       max(abs(ht_utm_given - ht_utm_declared), na.rm = TRUE) > 0.001){
+        stop("A ground raster with a given or missing coordinate system does not match the declared one.")
+    }
+
+```
+
+## Check 8: /incrs on a raster
+
+```{r, check_raster_incrs, eval=T}
+
+    # 1. the whole raster written with no coordinate system, run with /incrs and /outcrs
+    rast_chm_nocrs = rast_dtm_feet
+    terra::crs(rast_chm_nocrs) = ""
+    path_raster_nocrs = file.path(dir_check, "chm_nocrs.tif")
+    terra::writeRaster(rast_chm_nocrs, path_raster_nocrs, overwrite = TRUE)
+    run_raster_incrs = fn_run_gridmetrics(path_raster_nocrs, "raster_incrs_outcrs", c("/cellsize:20", "/incrs:EPSG:2927", "/outcrs:EPSG:32610"))
+    rast_raster_incrs = fn_read_output(run_raster_incrs)
+    total_raster_incrs = terra::global(rast_raster_incrs[["r1count"]], "sum", na.rm = TRUE)[1, 1]
+    ht_max_raster_incrs = terra::global(rast_raster_incrs[["ht_max"]], "max", na.rm = TRUE)[1, 1]
+    code_raster_incrs = terra::crs(rast_raster_incrs, describe = TRUE)$code
+    cat("raster with /incrs: EPSG", code_raster_incrs, " pixels", total_raster_incrs, " ht_max (m)", ht_max_raster_incrs, "\n")
+
+    # Validation 1 (STOP). confirm the raster was read as EPSG:2927 and written in EPSG:32610 with heights in meters
+    if(code_raster_incrs != "32610" | total_raster_incrs != n_pixel_whole |
+       abs(ht_max_raster_incrs - max_value_whole * feet_to_meters) > 0.05){
+        stop("The raster with /incrs was not converted from EPSG:2927 to EPSG:32610 correctly.")
+    }
+
+```
+
+## Check 9: cloudmetrics
+
+The same inputs through `cloudmetrics`, which writes one table row for the whole input.
+
+```{r, check_cloudmetrics, eval=T}
+
+    # 1. define the function that runs cloudmetrics and returns the printed text and the table row
+    path_cloudmetrics = file.path(dir_bin, "cloudmetrics.exe")
+    if(!file.exists(path_cloudmetrics)){
+        stop("cloudmetrics.exe not found in ", dir_bin)
+    }
+    fn_run_cloudmetrics = function(input_path, nm_run, extra_args = character(0)){
+        dir_run = file.path(dir_check, "runs", paste0("cm_", nm_run))
+        unlink(dir_run, recursive = TRUE)
+        dir.create(dir_run, showWarnings = FALSE, recursive = TRUE)
+        path_csv = file.path(dir_run, "metrics.csv")
+        text_run = system2(path_cloudmetrics, c(input_path, paste0("/output:", path_csv), extra_args), stdout = TRUE, stderr = TRUE)
+        writeLines(text_run, file.path(dir_check, "runs", paste0("cm_", nm_run, "_log.txt")))
+        if(!file.exists(path_csv)){
+            stop("cloudmetrics wrote no table. See the log cm_", nm_run, "_log.txt in ", file.path(dir_check, "runs"))
+        }
+        list(text_log = text_run, row = read.csv(path_csv)[1, ])
+    }
+
+    # 2. points: the baseline, the mixed folder, and the mixed folder with /outcrs
+    cm_base = fn_run_cloudmetrics(dir_points_original, "base")
+    cm_mixed = fn_run_cloudmetrics(dir_points_mixed, "mixed")
+    cm_out = fn_run_cloudmetrics(dir_points_mixed, "outcrs", "/outcrs:EPSG:32610")
+    cat("cloudmetrics points: baseline", cm_base$row$TotalPoints, " mixed", cm_mixed$row$TotalPoints, " /outcrs", cm_out$row$TotalPoints, "\n")
+    cat("cloudmetrics ht_max: baseline", cm_base$row$ht_max, " mixed", cm_mixed$row$ht_max, " /outcrs (m)", cm_out$row$ht_max, "\n")
+
+    # Validation 2a (STOP). confirm no point was lost or added, and the mixed run warned
+    if(cm_mixed$row$TotalPoints != cm_base$row$TotalPoints | cm_out$row$TotalPoints != cm_base$row$TotalPoints){
+        stop("cloudmetrics point totals differ between the baseline, the mixed folder, and /outcrs.")
+    }
+    if(!any(grepl("inputs declare 2 different coordinate system", cm_mixed$text_log, fixed = TRUE))){
+        stop("cloudmetrics did not warn about the mixed coordinate systems.")
+    }
+
+    # Validation 2b (STOP). confirm the highest heights agree: in feet within 0.1 foot, and in meters within 0.05 m
+    if(abs(cm_mixed$row$ht_max - cm_base$row$ht_max) > 0.1 |
+       abs(cm_out$row$ht_max - cm_base$row$ht_max * feet_to_meters) > 0.05){
+        stop("cloudmetrics highest heights differ.")
+    }
+
+    # 3. ground raster in feet and in meters, with the mixed folder
+    cm_ground_feet = fn_run_cloudmetrics(dir_points_mixed, "ground_feet", paste0("/ground:", path_dtm_feet))
+    cm_ground_utm = fn_run_cloudmetrics(dir_points_mixed, "ground_utm", paste0("/ground:", path_dtm_utm))
+    cat("cloudmetrics ht_mean with ground in feet", cm_ground_feet$row$ht_mean, " in meters", cm_ground_utm$row$ht_mean, "\n")
+
+    # Validation 3 (STOP). confirm the two ground rasters give the same mean height within 0.05 foot, and the conversion was announced
+    if(abs(cm_ground_feet$row$ht_mean - cm_ground_utm$row$ht_mean) > 0.05 |
+       !any(grepl("each point is converted to the raster's coordinates", cm_ground_utm$text_log, fixed = TRUE))){
+        stop("cloudmetrics with a ground raster in another coordinate system disagrees.")
+    }
+
+    # 4. missing coordinate systems: the folder with one strip undeclared, a ground raster undeclared, then /incrs and /dtmcrs
+    cm_nocrs = fn_run_cloudmetrics(dir_points_nocrs, "nocrs")
+    cm_dtm_nocrs = fn_run_cloudmetrics(dir_points_mixed, "dtm_nocrs", paste0("/ground:", path_dtm_nocrs))
+    cm_dtm_given = fn_run_cloudmetrics(dir_points_mixed, "dtm_given", c(paste0("/ground:", path_dtm_nocrs), "/dtmcrs:EPSG:2927"))
+    cat("cloudmetrics missing CRS: points", cm_nocrs$row$TotalPoints, " of", cm_base$row$TotalPoints, "\n")
+
+    # Validation 4 (STOP). confirm the warnings appear without, and disappear with, the switches, and the totals hold
+    if(!any(grepl("declare no coordinate system", cm_nocrs$text_log, fixed = TRUE)) |
+       cm_nocrs$row$TotalPoints != cm_base$row$TotalPoints){
+        stop("cloudmetrics did not handle the file with no coordinate system.")
+    }
+    if(!any(grepl("ground raster declares no coordinate system", cm_dtm_nocrs$text_log, fixed = TRUE)) |
+       any(grepl("ground raster declares no coordinate system", cm_dtm_given$text_log, fixed = TRUE))){
+        stop("cloudmetrics /dtmcrs did not remove the missing ground coordinate system warning.")
+    }
+    if(abs(cm_dtm_given$row$ht_mean - cm_ground_feet$row$ht_mean) > 0.001){
+        stop("cloudmetrics with /dtmcrs differs from the declared ground raster.")
+    }
+
+    # 5. raster input: one raster with /outcrs, one with /incrs, a folder in two systems
+    cm_raster_out = fn_run_cloudmetrics(path_raster_whole, "raster_outcrs", "/outcrs:EPSG:32610")
+    cm_raster_incrs = fn_run_cloudmetrics(path_raster_nocrs, "raster_incrs", c("/incrs:EPSG:2927", "/outcrs:EPSG:32610"))
+    cm_raster_mixed = fn_run_cloudmetrics(dir_raster_mixed, "raster_mixed")
+    cat("cloudmetrics rasters: /outcrs", cm_raster_out$row$TotalPoints, " /incrs", cm_raster_incrs$row$TotalPoints,
+        " mixed folder", cm_raster_mixed$row$TotalPoints, " of", n_pixel_whole, "\n")
+    cat("cloudmetrics raster ht_max (m): /outcrs", cm_raster_out$row$ht_max, " /incrs", cm_raster_incrs$row$ht_max,
+        "; mixed folder (ft)", cm_raster_mixed$row$ht_max, "\n")
+
+    # Validation 5a (STOP). confirm every pixel is counted once, and the heights are in the output unit
+    if(cm_raster_out$row$TotalPoints != n_pixel_whole | cm_raster_incrs$row$TotalPoints != n_pixel_whole |
+       abs(cm_raster_out$row$ht_max - max_value_whole * feet_to_meters) > 0.05 |
+       abs(cm_raster_incrs$row$ht_max - max_value_whole * feet_to_meters) > 0.05){
+        stop("cloudmetrics raster /outcrs or /incrs results are wrong.")
+    }
+
+    # Validation 5b (STOP). confirm the mixed raster folder counts within 3 percent of the pixels, heights in feet
+    if(abs(cm_raster_mixed$row$TotalPoints - n_pixel_whole) > 0.03 * n_pixel_whole |
+       abs(cm_raster_mixed$row$ht_max - max_value_whole) > 0.5){
+        stop("cloudmetrics on the mixed raster folder is wrong.")
+    }
+
+    # Validation 6 (INSPECT). confirm the printed numbers look as expected
+    cat("cloudmetrics checks passed\n")
 
 ```

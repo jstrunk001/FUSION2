@@ -6,6 +6,7 @@
 
 #include "fusion/lidar/LASPointCloud.h"
 #include "fusion/raster/GDALRaster.h"
+#include "fusion/crs/CoordTransform.h"
 
 namespace fusion::raster {
 
@@ -28,6 +29,14 @@ public:
     // Call after Open and before the first ReadNextPoint.
     void SetWindow(double minX, double minY, double maxX, double maxY);
 
+    // Makes every pixel come back converted to another CRS: its center by
+    // the transform's horizontal conversion and its value (the height) by
+    // the transform's height unit factor. A pixel that cannot be converted
+    // is skipped. The window given to SetWindow stays in the raster's own
+    // coordinates. The transform must outlive the reader (CoordTransform::Get
+    // keeps its objects for the whole run). Pass nullptr to turn it off.
+    void SetConversion(const fusion::crs::CoordTransform* toTarget);
+
     // Fills pixel with the next point. Returns false at the end of the
     // window, or when a block of the raster cannot be read; see HadReadError.
     bool ReadNextPoint(fusion::lidar::PointRecord& pixel);
@@ -42,6 +51,7 @@ private:
     GDALRaster m_raster;
     RasterInfo m_info;
     bool m_nodataAsZero{false};
+    const fusion::crs::CoordTransform* m_toTarget{nullptr};
     bool m_hadReadError{false};
 
     // pixel range to read: columns colFirst..colLast, rows rowFirst..rowLast

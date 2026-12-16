@@ -25,6 +25,10 @@ bool RasterPointReader::Open(const std::filesystem::path& rasterPath, bool nodat
     return true;
 }
 
+void RasterPointReader::SetConversion(const fusion::crs::CoordTransform* toTarget) {
+    m_toTarget = toTarget;
+}
+
 void RasterPointReader::SetWindow(double minX, double minY, double maxX, double maxY) {
     // 1. pixel range whose centers fall inside the rectangle (columns right, rows down)
     int colFirst = static_cast<int>(std::ceil((minX - m_info.originX) / m_info.pixelWidth - 0.5));
@@ -94,6 +98,12 @@ bool RasterPointReader::ReadNextPoint(fusion::lidar::PointRecord& pixel) {
             pixel.synthetic = true;
         } else {
             pixel.z = value;
+        }
+
+        // 4. convert the pixel to the other CRS when asked; skip one that cannot be converted
+        if (m_toTarget != nullptr) {
+            size_t n_failed = m_toTarget->Transform(&pixel.x, &pixel.y, &pixel.z, 1, sizeof(double));
+            if (n_failed > 0 || !std::isfinite(pixel.x) || !std::isfinite(pixel.y)) continue;
         }
         return true;
     }

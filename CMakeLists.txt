@@ -276,6 +276,7 @@ add_executable(fusion_tests
     tests/cpp/test_height_rounding.cpp
     tests/cpp/test_crs.cpp
     tests/cpp/test_las_reprojection.cpp
+    tests/cpp/test_crs_options.cpp
 )
 target_link_libraries(fusion_tests PRIVATE fusion_core)
 add_test(NAME fusion_tests COMMAND fusion_tests)

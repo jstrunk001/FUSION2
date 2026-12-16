@@ -19,6 +19,7 @@ int RunTilePointSourceTests();
 int RunHeightRoundingTests();
 int RunCrsTests();
 int RunLasReprojectionTests();
+int RunCrsOptionsTests();
 
 int main() {
     int failures = 0;
@@ -41,6 +42,7 @@ int main() {
     failures += RunHeightRoundingTests();
     failures += RunCrsTests();
     failures += RunLasReprojectionTests();
+    failures += RunCrsOptionsTests();
 
     if (failures == 0) {
         std::cout << "\nAll fusion_tests passed.\n";

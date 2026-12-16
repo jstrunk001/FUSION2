@@ -277,7 +277,7 @@ int RunLasReprojectionTests() {
         CHECK(Near(first.x, expected.x, 0.002) && Near(first.y, expected.y, 0.002), failures);
     }
 
-    // 7. a file with no CRS is read as already in the target, unless /lascrs-style override is given
+    // 7. a file with no CRS is read as already in the target, unless /incrs-style override is given
     {
         std::filesystem::path bareFile = ScratchPath("no_crs.las");
         CHECK(WriteLas(bareFile, sourcePoints, "", {}), failures);
@@ -377,13 +377,13 @@ int RunLasReprojectionTests() {
     {
         fusion::cli::ArgumentParser parser("test", "test");
         fusion::cli::CrsOptions::RegisterOptions(parser);
-        const char* arguments[] = { "test", "/outcrs:EPSG:32610", "/lascrs", "EPSG:26910", "/noautoz" };
+        const char* arguments[] = { "test", "/outcrs:EPSG:32610", "/incrs", "EPSG:26910", "/noautoz" };
         CHECK(parser.Parse(5, const_cast<char**>(arguments)), failures);
         fusion::cli::CrsOptions options;
         std::string error;
         CHECK(fusion::cli::CrsOptions::FromParser(parser, options, error), failures);
         CHECK(options.HasOutCrs() && options.outCrs.Codes() == "EPSG:32610", failures);
-        CHECK(options.lasCrs.Codes() == "EPSG:26910", failures);
+        CHECK(options.inCrs.Codes() == "EPSG:26910", failures);
         CHECK(!options.convertHeights, failures);
         CHECK(options.ToReprojection().IsActive(), failures);
 
