@@ -8,6 +8,7 @@
 #include "fusion/lidar/InputResolver.h"
 #include "fusion/lidar/MergedPointCloudReader.h"
 #include "fusion/cli/CrsOptions.h"
+#include "fusion/crs/LasCrs.h"
 #include "fusion/lidar/LASPointCloud.h"
 #include "fusion/lidar/PointFilter.h"
 #include "fusion/batch/BatchPipeline.h"
@@ -2209,9 +2210,6 @@ int main(int argc, char* argv[]) {
         std::cerr << "Error: /outcrs does not apply to raster input; the output stays in the raster's own coordinate system.\n";
         return 1;
     }
-    if (!crsOptions.HasOutCrs() && (!crsOptions.lasCrs.IsEmpty() || !crsOptions.groundCrs.IsEmpty())) {
-        std::cout << "Note: /lascrs and /groundcrs only matter together with /outcrs; nothing is converted.\n";
-    }
 
     // A ground raster that was given but cannot be opened stops the run --
     // otherwise heights stay as raw elevations and, with /outlier, every
@@ -2301,24 +2299,6 @@ int main(int argc, char* argv[]) {
     if (!groundPathStr.empty() && groundRaster.Open(groundPathStr)) {
         hasGround = true;
         std::cout << "[GridMetrics] Loaded ground surface DEM: " << groundPathStr << "\n";
-    }
-
-    // The ground raster is read at the points' own x and y, so with /outcrs
-    // it has to be in the output CRS already. Stop here, rather than sample
-    // it at the wrong places, until a ground raster in another CRS can be
-    // converted.
-    if (hasGround && crsOptions.HasOutCrs()) {
-        fusion::crs::CoordRef groundCrs = crsOptions.groundCrs;
-        if (groundCrs.IsEmpty() && !groundRaster.GetInfo().projectionWKT.empty()) {
-            std::string groundCrsProblem;
-            groundCrs = fusion::crs::CoordRef::FromText(groundRaster.GetInfo().projectionWKT, groundCrsProblem);
-        }
-        if (!groundCrs.IsEmpty() && !groundCrs.IsConsistentHoriz(crsOptions.outCrs)) {
-            std::cerr << "Error: the ground raster is in " << groundCrs.Name() << " (" << groundCrs.Codes()
-                      << ") but /outcrs is " << crsOptions.outCrs.Name() << " (" << crsOptions.outCrs.Codes()
-                      << "). Converting a ground raster is not supported yet; give a ground raster in the output CRS.\n";
-            return 1;
-        }
     }
 
     // threads for a single raster input: the pixel loop splits the grid's
@@ -2411,9 +2391,57 @@ int main(int argc, char* argv[]) {
     // mostly outside one tile. A lookup outside that part reads its cell from
     // the file, so every value is the same as with the whole raster in
     // memory.
+    // 1. decide whether the ground raster is in another CRS than the points
+    fusion::cli::CrsOptions::GroundConversion groundConversion;
+    if (hasGround && !isRasterInput) {
+
+        // A. the CRS the points are in when they are read
+        fusion::crs::CoordRef pointsCrs = crsOptions.outCrs;
+        if (pointsCrs.IsEmpty()) {
+            pointsCrs = crsOptions.lasCrs;
+        }
+        if (pointsCrs.IsEmpty()) {
+            std::string headerCrsProblem;
+            pointsCrs = fusion::crs::CrsFromLasHeader(lasReader.GetHeader(), headerCrsProblem);
+        }
+
+        // B. compare it with the raster's CRS
+        groundConversion = crsOptions.PrepareGroundConversion(pointsCrs, groundRaster.GetInfo().projectionWKT);
+        if (!groundConversion.error.empty()) {
+            std::cerr << "Error: " << groundConversion.error << "\n";
+            return 1;
+        }
+        if (groundConversion.IsActive()) {
+            std::cerr << "Warning: " << groundConversion.warning << "\n";
+        }
+    }
+
+    // 2. the part of the ground raster to hold in memory, in the raster's own coordinates
+    double groundWindowMinX = gridMinX - cellSize;
+    double groundWindowMinY = gridMinY - cellSize;
+    double groundWindowMaxX = gridMaxX + cellSize;
+    double groundWindowMaxY = gridMaxY + cellSize;
+    if (groundConversion.IsActive()) {
+        double convertedMinX = 0.0, convertedMinY = 0.0, convertedMaxX = 0.0, convertedMaxY = 0.0;
+        bool is_extent_converted = groundConversion.pointsToGround->TransformExtent(
+            groundWindowMinX, groundWindowMinY, groundWindowMaxX, groundWindowMaxY
+            , convertedMinX, convertedMinY, convertedMaxX, convertedMaxY);
+        if (!is_extent_converted) {
+            std::cerr << "Error: the extent of the points could not be converted to the ground raster's CRS.\n";
+            return 1;
+        }
+        // one ground cell of margin, since the converted box is a bound and not exact
+        double groundMargin = std::abs(groundRaster.GetInfo().pixelWidth) * 2.0;
+        groundWindowMinX = convertedMinX - groundMargin;
+        groundWindowMinY = convertedMinY - groundMargin;
+        groundWindowMaxX = convertedMaxX + groundMargin;
+        groundWindowMaxY = convertedMaxY + groundMargin;
+    }
+
+    // 3. read that part of the ground raster
     if (hasGround) {
         bool isWindowSet = groundRaster.SetCacheWindowForExtent(
-            gridMinX - cellSize, gridMinY - cellSize, gridMaxX + cellSize, gridMaxY + cellSize);
+            groundWindowMinX, groundWindowMinY, groundWindowMaxX, groundWindowMaxY);
         if (isWindowSet) {
             auto groundWindow = groundRaster.GetCacheWindow();
             std::cout << "[GridMetrics] Reading " << groundWindow.width << " x " << groundWindow.height
@@ -2425,6 +2453,9 @@ int main(int argc, char* argv[]) {
     // ground lookups read the ground raster's in-memory band directly
     // (same values as GetElevation(), see BilinearSampler)
     fusion::raster::BilinearSampler groundSampler(groundRaster);
+    if (groundConversion.IsActive()) {
+        groundSampler.SetPointConversion(groundConversion.pointsToGround, groundConversion.valueFactor);
+    }
 
     // Height rounding for the ht_* metrics (see HeightRounding.h): units
     // from /zunits or the CRS (the input's, else the ground raster's), off

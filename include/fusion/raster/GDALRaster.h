@@ -12,6 +12,8 @@
 class GDALDataset;
 class GDALRasterBand;
 
+namespace fusion::crs { class CoordTransform; }
+
 namespace fusion::raster {
 
 enum class SampleMethod {
@@ -197,9 +199,23 @@ class BilinearSampler {
 public:
     explicit BilinearSampler(const GDALRaster& raster);
 
+    // Makes Sample() take x and y in another CRS than the raster's. Each
+    // point is converted with pointsToRaster (from the CRS of the points to
+    // the raster's own CRS) before the lookup, and the sampled value is
+    // multiplied by valueFactor (raster height unit to the points' height
+    // unit). The raster itself is not resampled. pointsToRaster must outlive
+    // the sampler (CoordTransform::Get keeps its objects for the whole run).
+    // A point that cannot be converted returns no value.
+    void SetPointConversion(const fusion::crs::CoordTransform* pointsToRaster, double valueFactor);
+
     std::optional<double> Sample(double x, double y) const;
 
 private:
+    // the lookup at x and y already in the raster's own CRS
+    std::optional<double> SampleInRasterCrs(double x, double y) const;
+
+    const fusion::crs::CoordTransform* m_pointsToRaster = nullptr;
+    double m_valueFactor = 1.0;
     const GDALRaster* m_raster;
     const float* m_values;
     const double* m_inverseGeotransform;

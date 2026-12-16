@@ -1,4 +1,5 @@
 #include "fusion/raster/GDALRaster.h"
+#include "fusion/crs/CoordTransform.h"
 
 #include <gdal_priv.h>
 #include <cpl_conv.h>
@@ -526,7 +527,34 @@ BilinearSampler::BilinearSampler(const GDALRaster& raster)
     , m_window(raster.GetCacheWindow()) {
 }
 
+void BilinearSampler::SetPointConversion(const fusion::crs::CoordTransform* pointsToRaster, double valueFactor) {
+    m_pointsToRaster = pointsToRaster;
+    m_valueFactor = valueFactor;
+}
+
 std::optional<double> BilinearSampler::Sample(double x, double y) const {
+    // 1. no conversion: the lookup as it always was
+    if (m_pointsToRaster == nullptr) {
+        return SampleInRasterCrs(x, y);
+    }
+
+    // 2. convert the point into the raster's CRS; a failed conversion has no value
+    double rasterX = x;
+    double rasterY = y;
+    size_t n_failed = m_pointsToRaster->Transform(&rasterX, &rasterY, nullptr, 1, sizeof(double));
+    if (n_failed > 0 || !std::isfinite(rasterX) || !std::isfinite(rasterY)) {
+        return std::nullopt;
+    }
+
+    // 3. look up the value and bring it to the points' height unit
+    std::optional<double> value = SampleInRasterCrs(rasterX, rasterY);
+    if (!value.has_value()) {
+        return std::nullopt;
+    }
+    return *value * m_valueFactor;
+}
+
+std::optional<double> BilinearSampler::SampleInRasterCrs(double x, double y) const {
     // 1. without the in-memory band, use the general lookup
     if (m_values == nullptr || m_inverseGeotransform == nullptr) {
         return m_raster->GetElevation(x, y, SampleMethod::Bilinear, 1);

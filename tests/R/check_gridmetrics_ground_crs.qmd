@@ -1,0 +1,200 @@
+---
+title: "check gridmetrics with a ground raster in another coordinate system"
+format: html
+---
+
+Not rendered. Run the chunks one at a time. The sample point cloud and its ground
+raster are both in EPSG:2927 (feet). The check makes a copy of the ground raster in
+EPSG:32610 (UTM zone 10N, meters), with its heights converted to meters, and runs
+`gridmetrics` on the same points three ways:
+
+- base: the ground raster in EPSG:2927, as stored
+- converted: the EPSG:32610 copy, which `gridmetrics` converts to the points' system
+- not converted heights: the EPSG:32610 copy with `/noautoz`, where the ground
+  heights are read as if they were already in feet
+
+The converted run must match the base run to within the error of resampling the
+ground raster. The run with `/noautoz` must be off by about the ground elevation
+times the difference between a foot and a meter, which shows that the unit
+conversion is what makes the converted run agree.
+
+Settings come from environment variables, with the defaults below:
+
+- `FUSION2_BIN`: folder holding `gridmetrics.exe`
+- `FUSION2_EXAMPLES`: the `FUSION2-examples` folder
+
+## Setup
+
+Find the tools and the sample data, and make a folder for the outputs.
+
+```{r, setup_check, eval=T}
+
+    # 1. read settings from the environment
+    dir_bin = Sys.getenv("FUSION2_BIN", unset = "C:/Users/jstrunk/AppData/Local/FUSION2_build/crs_build")
+    dir_examples = Sys.getenv("FUSION2_EXAMPLES", unset = "C:/Users/jstrunk/Box/sync/coding/FUSION/FUSION2-examples")
+    path_gridmetrics = file.path(dir_bin, "gridmetrics.exe")
+    path_laz = file.path(dir_examples, "data/raw/lidar/TC_1372_forest200ft.laz")
+    path_dtm_feet = file.path(dir_examples, "data/raw/lidar_dtm_examples/site_tc_1372_forest/usgs_3dep_dtm.tif")
+
+    # Validation 1 (STOP). confirm the program and both input files exist
+    if(!file.exists(path_gridmetrics) | !file.exists(path_laz) | !file.exists(path_dtm_feet)){
+        stop("Set FUSION2_BIN and FUSION2_EXAMPLES so gridmetrics.exe and the sample data are found.")
+    }
+
+    # 2. make an output folder for this check
+    dir_check = file.path(tempdir(), "ground_crs_check")
+    dir.create(dir_check, showWarnings = FALSE, recursive = TRUE)
+
+```
+
+## Make the ground raster in another coordinate system
+
+Project the ground raster to EPSG:32610 and convert its heights from US survey feet
+to meters.
+
+```{r, make_dtm_utm, eval=T}
+
+    # 1. read the ground raster in EPSG:2927
+    rast_dtm_feet = terra::rast(path_dtm_feet)
+
+    # 2. project it to UTM zone 10N with bilinear resampling, on a 1 m grid
+    rast_template_utm = terra::project(rast_dtm_feet, "EPSG:32610")
+    terra::res(rast_template_utm) = 1
+    rast_dtm_utm_feet = terra::project(rast_dtm_feet, rast_template_utm, method = "bilinear")
+
+    # 3. convert heights from US survey feet to meters
+    feet_to_meters = 1200 / 3937
+    rast_dtm_utm = rast_dtm_utm_feet * feet_to_meters
+
+    # 4. save it
+    path_dtm_utm = file.path(dir_check, "dtm_utm10n_meters.tif")
+    terra::writeRaster(rast_dtm_utm, path_dtm_utm, overwrite = TRUE)
+
+    # Validation 4 (STOP). confirm the saved raster is in EPSG:32610 and its heights are in meters
+    code_dtm_utm = terra::crs(terra::rast(path_dtm_utm), describe = TRUE)$code
+    max_dtm_utm = terra::global(terra::rast(path_dtm_utm), "max", na.rm = TRUE)[1, 1]
+    max_dtm_feet = terra::global(rast_dtm_feet, "max", na.rm = TRUE)[1, 1]
+    if(code_dtm_utm != "32610"){
+        stop("The saved ground raster is not EPSG:32610.")
+    }
+    if(abs(max_dtm_utm - max_dtm_feet * feet_to_meters) > 0.1){
+        stop("The saved ground raster's heights are not in meters.")
+    }
+
+```
+
+## Run gridmetrics three ways
+
+```{r, run_gridmetrics, eval=T}
+
+    # 1. define the function that runs gridmetrics and returns the output raster path
+    fn_run_gridmetrics = function(path_ground, nm_run, extra_args = character(0)){
+
+        # A. a folder for this run
+        dir_run = file.path(dir_check, nm_run)
+        dir.create(dir_run, showWarnings = FALSE, recursive = TRUE)
+
+        # B. the command line
+        args_run = c(
+            path_laz
+            , paste0("/ground:", path_ground)
+            , paste0("/outdir:", dir_run)
+            , "/cellsize:20"
+            , extra_args
+        )
+
+        # C. run it and keep what it printed
+        text_run = system2(path_gridmetrics, args_run, stdout = TRUE, stderr = TRUE)
+        writeLines(text_run, file.path(dir_check, paste0(nm_run, "_log.txt")))
+
+        # D. the raster it wrote
+        paths_tif = list.files(dir_run, pattern = "\\.tif$", full.names = TRUE)
+        list(path_tif = paths_tif[1], text_log = text_run)
+    }
+
+    # 2. run the three versions
+    run_base = fn_run_gridmetrics(path_dtm_feet, "base")
+    run_converted = fn_run_gridmetrics(path_dtm_utm, "converted")
+    run_no_unit_change = fn_run_gridmetrics(path_dtm_utm, "no_unit_change", "/noautoz")
+
+    # Validation 2a (STOP). confirm each run wrote a raster
+    paths_tif_all = c(run_base$path_tif, run_converted$path_tif, run_no_unit_change$path_tif)
+    if(any(is.na(paths_tif_all)) | any(!file.exists(paths_tif_all))){
+        stop("A gridmetrics run did not write a raster. See the *_log.txt files in ", dir_check)
+    }
+
+    # Validation 2b (STOP). confirm the converted run said it converted the ground raster
+    is_warned = any(grepl("each point is converted to the raster's coordinates", run_converted$text_log, fixed = TRUE))
+    if(!is_warned){
+        stop("The converted run did not print the conversion warning.")
+    }
+
+    # Validation 2c (STOP). confirm the base run printed no conversion warning
+    is_base_warned = any(grepl("each point is converted to the raster's coordinates", run_base$text_log, fixed = TRUE))
+    if(is_base_warned){
+        stop("The base run printed a conversion warning although both are in EPSG:2927.")
+    }
+
+```
+
+## Compare the heights
+
+```{r, compare_heights, eval=T}
+
+    # 1. read the three rasters
+    rast_base = terra::rast(run_base$path_tif)
+    rast_converted = terra::rast(run_converted$path_tif)
+    rast_no_unit_change = terra::rast(run_no_unit_change$path_tif)
+
+    # Validation 1a (STOP). confirm the three rasters have the same cells
+    if(!terra::compareGeom(rast_base, rast_converted, stopOnError = FALSE) |
+       !terra::compareGeom(rast_base, rast_no_unit_change, stopOnError = FALSE)){
+        stop("The three runs wrote different grids.")
+    }
+
+    # Validation 1b (STOP). confirm the same first returns are counted in every run
+    total_r1 = c(
+        base = terra::global(rast_base[["r1count"]], "sum", na.rm = TRUE)[1, 1]
+        , converted = terra::global(rast_converted[["r1count"]], "sum", na.rm = TRUE)[1, 1]
+        , no_unit_change = terra::global(rast_no_unit_change[["r1count"]], "sum", na.rm = TRUE)[1, 1]
+    )
+    print(total_r1)
+    if(length(unique(total_r1)) != 1){
+        stop("First-return totals differ between runs.")
+    }
+
+    # 2. the difference in mean height per cell, converted minus base
+    diff_ht_mean = rast_converted[["ht_mean"]] - rast_base[["ht_mean"]]
+    values_diff_ht_mean = terra::values(diff_ht_mean, na.rm = TRUE)
+    max_abs_diff_ft = max(abs(values_diff_ht_mean))
+    mean_abs_diff_ft = mean(abs(values_diff_ht_mean))
+    cat("converted vs base, ht_mean (feet): mean abs diff", round(mean_abs_diff_ft, 4),
+        " max abs diff", round(max_abs_diff_ft, 4), "\n")
+
+    # Validation 2 (STOP). confirm the converted run matches the base run within 0.5 foot
+    if(max_abs_diff_ft > 0.5){
+        stop("Converted ground raster differs from the base by more than 0.5 foot in a cell.")
+    }
+
+    # 3. the difference in the highest return's height when the heights were not converted
+    #    (the highest height does not depend on the minimum-height cutoff that ht_mean uses)
+    diff_no_unit_change = rast_no_unit_change[["ht_max"]] - rast_base[["ht_max"]]
+    values_diff_no_unit_change = terra::values(diff_no_unit_change, na.rm = TRUE)
+    range_diff_no_unit_change = range(values_diff_no_unit_change)
+
+    # 4. what that difference must be: the ground elevation in feet times (1 - feet_to_meters)
+    range_ground_feet = as.numeric(terra::global(rast_dtm_feet, "range", na.rm = TRUE))
+    range_expected_diff = range_ground_feet * (1 - feet_to_meters)
+    cat("with /noautoz, ht_max difference (feet): from", round(range_diff_no_unit_change[1], 2),
+        "to", round(range_diff_no_unit_change[2], 2), "; expected from", round(range_expected_diff[1], 2),
+        "to", round(range_expected_diff[2], 2), "\n")
+
+    # Validation 3 (STOP). confirm /noautoz is off by the ground elevation times (1 - 0.3048), within 1 foot
+    if(range_diff_no_unit_change[1] < range_expected_diff[1] - 1 | range_diff_no_unit_change[2] > range_expected_diff[2] + 1){
+        stop("The /noautoz run is not off by the expected amount.")
+    }
+
+    # Validation 4 (INSPECT). confirm the printed numbers look as expected
+    cat("checks passed\n")
+
+```

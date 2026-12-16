@@ -57,7 +57,7 @@ void CrsOptions::RegisterOptions(ArgumentParser& parser) {
     parser.AddOption("groundcrs",
         "Coordinate system to assume for the /ground raster instead of the one it declares (same forms as /outcrs)");
     parser.AddFlag("noautoz",
-        "With /outcrs, do not convert heights between height units (feet to meters, for example); /zmult and /zshift still apply");
+        "Do not convert heights between height units (feet to meters, for example) when points are converted to /outcrs or a /ground raster is in another unit than the points; /zmult and /zshift still apply");
 }
 
 bool CrsOptions::FromParser(const ArgumentParser& parser, CrsOptions& options, std::string& error) {
@@ -83,6 +83,53 @@ fusion::lidar::Reprojection CrsOptions::ToReprojection() const {
     reprojection.sourceOverride = lasCrs;
     reprojection.convertHeights = convertHeights;
     return reprojection;
+}
+
+CrsOptions::GroundConversion CrsOptions::PrepareGroundConversion(const fusion::crs::CoordRef& pointsCrs,
+                                                                 const std::string& groundDeclaredWkt) const {
+    GroundConversion conversion;
+
+    // 1. the raster's CRS: /groundcrs, else what the raster declares
+    conversion.groundCrs = groundCrs;
+    if (conversion.groundCrs.IsEmpty() && !groundDeclaredWkt.empty()) {
+        std::string problem;
+        conversion.groundCrs = fusion::crs::CoordRef::FromText(groundDeclaredWkt, problem);
+    }
+
+    // 2. with either CRS unknown there is nothing to compare, so read the raster as before
+    if (pointsCrs.IsEmpty() || conversion.groundCrs.IsEmpty()) {
+        return conversion;
+    }
+
+    // 3. do the horizontal systems or the height units differ
+    bool is_horizontal_different = !conversion.groundCrs.IsConsistentHoriz(pointsCrs);
+    bool is_unit_different = convertHeights && !conversion.groundCrs.IsConsistentZUnits(pointsCrs);
+    if (!is_horizontal_different && !is_unit_different) {
+        return conversion;
+    }
+
+    // 4. build the transform from the points' CRS to the raster's CRS
+    const fusion::crs::CoordTransform& pointsToGround = fusion::crs::CoordTransform::Get(pointsCrs, conversion.groundCrs);
+    if (!pointsToGround.IsValid()) {
+        conversion.error = "the ground raster is in " + conversion.groundCrs.Name() + " (" + conversion.groundCrs.Codes()
+                           + ") and the points are in " + pointsCrs.Name() + " (" + pointsCrs.Codes()
+                           + "), and no conversion between them could be built: " + pointsToGround.Error();
+        return conversion;
+    }
+
+    // 5. the factor that brings the raster's heights to the points' height unit
+    if (convertHeights && pointsToGround.NeedsZConversion() && pointsToGround.ZFactor() > 0.0) {
+        conversion.valueFactor = 1.0 / pointsToGround.ZFactor();
+    }
+
+    // 6. say what is being done
+    conversion.pointsToGround = &pointsToGround;
+    conversion.warning = "the ground raster is in " + conversion.groundCrs.Name() + " (" + conversion.groundCrs.Codes()
+                         + ") but the points are in " + pointsCrs.Name() + " (" + pointsCrs.Codes()
+                         + "); each point is converted to the raster's coordinates for the ground lookup ("
+                         + pointsToGround.Describe() + "). Give /groundcrs if the raster's CRS is wrong, or /outcrs to"
+                         + " choose the output CRS yourself.";
+    return conversion;
 }
 
 } // namespace fusion::cli

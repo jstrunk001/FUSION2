@@ -3,6 +3,7 @@
 
 #include "fusion/cli/ArgumentParser.h"
 #include "fusion/crs/CoordRef.h"
+#include "fusion/crs/CoordTransform.h"
 #include "fusion/lidar/LASPointCloud.h"
 
 #include <string>
@@ -47,6 +48,38 @@ struct CrsOptions {
     // The setting to give LASReader::SetReprojection and
     // MergedPointCloudReader::Open. Inactive when /outcrs was not given.
     fusion::lidar::Reprojection ToReprojection() const;
+
+    // What a tool needs to read a ground raster at points that are in
+    // another CRS than the raster.
+    struct GroundConversion {
+        // From the points' CRS to the raster's CRS; null when the raster
+        // needs no conversion.
+        const fusion::crs::CoordTransform* pointsToGround{nullptr};
+
+        // Multiply a sampled value by this to bring it to the points' height unit.
+        double valueFactor{1.0};
+
+        // The raster's CRS (given by /groundcrs or declared by the raster).
+        fusion::crs::CoordRef groundCrs;
+
+        // One line for the user when a conversion is in use; empty otherwise.
+        std::string warning;
+
+        // Why a conversion is needed but cannot be built; empty when fine.
+        std::string error;
+
+        bool IsActive() const { return pointsToGround != nullptr; }
+    };
+
+    // Decides whether a ground raster must be converted. pointsCrs is the CRS
+    // the points are in when the tool reads them (the /outcrs CRS when given,
+    // else what the point files declare or /lascrs says); groundDeclaredWkt is
+    // the CRS the raster declares (may be empty). A conversion is used when
+    // both CRSs are known and the horizontal systems or the height units
+    // differ; with /noautoz only a horizontal difference counts. When either
+    // CRS is unknown nothing is converted and the raster is read as before.
+    GroundConversion PrepareGroundConversion(const fusion::crs::CoordRef& pointsCrs,
+                                             const std::string& groundDeclaredWkt) const;
 };
 
 } // namespace fusion::cli
