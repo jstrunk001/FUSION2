@@ -209,6 +209,36 @@ result must match the run on the original file.
 
 ```
 
+## Check 1b: the tiled fallback gives the same result as the file-parallel run
+
+A tiny `/maxmem` sends the same mixed folder through the tiled pipeline, which splits the
+files by tile, with two tiles so that a file is shared between tiles.
+
+```{r, check_mixed_folder_tiled, eval=T}
+
+    # 1. run the mixed folder through the tiled pipeline
+    run_tiled = fn_run_gridmetrics(dir_points_mixed, "points_mixed_tiled", c(args_common, "/maxmem:0.0000001", "/tilesize:120,220", "/merge"))
+    paths_merged = list.files(run_tiled$dir_run, pattern = "merged\\.tif$", full.names = TRUE)
+
+    # Validation 1a (STOP). confirm the tiled run wrote a merged raster
+    if(length(paths_merged) != 1){
+        stop("The tiled run did not write one merged raster. See the log in ", dirname(run_tiled$dir_run))
+    }
+
+    # 2. compare with the file-parallel run
+    rast_tiled = terra::rast(paths_merged)
+    count_tiled = terra::values(rast_tiled[["r1count"]])[, 1]
+    count_tiled[is.na(count_tiled)] = 0
+    cat("first returns: file-parallel", sum(count_mixed), " tiled", sum(count_tiled),
+        " largest cell difference", max(abs(count_mixed - count_tiled)), "\n")
+
+    # Validation 2 (STOP). confirm the tiled run matches the file-parallel run cell by cell
+    if(length(count_tiled) != length(count_mixed) || any(count_tiled != count_mixed)){
+        stop("The tiled run differs from the file-parallel run.")
+    }
+
+```
+
 ## Check 2: /outcrs on a folder
 
 ```{r, check_outcrs_folder, eval=T}
@@ -281,6 +311,23 @@ result must match the run on the original file.
     # Validation 3 (STOP). confirm both ground rasters give the same heights in meters, within 0.2 m
     if(length(diff_out) == 0 | max(abs(diff_out)) > 0.2){
         stop("With /outcrs the two ground rasters give heights that differ by more than 0.2 m.")
+    }
+
+    # 4. the UTM ground raster through the tiled pipeline gives the same heights as the file-parallel run
+    run_tiled_ground = fn_run_gridmetrics(dir_points_mixed, "ground_utm_tiled", c(args_common, paste0("/ground:", path_dtm_utm), "/maxmem:0.0000001", "/tilesize:120,220", "/merge"))
+    paths_tiled_ground = list.files(run_tiled_ground$dir_run, pattern = "merged\\.tif$", full.names = TRUE)
+    if(length(paths_tiled_ground) != 1){
+        stop("The tiled run with a ground raster did not write one merged raster.")
+    }
+    rast_tiled_ground = terra::rast(paths_tiled_ground)
+    diff_tiled_ground = terra::values(rast_tiled_ground[["ht_mean"]] - rast_ground_utm[["ht_mean"]])[, 1]
+    diff_tiled_ground = diff_tiled_ground[!is.na(diff_tiled_ground)]
+    cat("tiled vs file-parallel with the UTM ground raster, ht_mean (feet): cells", length(diff_tiled_ground),
+        " max abs diff", max(abs(diff_tiled_ground)), "\n")
+
+    # Validation 4 (STOP). confirm the tiled run gives the same heights as the file-parallel run, within 0.07 foot (the heights round to 1/16 foot)
+    if(length(diff_tiled_ground) == 0 | max(abs(diff_tiled_ground)) > 0.07){
+        stop("The tiled run with the UTM ground raster differs from the file-parallel run.")
     }
 
 ```
