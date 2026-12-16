@@ -106,20 +106,15 @@ FUSION2/
 
 ---
 
-### Toolchains: MSVC (standard) and MinGW (fallback)
+### Toolchains: MinGW (standard) and MSVC (optional)
 
-The standard build uses Microsoft's C++ compiler (MSVC) with static GDAL, PROJ, and LASzip from vcpkg (triplet `x64-windows-static`). The C runtime is linked in as well, so each exe needs only DLLs that ship with Windows. Both builds run on the CPU only. An earlier CUDA GPU path for `canopymodel` and `gridmetrics` is kept on the `gpu-cuda` branch; on the NAIP3D and NAIP-CHM benchmarks it was no faster than the CPU path, and many files run in parallel on the CPU outpace one shared GPU.
+The standard build uses the MinGW/Rtools compiler with the minimal static GDAL and LASzip in `deps/`, which `build.ps1` builds on the first run. Each exe needs only DLLs that ship with Windows. The optional MSVC build (`-Toolchain msvc`) uses Microsoft's C++ compiler with static GDAL, PROJ, and LASzip from vcpkg (triplet `x64-windows-static`). On a NAIP3D DSM tile in DEFLATE, ZSTD, and LERC forms, `gridmetrics` from the two builds gave identical output and the same run time. Both builds run on the CPU only. An earlier CUDA GPU path for `canopymodel` and `gridmetrics` is kept on the `gpu-cuda` branch; on the NAIP3D and NAIP-CHM benchmarks it was no faster than the CPU path, and many files run in parallel on the CPU outpace one shared GPU.
 
-`.\build.ps1` picks the toolchain from what is installed:
+`.\build.ps1` builds with MinGW in `build/`. `.\build.ps1 -Toolchain msvc` builds with MSVC in `build_msvc/`, and stops with a list of what is missing if Visual Studio, CMake, or vcpkg is not installed.
 
-| Installed | Build |
-|---|---|
-| Visual Studio C++ tools, CMake, and vcpkg | MSVC, in `build_msvc/` |
-| Visual Studio or vcpkg missing | MinGW/Rtools with the minimal GDAL below, in `build/` |
+Each bundle carries a `build_info.txt` that states which build it is. Every new build is also copied to Box at `coding\FUSION\FUSION2_releases\v<version>\` (`-BoxReleaseRoot` changes the folder, `-SkipBoxCopy` skips the copy).
 
-Each bundle carries a `build_info.txt` that states which build it is.
-
-Setting up the MSVC build on a new computer:
+Setting up the optional MSVC build on a new computer:
 1. Install Visual Studio 2022 with the "Desktop development with C++" workload.
 2. Install vcpkg (for example in `C:\vcpkg`) and set `VCPKG_ROOT` to that folder. `build.ps1` installs `gdal[core]` and `laszip` for `x64-windows-static` on its first run, which takes about 15 minutes.
 
@@ -127,7 +122,7 @@ Setting up the MSVC build on a new computer:
 
 ### Build Profiles: Minimal (Default) vs Full GDAL
 
-These profiles apply to the MinGW fallback build. The MSVC build takes GDAL from vcpkg instead.
+These profiles apply to the MinGW build. The MSVC build takes GDAL from vcpkg instead.
 
 FUSION2 provides two build configurations:
 
@@ -158,9 +153,9 @@ From inside the `FUSION2` directory, in PowerShell:
 This picks the toolchain (see "Toolchains" above), makes sure its static libraries are ready (vcpkg's GDAL and LASzip for MSVC, or the minimal GDAL for MinGW, building them if not already present), configures CMake in Release mode, compiles all 15 tools and the unit tests, runs the unit tests (stopping if any fail), renders the user manual, collects the resulting `.exe` files into `bin/`, and zips them into a versioned bundle at `dist/FUSION2_tools_v<version>-<timestamp>.zip`. If `dist/` already holds a bundle from a previous run, that older zip is moved into `archive/` first.
 
 Useful options:
-- `.\build.ps1` -- standard build: MSVC when its tools are installed, otherwise the fallback described above.
-- `.\build.ps1 -Toolchain msvc` -- require the MSVC build; stop with a list of what is missing instead of falling back.
-- `.\build.ps1 -Toolchain mingw` -- force the MinGW/Rtools build.
+- `.\build.ps1` -- standard build: MinGW/Rtools.
+- `.\build.ps1 -Toolchain msvc` -- the MSVC build; stops with a list of what is missing.
+- `.\build.ps1 -Toolchain mingw` -- the MinGW/Rtools build (the same as the default).
 - `.\build.ps1 -FullGDAL` -- MinGW only: build using full multi-format static GDAL (NetCDF, HDF, etc.).
 - `.\build.ps1 -GDALDir "C:\path\to\cmake\gdal"` -- MinGW only: use a custom user-provided GDAL CMake directory.
 - `.\build.ps1 -VcpkgRoot "C:\path\to\vcpkg"` -- vcpkg folder (default: `VCPKG_ROOT`, then `C:\vcpkg`).

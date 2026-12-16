@@ -9,14 +9,16 @@ Usage:
                                  and delete the previous release
   .\build.ps1 -VcpkgRoot "C:\vcpkg"   # pass a vcpkg toolchain file
   .\build.ps1 -LocalRoot "G:\FUSION2_build"   # use a different local drive
-  .\build.ps1 -Toolchain mingw   # force the MinGW/Rtools build
-  .\build.ps1 -Toolchain msvc    # require the MSVC build; stop if its tools are missing
+  .\build.ps1 -Toolchain mingw   # the MinGW/Rtools build (same as the default)
+  .\build.ps1 -Toolchain msvc    # the MSVC build; stop if its tools are missing
 
-Toolchain (-Toolchain auto, the default):
-  The standard build uses Microsoft's C++ compiler (MSVC) with static GDAL,
-  PROJ, and LASzip from vcpkg (triplet x64-windows-static), so every exe is
-  self-contained. With MSVC or vcpkg missing, it falls back to the
-  MinGW/Rtools build with the minimal GDAL in deps/. Both are CPU only; the
+Toolchain (-Toolchain auto, the default, means MinGW):
+  The standard build uses the MinGW/Rtools compiler with the minimal static
+  GDAL and LASzip in deps/ (built on the first run if missing), so every exe
+  is self-contained. -Toolchain msvc builds with Microsoft's C++ compiler
+  (MSVC) and static GDAL, PROJ, and LASzip from vcpkg (triplet
+  x64-windows-static) instead; it stops with a list of what is missing if
+  Visual Studio, CMake, or vcpkg is not installed. Both are CPU only; the
   CUDA GPU code is kept on the gpu-cuda branch.
   The MSVC build uses build_msvc/ and the MinGW build uses build/, so the
   two never share a CMake cache.
@@ -27,6 +29,7 @@ itself (see -LocalRoot's default below and its comment for why):
   bin/      -- flat copy of the 13 built .exe files
   dist/     -- the current versioned zip bundle only
   archive/  -- previous zip bundles, moved here when a new one is made
+Each new bundle is also copied to Box under -BoxReleaseRoot, in a v<version> folder.
 #>
 
 param(
@@ -49,6 +52,10 @@ param(
   , [ValidateSet("auto", "msvc", "mingw")]
     [string]$Toolchain = "auto"
   , [switch]$Reconfigure
+  # Every new build is also placed in a version-named folder on Box, so each
+  # version stays available on every computer. -SkipBoxCopy is for test builds.
+  , [string]$BoxReleaseRoot = (Join-Path $env:USERPROFILE "Box\sync\coding\FUSION\FUSION2_releases")
+  , [switch]$SkipBoxCopy
   , [switch]$FullGDAL
   , [string]$GDALDir = ""
   )
@@ -259,17 +266,15 @@ function Find-MsvcInstall {
         }
     }
 
-    # C. decide; -Toolchain msvc stops here when a required tool is missing
+    # C. decide: MinGW unless -Toolchain msvc was given; -Toolchain msvc stops
+    #    here when a required tool is missing
     $missing_msvc_tools = @()
     if (-not $msvc_install) { $missing_msvc_tools += "Visual Studio C++ compiler (cl.exe)" }
     if (-not $has_cmake) { $missing_msvc_tools += "CMake" }
     if (-not $has_vcpkg) { $missing_msvc_tools += "vcpkg (pass -VcpkgRoot or set VCPKG_ROOT)" }
-    $use_msvc = ($Toolchain -ne "mingw") -and ($missing_msvc_tools.Count -eq 0)
+    $use_msvc = ($Toolchain -eq "msvc") -and ($missing_msvc_tools.Count -eq 0)
     if ($Toolchain -eq "msvc" -and -not $use_msvc) {
         throw "-Toolchain msvc was requested, but these are missing: $($missing_msvc_tools -join '; ')"
-    }
-    if ($Toolchain -eq "auto" -and -not $use_msvc) {
-        Write-Warning "MSVC build not possible (missing: $($missing_msvc_tools -join '; ')). Falling back to the MinGW/Rtools build."
     }
 
     # D. pick the build folder for the chosen toolchain, unless -BuildDir was given
@@ -330,6 +335,19 @@ if (-not $use_msvc -and (-not $have_cmake -or -not $have_make)) {
     $usr_bin = Join-Path $rtools_root.FullName "usr\bin"
     $env:Path = "$mingw_bin;$usr_bin;$env:Path"
     Write-Host "cmake/make not on PATH -- using Rtools toolchain at $($rtools_root.FullName)"
+}
+
+# Minimal static LASzip (MinGW only; the MSVC build takes LASzip from vcpkg).
+# deps/ is not tracked in git, so a fresh clone builds it here.
+if (-not $use_msvc) {
+    $minimal_laszip_lib = Join-Path $repo_root "deps\laszip_minimal\lib\liblaszip3.a"
+    if (-not (Test-Path $minimal_laszip_lib)) {
+        Write-Host "Minimal static LASzip not found. Building it now via build_laszip_minimal.ps1..."
+        & powershell -ExecutionPolicy Bypass -File (Join-Path $repo_root "build_laszip_minimal.ps1")
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to build minimal static LASzip."
+        }
+    }
 }
 
 # Determine GDAL directory (MinGW only; the MSVC build takes GDAL from vcpkg)
@@ -399,10 +417,9 @@ if (-not (Test-Path $cache_path) -or $is_mode_changed) {
         if ($gdal_dir_override) {
             $configure_args += "-DGDAL_DIR=$gdal_dir_override"
         }
-        if ($VcpkgRoot) {
-            $toolchain_file = Join-Path $VcpkgRoot "scripts\buildsystems\vcpkg.cmake"
-            $configure_args += "-DCMAKE_TOOLCHAIN_FILE=$toolchain_file"
-        }
+        # The vcpkg toolchain file is deliberately not passed here. With it,
+        # vcpkg.json switches vcpkg on and installs a Windows-only GDAL whose
+        # libraries cannot link into a MinGW build.
     }
     if ($is_mode_changed) {
         $configure_args = @("--fresh") + $configure_args
@@ -641,6 +658,31 @@ if ($missing_names.Count -gt 0) {
     throw "Bundle is missing executables: $($missing_names -join ', ') -- not publishing an incomplete zip."
 }
 Write-Host "Created bundle: $bundle_path (verified all $($tool_names.Count) executables present)"
+
+#7b. place this version on Box: <BoxReleaseRoot>\v<version>\ holds the zip and
+#    the extracted files. An existing version folder is never overwritten.
+#    A failed copy prints a warning and the build still finishes.
+if (-not $SkipBoxCopy) {
+    try {
+        $box_version_dir = Join-Path $BoxReleaseRoot "v$bundle_version"
+        if (Test-Path $box_version_dir) {
+            Write-Warning "Box copy skipped: $box_version_dir already exists."
+        } else {
+            New-Item -ItemType Directory -Path $box_version_dir -ErrorAction Stop | Out-Null
+            Copy-Item $bundle_path $box_version_dir -ErrorAction Stop
+            Expand-Archive -Path $bundle_path -DestinationPath $box_version_dir -ErrorAction Stop
+            $box_zip_path = Join-Path $box_version_dir $bundle_name
+            $box_exe_count = @(Get-ChildItem -Path $box_version_dir -Filter "*.exe").Count
+            if (-not (Test-Path $box_zip_path) -or $box_exe_count -ne $tool_names.Count) {
+                Write-Warning "Box copy at $box_version_dir is incomplete ($box_exe_count of $($tool_names.Count) executables)."
+            } else {
+                Write-Host "Placed version on Box: $box_version_dir"
+            }
+        }
+    } catch {
+        Write-Warning "Box copy failed: $($_.Exception.Message). The build finished; copy $bundle_path to $BoxReleaseRoot later."
+    }
+}
 
 #8. publish to GitHub Releases, replacing the previous release, if -Publish was passed
 if ($Publish) {
