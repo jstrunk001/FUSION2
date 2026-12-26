@@ -7,7 +7,7 @@ Options:
   /vrt	Batch/tiled mode: generate a GDAL Virtual Raster (.vrt) across tile rasters (on by default)
   /profile	Report high-resolution wall-clock timing breakdown across decompression, binning, metric computation, and I/O
   /noraster	Skip writing the GeoTIFF raster(s) -- only valid together with /output-table, since a run must produce at least one output
-  /zexact	Keep heights unrounded for the ht_* metrics. By default each height is set to the middle of its 2 cm (meters) or 1/16 ft (feet) step first, which moves no height by more than 1 cm, leaves ht_mode unchanged, and makes the metrics faster to compute
+  /zexact	Keep heights unrounded for the elev_* metrics. By default each height is set to the middle of its 2 cm (meters) or 1/16 ft (feet) step first, which moves no height by more than 1 cm, leaves elev_mode unchanged, and makes the metrics faster to compute
   /exp	Compute additional experimental metrics from RSForTools
   /nodata-as-zero	Raster input only: count missing-data pixels (NaN or the raster's NoData value) as zero-height returns instead of skipping them -- for canopy height models where missing pixels are bare ground, so cover and density include them
   /strataraster	With /strata or /intstrata, also append per-stratum bands (density_stratum_NN, stratum_NN_count/proportion/mean/stddev/min/max, intstratum_NN_...) to the multiband output, in single-file and batch mode
@@ -23,14 +23,13 @@ Options:
   /outroot:<value>	Base root name for output CSV summary metrics tables (default: )
   /surfstats-source:<value>	Elevation source for /surfstats: max (typical CHM top-surface use) or mean (ground-DTM-style runs) (default: max)
   /rgb:<value>	Comma-separated spectral channels to compute a statistic bundle for: R, G, B, N, or all (every channel the input file's LAS point format actually carries) (default: )
-  /maxmem:<value>	Batch/tiled mode: maximum output-grid memory in GB for file-parallel mode before falling back to tiled mode (0 = unlimited) (default: 32)
   /zunits:<value>	Units of the output heights for rounding: m or ft. Default: the linear unit of the input's CRS. Needed when heights are not in that unit (for example NAIP-CHM centimeters converted with /zmult:0.01 are meters) (default: )
   /cellsize:<value>	Output grid cell size in project units (default: 10.0)
-  /threads:<value>	Number of worker threads. Batch/tiled mode: input files (or tiles) processed at once. A single raster input: threads sharing the raster's pixels (and GDAL's decompression, unless GDAL_NUM_THREADS is set); the output does not depend on the thread count (default: 4)
+  /threads:<value>	Number of worker threads. Batch/tiled mode: tiles processed at once. A single raster input: threads sharing the raster's pixels (and GDAL's decompression, unless GDAL_NUM_THREADS is set); the output does not depend on the thread count (default: 4)
   /voxelsize:<value>	3D voxel resolution for voxel volume metrics (same units as the input) (default: 20.0)
   /nodata:<value>	Value for cells with zero returns at all: NA, or a number such as 0, -9999, or inf (default: NA)
   /minht:<value>	Minimum height above ground for canopy metrics calculation (in output vertical units, after /zmult and /zshift) (default: 2.0)
-  /noheight:<value>	Value for height-dependent bands (ht_*, int_*) when a cell has returns but none clear the height cutoff: NA, or a number such as 0, -9999, or inf (default: 0)
+  /noheight:<value>	Value for height-dependent bands (elev_*, int_*) when a cell has returns but none clear the height cutoff: NA, or a number such as 0, -9999, or inf (default: 0)
   /heightcut:<value>	Height cutoff threshold for canopy cover calculations (defaults to minht; in output vertical units) (default: )
   /strata:<value>	Comma-separated height strata thresholds (e.g. 0.5,2.0,5.0,10.0,20.0) (default: )
   /extent:<value>	Batch/tiled mode: project extent LLX,LLY,URX,URY (default: the extent of the input files, snapped to the cell size) (default: )
