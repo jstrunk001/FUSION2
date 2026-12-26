@@ -8,6 +8,8 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+## [0.0.8] - 2026-12-25
+
 - `gridmetrics` and `cloudmetrics` read inputs in different coordinate systems (CRS):
   - `/outcrs`, `/incrs`, `/dtmcrs`, and `/noautoz` work for a single point
     cloud, a folder of point files, a single raster, and a folder of rasters.
