@@ -35,6 +35,12 @@ Tile point source tests
   all passed
 Height rounding and BilinearSampler tests
   all passed
+CRS layer tests
+  all CRS layer tests passed
+LAS CRS reading and reprojection tests
+  all LAS CRS tests passed
+CRS options tests (input survey, missing CRS, ground conversion)
+  all CRS options tests passed
 
 All fusion_tests passed.
 ```
