@@ -3,6 +3,7 @@ Usage: groundfilter <input.las/laz or directory> [other /options]
 Classifies ground points with the Kraus & Pfeifer iterative filter and generates a GeoTIFF ground DEM
 
 Options:
+  /strictinput	Stop at once with exit code 1 when an input point file is damaged or cannot be read. Without it the run continues with the points that can be read, names the files, and ends with exit code 2
   /noraster	Skip writing the ground DEM GeoTIFF -- only valid together with /output-table, since a run must produce at least one output
   /zshift:<value>	Add this offset to final elevation/height values after /zmult; height/elevation thresholds apply after this transform (default: 0.0)
   /return:<value>	Return numbers to keep: /return:1 or /return:1,2 for an explicit list (ranges like /return:1-2 also work), or the mnemonics /return:first, /return:last, /return:only, /return:intermediate. Omit to keep every return. (default: )

@@ -3,6 +3,7 @@ Usage: clipdata <input.las/laz or directory> [other /options]
 Clips LAS/LAZ point clouds by bounding box or spatial extents
 
 Options:
+  /strictinput	Stop at once with exit code 1 when an input point file is damaged or cannot be read. Without it the run continues with the points that can be read, names the files, and ends with exit code 2
   /outside	Keep points outside every polygon instead of inside (single-clip mode only)
   /multifile	With /shape, write one output LAS/LAZ per polygon feature instead of one merged output
   /zmult:<value>	Multiply final elevation/height values by this factor (e.g. 0.3048 for feet to meters); height/elevation thresholds apply after this transform (default: 1.0)

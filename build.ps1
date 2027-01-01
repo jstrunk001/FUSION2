@@ -576,8 +576,14 @@ if (-not $tests_exe) {
     throw "Build did not produce fusion_tests.exe -- check the compile output above."
 }
 Write-Host "Running unit tests..."
-$test_output = & $tests_exe.FullName 2>&1 | ForEach-Object { "$_" }
-$test_exit = $LASTEXITCODE
+$prev_eap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    $test_output = & $tests_exe.FullName 2>&1 | ForEach-Object { "$_" }
+    $test_exit = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $prev_eap
+}
 $test_output | ForEach-Object { Write-Host "  $_" }
 if ($test_exit -ne 0) {
     throw "Unit tests failed (exit code $test_exit) -- see the FAIL lines above."

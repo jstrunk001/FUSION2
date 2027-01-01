@@ -26,6 +26,64 @@ README's "Distributing built tools" section.
   surface; `/dtmcrs` names it when the file does not.
 - `topometrics` and `gridsurfacestats` return an error code when an output
   cannot be written.
+- `pipeline` runs can be stopped and resumed without mixing results:
+  - A rerun compares its settings with those the finished tiles were made
+    with. When one differs, it stops before processing anything and names the
+    setting with its old and new value. Before, a rerun with another
+    `/cellsize` skipped every tile and reported success. `/rebuild` redoes
+    every tile; a later stage can be added without redoing earlier ones.
+  - A new or changed input file redoes only the tiles it touches. When it
+    moves the tile grid, the run stops and gives the `/extent` that keeps it.
+  - `/tileorigin:x,y` uses fixed tiles, whose names and edges do not depend on
+    the project area, for projects that grow.
+  - `pipeline_state.csv` is only added to, one line per change, so a crash
+    costs at most one line. Run folders from earlier versions are refused and
+    left unchanged; use a new `/output` folder.
+  - `run_info.json`, `tiles.csv`, and `input_files.csv` describe the run for
+    other programs (`docs/run_folder_format.md`). `/plan` writes them without
+    processing. A file named `stop.request` in the processing folder ends the
+    run after the tiles in progress.
+  - Exit codes: 0 finished, 1 could not run, 2 finished with a failed tile or
+    an unreadable input file, 3 stopped on request.
+  - Tiles without points are `no_data` instead of failures, so they no longer
+    make the run fail, block `/cleanup`, or come back with `/retryfailed`.
+  - An error in one tile is recorded as that tile's failure and the others go
+    on. Stopping `pipeline` by force also ends the tools it started. Only one
+    run can use a processing folder at a time.
+  - `/cleanup` keeps the processing folder when it holds the only copy of a
+    result: tiles behind a `.vrt` without `/merge`, or a stage's point files.
+- `pipeline` accepts `/outcrs`, `/incrs`, `/dtmcrs`, and `/noautoz`. Points are
+  converted when a tile is cut out, with `gridmetrics`' rules for files in
+  different systems, and every tile declares the run's coordinate system. A
+  `/ground` raster in another system works with `gridmetrics`; with
+  `canopymodel` and `densitymetrics` the run stops and says what to do.
+- Damaged and unreadable point files are named, with the points expected and
+  read, by every tool that reads point clouds, and the run ends with exit
+  code 2. Before, a LAZ file cut to half its length was read up to the cut
+  with no message and exit code 0. `/strictinput` stops at the first such file
+  with exit code 1.
+- A tool given several files skips one it cannot open and processes the rest
+  (exit code 2). Before, `canopymodel`, `clipdata`, and the other tools that
+  merge files stopped with exit code 1.
+- A COPC file whose index was cut off is read from start to end, so its
+  missing points are found. Before, it gave no points and no message.
+- `gridmetrics` on a folder writes `input_files.csv`, listing the condition of
+  every input file (`docs/run_folder_format.md`).
+- `gridmetrics` writes each raster under a temporary name and renames it when
+  complete. Rasters that cannot be created, written, or closed, and failed
+  tiles, now give a nonzero exit code; `canopymodel`, `groundfilter`,
+  `returndensity`, and `densitymetrics` also return 1 when their raster
+  cannot be written.
+- GeoTIFFs over 2 GB before compression are written as BigTIFF, in every tool
+  and in merged mosaics. A compressed file over 4 GB failed before.
+- A coordinate system stored after the points (an extended record, allowed in
+  LAS 1.4) is read. Before, such a file was treated as declaring none, and
+  `/outcrs` left its points where they were. A file whose extended records lie
+  outside the file is reported as damaged, and is not converted unless `/incrs`
+  gives its system.
+- With `/outcrs`, each file that declares no coordinate system is named (the
+  first ten on the console, all in `input_files.csv`).
+- `gridmetrics /cog` writes cloud-optimized GeoTIFFs.
 
 ## [0.0.8] - 2026-12-25
 

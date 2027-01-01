@@ -3,6 +3,7 @@ Usage: canopymodel <input.las/laz or directory> [other /options]
 Generates Canopy Height Model (CHM) GeoTIFF from point cloud
 
 Options:
+  /strictinput	Stop at once with exit code 1 when an input point file is damaged or cannot be read. Without it the run continues with the points that can be read, names the files, and ends with exit code 2
   /noraster	Skip writing the GeoTIFF raster -- only valid together with /output-table, since a run must produce at least one output
   /slope	Normalize heights perpendicular to local terrain slope plane
   /zshift_ground:<value>	Add this offset to /ground raster elevation values after /zmult_ground, before subtracting from point Z (default: 0.0)

@@ -3,6 +3,8 @@ Usage: gridmetrics <input.las/laz/raster or directory> [optional raster ground p
 Computes comprehensive canopy elevation and intensity metrics grid from point clouds
 
 Options:
+  /vrt	Batch/tiled mode: generate a GDAL Virtual Raster (.vrt) across tile rasters (on by default)
+  /strictinput	Stop at once with exit code 1 when an input point file is damaged or cannot be read. Without it the run continues with the points that can be read, names the files, and ends with exit code 2
   /noautoz	Do not convert heights between height units (feet to meters, for example) when points are converted to /outcrs or a /ground raster is in another unit than the points; /zmult and /zshift still apply
   /merge	Batch/tiled mode: merge the VRT into a single global GeoTIFF file
   /first	Use only first returns for metric calculations
@@ -10,13 +12,13 @@ Options:
   /nointensity	Skip computing intensity metrics
   /all	Use all returns for canopy cover and metric calculations
   /surfstats	Compute surface_area_ratio and roughness bands from the per-cell elevation grid (see /surfstats-source)
+  /cog	Write the GeoTIFF rasters (single, tile, and merged) as cloud-optimized GeoTIFFs, which add overviews for fast display and partial reading from cloud storage
   /strataraster	With /strata or /intstrata, also append per-stratum bands (density_stratum_NN, stratum_NN_count/proportion/mean/stddev/min/max, intstratum_NN_...) to the multiband output, in single-file and batch mode
   /nodata-as-zero	Raster input only: count missing-data pixels (NaN or the raster's NoData value) as zero-height returns instead of skipping them -- for canopy height models where missing pixels are bare ground, so cover and density include them
   /exp	Compute additional experimental metrics from RSForTools
   /zexact	Keep heights unrounded for the ht_* metrics. By default each height is set to the middle of its 2 cm (meters) or 1/16 ft (feet) step first, which moves no height by more than 1 cm, leaves ht_mode unchanged, and makes the metrics faster to compute
   /noraster	Skip writing the GeoTIFF raster(s) -- only valid together with /output-table, since a run must produce at least one output
   /profile	Report high-resolution wall-clock timing breakdown across decompression, binning, metric computation, and I/O
-  /vrt	Batch/tiled mode: generate a GDAL Virtual Raster (.vrt) across tile rasters (on by default)
   /maxmem:<value>	Batch/tiled mode: maximum output-grid memory in GB for file-parallel mode before falling back to tiled mode (0 = unlimited) (default: 32)
   /threads:<value>	Number of worker threads. Batch/tiled mode: input files (or tiles) processed at once. A single raster input: threads sharing the raster's pixels (and GDAL's decompression, unless GDAL_NUM_THREADS is set); the output does not depend on the thread count (default: 4)
   /zshift_ground:<value>	Add this offset to /ground raster elevation values after /zmult_ground, before subtracting from point Z (default: 0.0)
