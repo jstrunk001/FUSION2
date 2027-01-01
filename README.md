@@ -6,6 +6,17 @@ Command line tools for processing Lidar point clouds for forest analyses. GDAL-b
 
 See the companion [`FUSION2-examples`](https://github.com/jstrunk001/FUSION2-examples) repository for example workflows and small sample datasets that exercise these tools end to end.
 
+### Two programs in one folder
+
+One build makes two programs and puts them in the same folder:
+
+- **The FUSION2 tools** are command-line programs, one per task (`gridmetrics.exe`, `canopymodel.exe`, and so on). Most of this page describes them.
+- **Lazuli** (`Lazuli.exe`) is a program with a window for processing whole projects of point clouds or height rasters. The user picks input folders, an output coordinate system, and products, then follows progress on a map of tiles. It also runs from the command line with options or a saved settings file. Lazuli has its own processing code; it does not call the FUSION2 tools in this version. Its source is in [`lazuli/`](lazuli/), with its own [readme](lazuli/readme.md) and license.
+
+Double-click `Lazuli.exe` to open the window. `Lazuli.exe --help` lists the command-line options.
+
+Each program keeps its own coordinate system database: the FUSION2 tools read `proj_data/proj.db` beside them, and Lazuli carries its own inside the exe and unpacks it on first use to `%LOCALAPPDATA%\Lazuli\runtime`. Do not put a `proj.db` directly beside `Lazuli.exe`; Lazuli would use it in place of its own. Lazuli writes its session settings (`lazulirecent.ini`, `lazulirecent_dirs.ini`) beside the exe.
+
 ### Documentation
 
 The **FUSION2 User Manual** ([`docs/pdf/FUSION2_Manual.pdf`](docs/pdf/FUSION2_Manual.pdf), also included in every release zip) covers installing the tools, a quick start, the conventions every tool shares, a worked example for each of the 15 tools (the exact commands, what each option does, and figures of the output from one example lidar tile), the full option reference, metric definitions, and the unit tests and automated output checks run on every build.
@@ -14,7 +25,7 @@ The manual is a Quarto book in [`docs/`](docs/). `build.ps1` renders it to an HT
 
 ### Access FUSION2 built tools (download pre-built binaries)
 
-The most convenient way to get started is to download a pre-built toolset from the [FUSION2 GitHub Releases page](https://github.com/jstrunk001/FUSION2/releases). With minimal static profile and symbol stripping, each tool executable is compact (~8–15 MB each, ~120–150 MB total for all 15 tools combined), with zero external DLL dependencies.
+The most convenient way to get started is to download a pre-built toolset from the [FUSION2 GitHub Releases page](https://github.com/jstrunk001/FUSION2/releases). With minimal static profile and symbol stripping, each tool is about 26 MB and `Lazuli.exe` about 41 MB (a zip of about 195 MB in all), with no DLLs to install.
 
 Built bundles are published as **GitHub Release assets**:
 - `build.ps1 -Publish` zips the current `bin/` contents, uploads the zip to a new GitHub Release tagged `tools-v<version>-<timestamp>`, and cleans up the previous release tag.
@@ -63,7 +74,7 @@ Built bundles are published as **GitHub Release assets**:
 ```
 FUSION2/
 ├── CMakeLists.txt              # CMake build configuration
-├── build.ps1                   # Configure, compile, bundle (and optionally publish) all tools
+├── build.ps1                   # Build both programs into one folder and one zip (and optionally publish)
 ├── vcpkg.json                  # C++ dependencies (GDAL, LASlib, LASzip)
 ├── include/
 │   └── fusion/
@@ -92,7 +103,14 @@ FUSION2/
 │       ├── densitymetrics/     # Return density by height layer
 │       ├── gridsurfacestats/   # Surface area ratio, roughness & cut/fill volume
 │       └── pipeline/           # Multi-tool batch pipeline orchestrator
+├── lazuli/                     # Lazuli: its own CMake project, built with Visual Studio
+│   ├── CMakeLists.txt, *.cmake
+│   ├── build_scripts/          # build.ps1 here only compiles; the one above packages
+│   ├── src/                    # Interface, processing code, and unit tests (src/test/)
+│   └── docs/                   # Tutorial and notes
 └── tests/                      # Evaluation suite, Quarto reports & comparative benchmarks
+    ├── run_all_tests.ps1       # Builds and runs the unit tests of both programs
+    ├── cpp/                    # Unit tests of the FUSION2 tools
     ├── R/                      # Quarto benchmark report (.qmd)
     └── docs/                   # Rendered HTML evaluation report
 ```
@@ -106,13 +124,31 @@ FUSION2/
 
 ---
 
-### Toolchains: MinGW (standard) and MSVC (optional)
+### What each program needs
+
+| Program | Compiler | Libraries |
+|---|---|---|
+| FUSION2 tools | C++17, MinGW from Rtools | Minimal GDAL and LASzip in `deps/`, built on the first run |
+| Lazuli | C++20, Visual Studio 2022 with the "Desktop development with C++" workload | vcpkg, triplet `x64-windows-static` |
+
+The two stay separate CMake projects with separate compilers; `build.ps1` runs one after the other. To set up a computer for Lazuli, get the file dialog library and the vcpkg libraries (this can take several hours):
+
+```powershell
+git submodule update --init lazuli/src/nativefiledialog-extended
+C:\vcpkg\vcpkg.exe install boost gdal proj libgeotiff xtl glfw3 libharu mimalloc --triplet x64-windows-static --classic
+```
+
+If Visual Studio, vcpkg, or one of these libraries is missing, `build.ps1` builds the FUSION2 tools, leaves Lazuli out, and says what is missing. An error while compiling Lazuli stops the build.
+
+---
+
+### Toolchains for the FUSION2 tools: MinGW (standard) and MSVC (optional)
 
 The standard build uses the MinGW/Rtools compiler with the minimal static GDAL and LASzip in `deps/`, which `build.ps1` builds on the first run. Each exe needs only DLLs that ship with Windows. The optional MSVC build (`-Toolchain msvc`) uses Microsoft's C++ compiler with static GDAL, PROJ, and LASzip from vcpkg (triplet `x64-windows-static`). On a NAIP3D DSM tile in DEFLATE, ZSTD, and LERC forms, `gridmetrics` from the two builds gave identical output and the same run time. Both builds run on the CPU only. An earlier CUDA GPU path for `canopymodel` and `gridmetrics` is kept on the `gpu-cuda` branch; on the NAIP3D and NAIP-CHM benchmarks it was no faster than the CPU path, and many files run in parallel on the CPU outpace one shared GPU.
 
 `.\build.ps1` builds with MinGW in `build/`. `.\build.ps1 -Toolchain msvc` builds with MSVC in `build_msvc/`, and stops with a list of what is missing if Visual Studio, CMake, or vcpkg is not installed.
 
-Each bundle carries a `build_info.txt` that states which build it is. Every new build is also copied to Box at `coding\FUSION\FUSION2_releases\v<version>\` (`-BoxReleaseRoot` changes the folder, `-SkipBoxCopy` skips the copy).
+Each bundle carries a `build_info.txt` with the version, compiler, and source commit of both programs. Every new build is also copied to Box at `coding\FUSION\FUSION2_releases\v<version>\` (`-BoxReleaseRoot` changes the folder, `-SkipBoxCopy` skips the copy).
 
 Setting up the optional MSVC build on a new computer:
 1. Install Visual Studio 2022 with the "Desktop development with C++" workload.
@@ -131,7 +167,7 @@ FUSION2 provides two build configurations:
    - Enables internal Deflate and LERC compression (ideal for floating-point Canopy Height Models and DEMs).
    - Links static PROJ + SQLite3 for complete EPSG and coordinate reference system support. (This is GDAL/PROJ's own internal SQLite3, used only for its EPSG database -- unrelated to the separate SQLite amalgamation vendored directly under `deps/sqlite3_amalgamation/`, which backs `/output-table`'s `.sqlite` output and isn't part of the GDAL build at all.)
    - Omits heavy, unneeded dependencies (OpenBLAS, Poppler, MySQL, PostgreSQL, NetCDF, HDF5).
-   - Produces compact, self-contained executables (**~8–15 MB each**) with **zero external DLL dependencies**.
+   - Produces compact, self-contained executables (about 26 MB each) with **zero external DLL dependencies**.
    - Builds automatically when running `.\build.ps1` (or via `.\build_gdal_minimal.ps1`).
 
 2. **Full / Extended Multi-Format Profile**:
@@ -150,7 +186,7 @@ From inside the `FUSION2` directory, in PowerShell:
 .\build.ps1
 ```
 
-This picks the toolchain (see "Toolchains" above), makes sure its static libraries are ready (vcpkg's GDAL and LASzip for MSVC, or the minimal GDAL for MinGW, building them if not already present), configures CMake in Release mode, compiles all 15 tools and the unit tests, runs the unit tests (stopping if any fail), renders the user manual, collects the resulting `.exe` files into `bin/`, and zips them into a versioned bundle at `dist/FUSION2_tools_v<version>-<timestamp>.zip`. If `dist/` already holds a bundle from a previous run, that older zip is moved into `archive/` first.
+This picks the toolchain (see "Toolchains" above), makes sure its static libraries are ready (vcpkg's GDAL and LASzip for MSVC, or the minimal GDAL for MinGW, building them if not already present), configures CMake in Release mode, compiles every tool and the unit tests, runs the unit tests (stopping if any fail), builds Lazuli, collects all the `.exe` files into `bin/`, renders the user manual, and zips them into a versioned bundle at `dist/FUSION2_tools_v<version>-<timestamp>.zip`. If `dist/` already holds a bundle from a previous run, that older zip is moved into `archive/` first.
 
 Useful options:
 - `.\build.ps1` -- standard build: MinGW/Rtools.
@@ -159,10 +195,23 @@ Useful options:
 - `.\build.ps1 -FullGDAL` -- MinGW only: build using full multi-format static GDAL (NetCDF, HDF, etc.).
 - `.\build.ps1 -GDALDir "C:\path\to\cmake\gdal"` -- MinGW only: use a custom user-provided GDAL CMake directory.
 - `.\build.ps1 -VcpkgRoot "C:\path\to\vcpkg"` -- vcpkg folder (default: `VCPKG_ROOT`, then `C:\vcpkg`).
-- `.\build.ps1 -Reconfigure` -- wipe and re-run CMake configure.
+- `.\build.ps1 -SkipLazuli` -- the FUSION2 tools only.
+- `.\build.ps1 -Jobs 12` -- compile at most 12 files at once (default: one per processor thread).
+- `.\build.ps1 -LocalRoot "D:\FUSION2_build"` -- where all output goes (default: `%LOCALAPPDATA%\FUSION2_build`): `build/`, `lazuli/`, `bin/`, `dist/`, and `archive/`. The exes are also copied to the repository's own `bin/`, which git ignores.
+- `.\build.ps1 -Reconfigure` -- wipe and re-run CMake configure, for both programs.
 - `.\build.ps1 -Publish` -- after building, publish the bundle as a GitHub Release asset via `gh` and delete the previous `tools-v*` release.
 
-### Manual Build (equivalent CMake commands)
+The list of tools comes from `CMakeLists.txt`: a program whose source is under `src/tools/` is built, copied, and zipped without any change to `build.ps1`.
+
+### Running the unit tests
+
+```powershell
+.\tests\run_all_tests.ps1
+```
+
+This builds and runs the unit tests of both programs at the same time, prints a pass or fail summary, and returns a nonzero exit code if any test fails or cannot be built. Lazuli's tests use the `x64-windows` vcpkg libraries (those listed above except `mimalloc`, plus `gtest` and `yaml-cpp`) and `Rscript` on the PATH with the R packages `lidR`, `terra`, and `yaml`, which compute the expected results. `-SkipLazuli` runs the FUSION2 tests alone, and `-Jobs` and `-LocalRoot` work as in `build.ps1`.
+
+### Manual Build of the FUSION2 tools (equivalent CMake commands)
 
 MSVC (standard):
 
