@@ -61,16 +61,59 @@ namespace lazuli {
 		};
 	}
 
-	LasIO::LasIO(const std::string& filename) : _filename(filename), _ifs(std::make_unique<std::ifstream>(filename, std::ios::binary)) {
+	LasIO::LasIO(const std::string& filename) {
 
+		_openAndReadHeader(filename);
+		_checkFileLength();
+
+		if (header.isCompressed()) {
+			_initChunks();
+		}
+
+		_pointDataStart = header.isCompressed() ? header.OffsetToPointData + sizeof(uint64_t) : header.OffsetToPointData;
+		_ifs->seekg(_pointDataStart, std::ios_base::beg);
+
+		_pointInChunk = 0;
+		_currentChunk = nullptr;
+	}
+
+	LasIO LasIO::openHeaderOnly(const std::string& filename) {
+		LasIO out;
+		out._openAndReadHeader(filename);
+		return out;
+	}
+
+	void LasIO::_checkFileLength() {
+		std::ifstream& ifs = *_ifs;
+		ifs.clear();
+		ifs.seekg(0, std::ios_base::end);
+		const std::streamoff fileLength = ifs.tellg();
+		ifs.clear();
+
+		//compressed points have no fixed size, so only the start of the data can be checked here;
+		//the chunk table check in _initChunks() finds compressed files that were cut short
+		uint64_t neededLength = header.OffsetToPointData;
+		if (!header.isCompressed()) {
+			neededLength += header.NumberOfPoints() * (uint64_t)header.PointLength;
+		}
+		if (fileLength < 0 || (uint64_t)fileLength < neededLength) {
+			throw InvalidLasFileException("The file is shorter than its header says it should be. Try re-downloading or re-copying it if possible.");
+		}
+	}
+
+	void LasIO::_openAndReadHeader(const std::string& filename) {
+
+		_filename = filename;
+		_ifs = std::make_unique<std::ifstream>(filename, std::ios::binary);
 		std::ifstream& ifs = *_ifs;
 		if (!ifs) {
 			throw lazuli::InvalidLasFileException("Unable to open file " + filename);
 		}
 
 		_readHeader();
-
-		
+		if (!ifs) {
+			throw InvalidLasFileException("The file ends before the end of its header");
+		}
 
 		ifs.seekg(header.HeaderSize, std::ios_base::beg);
 
@@ -91,16 +134,6 @@ namespace lazuli {
 			}
 			ifs.clear();
 		}
-
-		if (header.isCompressed()) {
-			_initChunks();
-		}
-
-		_pointDataStart = header.isCompressed() ? header.OffsetToPointData + sizeof(uint64_t) : header.OffsetToPointData;
-		_ifs->seekg(_pointDataStart, std::ios_base::beg);
-
-		_pointInChunk = 0;
-		_currentChunk = nullptr;
 	}
 
 	void LasIO::_readHeader() {
@@ -175,8 +208,12 @@ namespace lazuli {
 
 		ifs.clear(); //ensure no leftover fail/eof bit (e.g. from a bad EVLR offset) blocks the seek/read below
 		ifs.seekg(header.OffsetToPointData, std::ios_base::beg);
-		int64_t chunkTablePos;
+		int64_t chunkTablePos = 0;
 		_readBytes(&chunkTablePos);
+		const std::string cutShortMessage = "The file is cut short: the list of compressed blocks at its end is missing. Try re-downloading or re-copying it if possible.";
+		if (!ifs) {
+			throw InvalidLasFileException(cutShortMessage);
+		}
 
 		bool variable = vlrs.compressionInfo.chunk_size == lazperf::VariableChunkSize;
 
@@ -200,10 +237,13 @@ namespace lazuli {
 		}
 		else {
 			ifs.seekg(chunkTablePos, std::ios_base::beg);
-			uint32_t version;
-			uint32_t numChunks;
+			uint32_t version = 0;
+			uint32_t numChunks = 0;
 			_readBytes(&version);
 			_readBytes(&numChunks);
+			if (!ifs) {
+				throw InvalidLasFileException(cutShortMessage);
+			}
 
 			if (version != 0) {
 				throw InvalidLasFileException("Unsupported laz chunk type. This is usually due to a corrupted file. Try re-downloading or re-copying it if possible.");
@@ -314,6 +354,7 @@ namespace lazuli {
 			throw InvalidLasFileException("Error reading file");
 		}
 		_ifs = std::move(bufferedStream);
+		_isPastEndOfFile = false;
 		_isPointReadBufferSet = true;
 	}
 
@@ -337,20 +378,30 @@ namespace lazuli {
 			return;
 		}
 		
+		auto readCompressedBytes = [this](unsigned char* buf, size_t n) {
+			_ifs->read((char*)buf, n);
+			if ((size_t)_ifs->gcount() < n) {
+				_isPastEndOfFile = true;
+			}
+		};
 		if (!_decompressor) {
-			lazperf::InputCb cb = [&](unsigned char* buf, size_t n) { _ifs->read((char*)buf, n); };
+			lazperf::InputCb cb = readCompressedBytes;
 			_decompressor = lazperf::build_las_decompressor(cb, header.PointFormat(), header.extraBytes());
-			_currentChunk = _chunks.data();
+			_currentChunk = _chunks.empty() ? nullptr : _chunks.data();
 			_pointInChunk = 0;
 		}
 		if (_currentChunk == nullptr) {
 			throw InvalidLasFileException("Error with compression information");
         }
 		if (_pointInChunk == _currentChunk->count) {
-			lazperf::InputCb cb = [&](unsigned char* buf, size_t n) { _ifs->read((char*)buf, n); };
+			lazperf::InputCb cb = readCompressedBytes;
 			_decompressor = lazperf::build_las_decompressor(cb, header.PointFormat(), header.extraBytes());
             _currentChunk++;
 			_pointInChunk = 0;
+			if (_currentChunk == _chunks.data() + _chunks.size()) {
+				_currentChunk = nullptr;
+				throw InvalidLasFileException("The compressed blocks hold fewer points than the header says");
+			}
 		}
 
 #ifdef _MSC_VER
@@ -361,6 +412,9 @@ namespace lazuli {
 		_decompressor->decompress(buffer);
 #endif
 		_pointInChunk++;
+		if (_isPastEndOfFile) {
+			throw InvalidLasFileException("The file ends in the middle of its point data");
+		}
 		if (!_ifs->good() && !_ifs->eof()) {
             throw InvalidLasFileException("Error reading file");
 		}

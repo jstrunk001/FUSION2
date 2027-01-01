@@ -15,6 +15,7 @@ imgui.ini
 lazulirecent.ini
 lazulirecent.ini.bak
 lazulirecent_dirs.ini
+lazulipipeline.ini
 *.bak
 
 # Local worktrees and editor/tool state

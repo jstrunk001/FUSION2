@@ -7,7 +7,7 @@ The files sit in the processing folder: `<output>/_processing/` by default.
 ## General rules
 
 - Text is UTF-8. CSV fields that hold a comma, quote, or line break are quoted, with inner quotes doubled.
-- CSV columns are found by header name, not position. Readers ignore columns they do not know.
+- CSV columns are found by header name, not position. Readers ignore columns they do not know, and ignore rows with fewer fields than the header (for example a row cut off by a crash).
 - Files written whole (`run_info.json`, `tiles.csv`) are written under a temporary name and renamed.
 - Files that grow (`pipeline_state.csv`, `input_files.csv`) are only appended to, one complete line per write. A reader ignores a last line with no line break, because a crash can cut it short. A writer that resumes starts on a new line.
 - Times are local, `YYYY-MM-DDTHH:MM:SS`.
@@ -27,6 +27,8 @@ The files sit in the processing folder: `<output>/_processing/` by default.
 | `settings` | object of option names and values that affect the output |
 | `grid` | object: `min_x`, `min_y`, `max_x`, `max_y`, `tile_size_x`, `tile_size_y`, `buffer`, `fixed_tiles` |
 | `crs_wkt` | output coordinate system, or an empty string |
+| `message` | short plain-language summary of the run's outcome or why it stopped |
+| `stage_settings` | object mapping each `settings_key` used in `pipeline_state.csv` to its stage name and settings map, so a later run can name which settings changed |
 
 ## tiles.csv
 

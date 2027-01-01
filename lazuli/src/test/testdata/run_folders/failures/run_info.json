@@ -1,0 +1,43 @@
+{
+  "format_version": 1,
+  "engine": "FUSION2",
+  "engine_version": "0.0.9",
+  "state": "finished_with_failures",
+  "process_id": 4321,
+  "computer": "TEST-PC",
+  "started_at": "2026-12-30T10:00:00",
+  "updated_at": "2026-12-30T10:00:50",
+  "command": [
+    "/pipeline:groundfilter,canopymodel,canopymaxima",
+    "/input:D:\\las tiles",
+    "/output:D:\\out",
+    "/tilesize:1000,500",
+    "/buffer:25",
+    "/threads:8",
+    "/cellsize:1",
+    "/minht:2",
+    "/merge",
+    "/rebuild"
+  ],
+  "stages": [
+    "groundfilter",
+    "canopymodel",
+    "canopymaxima"
+  ],
+  "settings": {
+    "cellsize": "1",
+    "minht": 2,
+    "merge": true
+  },
+  "grid": {
+    "min_x": 500000,
+    "min_y": 4400000,
+    "max_x": 503000,
+    "max_y": 4401000,
+    "tile_size_x": 1000,
+    "tile_size_y": 500,
+    "buffer": 25,
+    "fixed_tiles": true
+  },
+  "crs_wkt": "PROJCRS[\"NAD83 / UTM zone 10N\"]"
+}

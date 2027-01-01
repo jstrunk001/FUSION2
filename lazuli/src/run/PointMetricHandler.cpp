@@ -113,9 +113,15 @@ namespace lazuli {
 		PointMetricCalculator::setInfo(settings);
 
 		// 3. how many LAS files cover each cell, so a cell is finished with its last file
-		_nLaz = Raster<int>(*_getter->metricAlign());
+		const GridWindow& window = _getter->metricWindow();
+		const Alignment& fullAlign = *_getter->metricAlign();
+		_nLaz = Raster<int>(window.align);
 		for (const Extent& e : _getter->lasExtents()) {
-			for (cell_t cell : CellIterator(_nLaz, metricCellExtent(e, *_getter->metricAlign()), SnapType::out)) {
+			for (cell_t fullCell : CellIterator(fullAlign, metricCellExtent(e, fullAlign), SnapType::out)) {
+				const cell_t cell = window.cellFromFullRowCol(fullAlign.rowFromCellUnsafe(fullCell), fullAlign.colFromCellUnsafe(fullCell));
+				if (cell < 0) {
+					continue; // belongs to another block
+				}
 				_nLaz[cell].has_value() = true;
 				_nLaz[cell].value()++;
 			}
@@ -123,10 +129,10 @@ namespace lazuli {
 
 		// 4. shared grids for cells that span several files
 		if (_getter->doAllReturnMetrics()) {
-			_allReturnPMC = std::make_unique<Raster<PointMetricCalculator>>(*_getter->metricAlign());
+			_allReturnPMC = std::make_unique<Raster<PointMetricCalculator>>(window.align);
 		}
 		if (_getter->doFirstReturnMetrics()) {
-			_firstReturnPMC = std::make_unique<Raster<PointMetricCalculator>>(*_getter->metricAlign());
+			_firstReturnPMC = std::make_unique<Raster<PointMetricCalculator>>(window.align);
 		}
 
 		// 5. output rasters
@@ -167,11 +173,11 @@ namespace lazuli {
 			std::string fileName = g.fileStem + ".tif";
 			if (_getter->doAllReturnMetrics()) {
 				g.all = std::make_unique<MultiBandMetricRaster>();
-				g.all->create(_returnTypeDir(pointMetricDir(), ReturnType::ALL) / fileName, *_getter->metricAlign(), g.bandNames);
+				g.all->create(_returnTypeDir(pointMetricDir(), ReturnType::ALL) / fileName, _getter->metricWindow().align, g.bandNames);
 			}
 			if (_getter->doFirstReturnMetrics()) {
 				g.first = std::make_unique<MultiBandMetricRaster>();
-				g.first->create(_returnTypeDir(pointMetricDir(), ReturnType::FIRST) / fileName, *_getter->metricAlign(), g.bandNames);
+				g.first->create(_returnTypeDir(pointMetricDir(), ReturnType::FIRST) / fileName, _getter->metricWindow().align, g.bandNames);
 			}
 		}
 	}
@@ -286,7 +292,7 @@ namespace lazuli {
 					firstPath = getFullFilename(_returnTypeDir(base, ReturnType::FIRST), m.name, m.unit);
 				}
 			}
-			m.rasters.create(allPath, firstPath, *_getter->metricAlign());
+			m.rasters.create(allPath, firstPath, _getter->metricWindow().align);
 		}
 
 		LazuliLogger::getLogger().logMessage("Writing the older one-file-per-metric layout as well. "
@@ -424,19 +430,27 @@ namespace lazuli {
 				returnTypes.push_back(r);
 			}
 		}
-		const rowcol_t rowOffset = _nLaz.rowFromYUnsafe(file.align->yFromRowUnsafe(0));
-		const rowcol_t colOffset = _nLaz.colFromXUnsafe(file.align->xFromColUnsafe(0));
+		const GridWindow& window = _getter->metricWindow();
+		const Alignment& fullAlign = *_getter->metricAlign();
+		const rowcol_t rowOffset = fullAlign.rowFromYUnsafe(file.align->yFromRowUnsafe(0));
+		const rowcol_t colOffset = fullAlign.colFromXUnsafe(file.align->xFromColUnsafe(0));
 
 		// 2. Go through the file's cells. When this is the last file a cell was
 		//    waiting for, compute the cell now. No other thread uses the cell
 		//    after that, so the lock is held only while taking what earlier
 		//    files left. Other cells are set aside for step 3.
-		std::vector<cell_t> waitingCells;       // cell numbers in the project grid
+		std::vector<cell_t> waitingCells;       // cell numbers in the window
 		std::vector<size_t> waitingFileCells;   // the same cells numbered within the file
 		thread_local PointMetricCalculator::Results results;
-		for (cell_t cell : CellIterator(_nLaz, metricCellExtent(e, *_getter->metricAlign()), SnapType::out)) {
-			const rowcol_t fileRow = _nLaz.rowFromCellUnsafe(cell) - rowOffset;
-			const rowcol_t fileCol = _nLaz.colFromCellUnsafe(cell) - colOffset;
+		for (cell_t fullCell : CellIterator(fullAlign, metricCellExtent(e, fullAlign), SnapType::out)) {
+			const rowcol_t fullRow = fullAlign.rowFromCellUnsafe(fullCell);
+			const rowcol_t fullCol = fullAlign.colFromCellUnsafe(fullCell);
+			const cell_t cell = window.cellFromFullRowCol(fullRow, fullCol);
+			if (cell < 0) {
+				continue; // belongs to another block
+			}
+			const rowcol_t fileRow = fullRow - rowOffset;
+			const rowcol_t fileCol = fullCol - colOffset;
 			const bool isInFile = fileRow >= 0 && fileCol >= 0 && fileRow < file.align->nrow() && fileCol < file.align->ncol();
 			if (!isInFile) {
 				throw std::runtime_error("Point metrics: a cell of the file's extent is outside its buffer");

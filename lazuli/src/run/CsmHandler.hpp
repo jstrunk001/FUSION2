@@ -14,6 +14,7 @@ namespace lazuli {
 		void prepareForRun() override;
 		void handlePoints(const std::span<LasPoint>& points, const Extent& e, size_t index) override;
 		void finishLasFile(const Extent& e, size_t index) override;
+		void skipLasFile(const Extent& e, size_t index) override;
 		void handleDem(const Raster<coord_t>& dem, size_t index) override;
 		void handleCsmTile(const Raster<csm_t>& bufferedCsm, cell_t tile) override;
 		void cleanup() override;
@@ -24,6 +25,23 @@ namespace lazuli {
 		void describeInPdf(MetadataPdf& pdf) override;
 
 		virtual Raster<csm_t> getBufferedCsm(cell_t tile) const;
+
+		// What the input files contribute to each processing tile
+		struct TileCoverage {
+			// The files that overlap the tile and its buffer, as positions in the list given
+			std::unordered_map<cell_t, std::vector<size_t>> files;
+			// The part of the buffered tile inside the canopy models of those files. Hole filling
+			// treats its outline as the edge of the data.
+			std::unordered_map<cell_t, Extent> dataExtents;
+		};
+		TileCoverage findTileCoverage(const std::vector<Extent>& files) const;
+
+		// How far outside a block its canopy model must reach for the cells inside to come out as
+		// they do in a run of the whole project
+		coord_t blockBuffer() const;
+
+		// How far outside its own extent a file can change the canopy model
+		coord_t fileReach() const;
 
 		std::filesystem::path csmTempDir() const;
 		std::filesystem::path csmDir() const;
@@ -46,13 +64,17 @@ namespace lazuli {
 
 		ParamGetter* _getter;
 
+		// One per file being read. The mutex guards the map itself; each CsmMaker is used
+		// only by the thread reading its file.
 		std::unordered_map<size_t, std::unique_ptr<CsmMaker>> _csmGenerators;
+		std::mutex _csmGeneratorsMutex;
 
 		void _initMetrics();
 
-		// Pre-built map from tile cell ID → overlapping LAS file indices (3A)
-		std::unordered_map<cell_t, std::vector<size_t>> _tileToLasIndex;
-		void _buildTileLasIndex();
+		TileCoverage _coverage;
+
+		// The distance tileAlign() is given for the buffer around a tile
+		coord_t _tileBuffer() const;
 
 		// LRU cache of recently-opened temp CSM rasters (3B)
 		// Key: LAS file index. Value: full raster (no extent crop).

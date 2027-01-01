@@ -224,6 +224,11 @@ namespace lazuli {
 		LasIO() = default;
 		LasIO(const std::string& filename);
 
+		//Reads the header and the VLRs without checking that the point data are complete.
+		//Used to describe a file that the normal constructor refused; readPoint() must not
+		//be called on the result.
+		static LasIO openHeaderOnly(const std::string& filename);
+
 		LasHeader header;
 		LasVLRs vlrs;
 
@@ -231,7 +236,13 @@ namespace lazuli {
 
 	private:
 
+		//opens the file and reads the header and VLRs, leaving the point data alone
+		void _openAndReadHeader(const std::string& filename);
+
 		void _readHeader();
+
+		//throws if the file is too short to hold the points its header declares
+		void _checkFileLength();
 
 		//templated so that VLRs and EVLRs can share code despite having different int types for record length
 		template<class T>
@@ -263,6 +274,9 @@ namespace lazuli {
 		lazperf::chunk* _currentChunk = nullptr;
 		std::vector<lazperf::chunk> _chunks;
 		uint64_t _pointInChunk = 0;
+
+		//set when the decompressor asks for bytes past the end of the file
+		bool _isPastEndOfFile = false;
 
 	};
 

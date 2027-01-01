@@ -13,6 +13,7 @@ namespace lazuli {
 		SmoothAndFill(int smoothWindow, int neighborsNeeded, coord_t lookDistCsmXYUnits);
 
 		Raster<csm_t> postProcess(const Raster<csm_t>& csm) override;
+		rowcol_t lookDistance() const override { return std::max(SmoothCsm::lookDistance(), FillCsm::lookDistance()); }
 		void describeInPdf(MetadataPdf& pdf, CsmParameterGetter* getter) override;
 
 

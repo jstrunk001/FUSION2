@@ -1,8 +1,10 @@
 #include"run_pch.hpp"
 #include"LazuliController.hpp"
 #include"AllHandlers.hpp"
+#include"BlockRunner.hpp"
 #include"..\parameters\LazuliParameters.hpp"
 #include"..\parameters\AoIParameter.hpp"
+#include"..\parameters\LasFileParameter.hpp"
 #include"..\utils\MetadataPdf.hpp"
 #include"..\utils\VertUnitsCheck.hpp"
 #include"..\utils\CrsValidator.hpp"
@@ -36,7 +38,19 @@ namespace lazuli {
 			handler->reset();
         }
 	}
+	int LazuliController::exitCode() const
+	{
+		return _exitCode;
+	}
+
 	bool LazuliController::processFullArea()
+	{
+		_exitCode = 1;
+		bool isComplete = _processArea();
+		return isComplete;
+	}
+
+	bool LazuliController::_processArea()
 	{
 		_isRunning = true;
 		LazuliLogger& log = LazuliLogger::getLogger();
@@ -87,6 +101,7 @@ namespace lazuli {
 				log.setProgress("Map preview ready", 0, false);
 				_isRunning = false;
 				log.closeLogFile();
+				_exitCode = 0;
 				return true;
 			}
 
@@ -99,6 +114,7 @@ namespace lazuli {
 				log.setProgress("Vertical units check complete", 0, false);
 				_isRunning = false;
 				log.closeLogFile();
+				_exitCode = 0;
 				return true;
 			}
 			log.setProgress("Vertical-units consistency check");
@@ -135,12 +151,32 @@ namespace lazuli {
 			buildMetadata(); //this call has to happen in between preparing for the run and cleaning up
 
 			log.setNThread(pm.nThread());
+			_initInputFiles();
 
-			log.setProgress(pm.isRasterMode() ? "Processing Raster Files" : "Processing LAS Files", (int)pm.lasExtents().size());
+			const bool isBlockChild = !pm.metricWindow().isWhole;
+			const Extent blockReadExtent = isBlockChild ? blockReadExtentForWindow(pm, pm.metricWindow()) : Extent();
+			std::vector<size_t> activeLasIndices;
+			if (isBlockChild) {
+				for (size_t i = 0; i < pm.lasExtents().size(); ++i) {
+					Extent e = pm.lasExtents()[i];
+					if (e.overlapsUnsafe(blockReadExtent)) {
+						activeLasIndices.push_back(i);
+					}
+					else {
+						log.setInputFileStatus(i, InputFileStatus::Skipped, 0, "outside block");
+					}
+				}
+			}
+			else {
+				activeLasIndices.resize(pm.lasExtents().size());
+				for (size_t i = 0; i < activeLasIndices.size(); ++i) activeLasIndices[i] = i;
+			}
+
+			log.setProgress(pm.isRasterMode() ? "Processing Raster Files" : "Processing LAS Files", (int)activeLasIndices.size());
 			uint64_t soFar = 0;
 			std::vector<std::thread> threads;
 			auto lasThreadFunc = [&]() {
-				_distributeWork(soFar, pm.lasExtents().size(), [&](size_t n) {this->lasThread(n); }, pm.globalMutex());
+				_distributeWork(soFar, activeLasIndices.size(), [&](size_t idx) {this->lasThread(activeLasIndices[idx]); }, pm.globalMutex());
 			};
 			for (int i = 0; i < pm.nThread(); ++i) {
 				threads.push_back(std::thread(lasThreadFunc));
@@ -154,9 +190,13 @@ namespace lazuli {
 			// Pre-filter to valid cells only — avoids O(N) empty-tile dispatch for sparse footprints (3D)
 			std::vector<cell_t> validTiles;
 			for (cell_t cell : CellIterator(*pm.layout())) {
-				if (pm.layout()->atCellUnsafe(cell).has_value()) {
-					validTiles.push_back(cell);
+				if (!pm.layout()->atCellUnsafe(cell).has_value()) {
+					continue;
 				}
+				if (isBlockChild && !pm.layout()->extentFromCell(cell).overlapsUnsafe(blockReadExtent)) {
+					continue;
+				}
+				validTiles.push_back(cell);
 			}
 
 			log.setProgress("Processing Tiles", (int)validTiles.size());
@@ -200,17 +240,25 @@ namespace lazuli {
 			}
 			LAZULI_CHECK_ABORT_AND_DEALLOC;
 
+			_exitCode = _reportOutcome();
+
 			log.setProgress("Releasing parameter resources");
 			pm.cleanAfterRun();
 
 			log.setProgress("Closing diagnostic GeoPackage");
 			dgp.close();
 
-			log.setProgress("Done!", 0, false);
+			log.setProgress(_exitCode == 0 ? "Done!" : "Done, with failures", 0, false);
 			_isRunning = false;
 			log.closeLogFile();
 			return true;
 #if LAZULI_HANDLE_ERRORS
+		}
+		catch (const std::bad_alloc&) {
+			log.logError("Fatal error: out of memory. Use fewer threads, or process the project in blocks (--block-size).");
+			_needAbort = true;
+			LAZULI_CHECK_ABORT_AND_DEALLOC;
+			return false;
 		}
 		catch (const std::exception& e) {
 			log.logError("Fatal error: " + std::string(e.what()));
@@ -610,7 +658,15 @@ namespace lazuli {
 			else if (s == TileStatus::NoData) ++nNoDataTiles;
 		}
 
-		const bool anyFailure = (noPointsCount > 0) || (nFailedTiles > 0) ||
+		// Input files that were damaged, unreadable, or failed
+		std::vector<InputFileRecord> problemFiles;
+		for (InputFileRecord& record : logger.inputFiles()) {
+			if (record.isProblem()) {
+				problemFiles.push_back(std::move(record));
+			}
+		}
+
+		const bool anyFailure = !problemFiles.empty() || (logger.outputFailureCount() > 0) || (noPointsCount > 0) || (nFailedTiles > 0) ||
 		                        (nNoDataTiles > 0) || (lazPre14Count > 0) ||
 		                        (pdfErrorCount > 0) || (crsCheckFailed > 0);
 
@@ -634,6 +690,15 @@ namespace lazuli {
 			pdf.writeTextBlockWithWrap(oss.str());
 		};
 
+		emit("Input files not used, or only in part (damaged, unreadable, or failed)", problemFiles.size());
+		const size_t maxFilesListed = 20;
+		for (size_t i = 0; i < problemFiles.size() && i < maxFilesListed; ++i) {
+			pdf.writeTextBlockWithWrap("    " + problemFiles[i].path + ": " + problemFiles[i].message);
+		}
+		if (problemFiles.size() > maxFilesListed) {
+			pdf.writeTextBlockWithWrap("    and more, listed in processingLog.txt");
+		}
+		emit("Outputs that could not be written", logger.outputFailureCount());
 		emit("LAS files with no points passing filters (height-above-ground rejected)",
 		     noPointsCount);
 		emit("Failed processing tiles", nFailedTiles);
@@ -651,22 +716,135 @@ namespace lazuli {
 		pdf.blankLine();
 	}
 
+	void LazuliController::_initInputFiles() const
+	{
+		ParameterManager& pm = parameterManager();
+		LasFileParameter& lasParam = pm.getParam<LasFileParameter>();
+		const std::vector<std::string>& names = lasParam.lasFileNames();
+		const std::vector<Extent>& extents = pm.lasExtents();
+
+		// 1. the files that will be read, in the order of lasExtents()
+		std::vector<InputFileRecord> records;
+		auto setExtent = [](InputFileRecord& record, const Extent& e) {
+			record.hasExtent = true;
+			record.xmin = e.xmin();
+			record.xmax = e.xmax();
+			record.ymin = e.ymin();
+			record.ymax = e.ymax();
+		};
+		for (size_t i = 0; i < extents.size(); ++i) {
+			InputFileRecord record;
+			record.path = i < names.size() ? names[i] : "";
+			setExtent(record, extents[i]);
+			records.push_back(std::move(record));
+		}
+
+		// 2. the files refused when their headers were read
+		for (const RejectedInputFile& rejected : lasParam.rejectedFiles()) {
+			InputFileRecord record;
+			record.path = rejected.path;
+			record.status = rejected.isHeaderRead ? InputFileStatus::Damaged : InputFileStatus::Unreadable;
+			record.pointsExpected = rejected.pointsExpected;
+			record.message = rejected.reason;
+			if (rejected.isHeaderRead) {
+				setExtent(record, rejected.extent);
+			}
+			records.push_back(std::move(record));
+		}
+		LazuliLogger::getLogger().initInputFiles(std::move(records));
+	}
+
+	int LazuliController::_reportOutcome() const
+	{
+		LazuliLogger& log = LazuliLogger::getLogger();
+
+		// 1. input files
+		size_t nProblemFiles = 0;
+		for (const InputFileRecord& record : log.inputFiles()) {
+			if (record.isProblem()) {
+				++nProblemFiles;
+				log.logWarning("Input file not used, or only in part: " + record.path + " (" + record.message + ")");
+			}
+		}
+
+		// 2. tiles
+		size_t nFailedTiles = 0;
+		for (TileStatus status : log.tileStatuses()) {
+			if (status == TileStatus::Failed) {
+				++nFailedTiles;
+			}
+		}
+
+		// 3. the summary line and the exit code
+		const size_t nOutputFailures = log.outputFailureCount();
+		if (nProblemFiles == 0 && nFailedTiles == 0 && nOutputFailures == 0) {
+			return 0;
+		}
+		log.logError("The run finished with failures: " + std::to_string(nProblemFiles) + " input file(s) not used or only in part, "
+			+ std::to_string(nFailedTiles) + " failed tile(s), " + std::to_string(nOutputFailures) + " output problem(s)");
+		return 2;
+	}
+
+	void LazuliController::_skipInputFile(size_t n, std::vector<bool>& isFinished)
+	{
+		// Every file must end in finishLasFile or skipLasFile, so that cells it
+		// has in common with other files are still finished
+		ParameterManager& pm = parameterManager();
+		size_t handlerIndex = 0;
+		for (ProductHandler* handler : HandlerRegistrar::get()) {
+			const size_t thisIndex = handlerIndex++;
+			if (!handler->doThisProduct() || isFinished[thisIndex]) {
+				continue;
+			}
+			isFinished[thisIndex] = true;
+			try {
+				handler->skipLasFile(pm.lasExtents()[n], n);
+			}
+			catch (const std::bad_alloc&) {
+				throw;
+			}
+			catch (const std::exception& e) {
+				LazuliLogger::getLogger().countOutputFailure(handler->name() + ": cells of a skipped file could not be finished ("
+					+ e.what() + "); some cells may be missing");
+			}
+		}
+	}
+
 	const void LazuliController::lasThread(size_t n)
 	{
+		LazuliLogger& log = LazuliLogger::getLogger();
+		std::vector<bool> isFinished(HandlerRegistrar::get().size(), false);
+		try {
+			_readInputFile(n, isFinished);
+		}
+		catch (const std::bad_alloc&) {
+			throw; // ends the run, with a message about memory
+		}
+		catch (const std::exception& e) {
+			// one bad file must not cost the results of all the others
+			const std::string fileName = parameterManager().getParam<LasFileParameter>().lasFileNames()[n];
+			log.logError("Processing failed for file " + fileName + ": " + e.what() + ". The run continues without the rest of it.");
+			log.setInputFileStatus(n, InputFileStatus::Failed, 0, e.what());
+			DiagnosticGeopackage::get().updateLasStatus(n, "error", "", -1, -1, e.what());
+			_skipInputFile(n, isFinished);
+			log.incrementTask("File Failed");
+		}
+	}
 
+	void LazuliController::_readInputFile(size_t n, std::vector<bool>& isFinished)
+	{
 		ParameterManager& pm = parameterManager();
 		LazuliLogger& log = LazuliLogger::getLogger();
 
-		// Every file must end in finishLasFile or skipLasFile, so that cells it
-		// has in common with other files are still finished
-		auto skipFile = [&]() {
-			for (ProductHandler* handler : HandlerRegistrar::get()) {
-				if (handler->doThisProduct()) {
-					handler->skipLasFile(pm.lasExtents()[n], n);
-				}
-			}
+		auto skipFile = [&](InputFileStatus status, uint64_t pointsRead, const std::string& message) {
+			log.setInputFileStatus(n, status, pointsRead, message);
+			const bool isOutside = status == InputFileStatus::Skipped;
+			DiagnosticGeopackage::get().updateLasStatus(n, isOutside ? "skipped" : "error", "", -1, -1, message);
+			_skipInputFile(n, isFinished);
+			log.incrementTask(isOutside ? "File Outside Area of Interest" : "File Skipped");
 		};
 
+		log.setInputFileStatus(n, InputFileStatus::Reading);
 		DiagnosticGeopackage::get().updateLasStatus(n, "processing");
 		Extent projectedExtent;
 		std::string filename;
@@ -679,18 +857,17 @@ namespace lazuli {
 			}
 			catch (const InvalidRasterFileException& e) {
 				log.logWarning(e.what());
-				skipFile();
+				skipFile(InputFileStatus::Unreadable, 0, e.what());
 				return;
 			}
 			if (!src) {
-				skipFile();
+				skipFile(InputFileStatus::Unreadable, 0, "The file no longer exists");
 				return;
 			}
 			filename = src->filename();
 			DiagnosticGeopackage::get().updateLasStatus(n, "processing", filename);
 			if (!pm.overlapsAoI(src->extent())) {
-				LazuliLogger::getLogger().incrementTask("Raster File Didn't Overlap Area of Interest");
-				skipFile();
+				skipFile(InputFileStatus::Skipped, 0, "Outside the area of interest");
 				return;
 			}
 			projectedExtent = QuadExtent(src->extent(), pm.metricAlign()->crs()).outerExtent();
@@ -704,14 +881,17 @@ namespace lazuli {
 			}
 			catch (const InvalidLasFileException& e) {
 				log.logWarning(e.what());
-				skipFile();
+				skipFile(InputFileStatus::Unreadable, 0, e.what());
+				return;
+			}
+			if (lr.filename().empty()) {
+				skipFile(InputFileStatus::Unreadable, 0, "The file no longer exists");
 				return;
 			}
 			DiagnosticGeopackage::get().updateLasStatus(n, "processing", lr.filename());
 			if (!pm.overlapsAoI(lr))
 			{
-				LazuliLogger::getLogger().incrementTask("Las File Didn't Overlap Area of Interest");
-				skipFile();
+				skipFile(InputFileStatus::Skipped, 0, "Outside the area of interest");
 				return;
 			}
 			// 2C check moved to LasFileParameter::prepareForRun() where native LAS CRS is still available
@@ -725,6 +905,8 @@ namespace lazuli {
 
 		const size_t nPoints = 100ll * 1024ll * 1024ll / sizeof(LasPoint); //100 mb per thread
 
+		const uint64_t pointsInFile = pointGetter->pointsRemaining();
+		uint64_t pointsReadBefore = 0; // points read by the calls of getPoints that worked
 		size_t totalPoints = 0;
 		while (pointGetter->pointsRemaining()) {
 			std::span<LasPoint> view;
@@ -734,9 +916,10 @@ namespace lazuli {
 			catch (const InvalidLasFileException& e) {
                 std::string fullError = std::string(e.what()) + " in file " + filename;
 				log.logError(fullError);
-				skipFile();
+				skipFile(InputFileStatus::Damaged, pointsReadBefore, e.what());
 				return;
             }
+			pointsReadBefore = pointsInFile - pointGetter->pointsRemaining();
 			// 13F — per-point Vector AOI filter (no-op for None/Extent types)
 			view = pm.filterSpanAoI(view);
 			totalPoints += view.size();
@@ -753,11 +936,16 @@ namespace lazuli {
 		LAZULI_CHECK_ABORT;
 
 		if (totalPoints == 0) {
-			skipFile();
+			_skipInputFile(n, isFinished);
 		}
 		else {
+			size_t handlerIndex = 0;
 			for (ProductHandler* handler : HandlerRegistrar::get()) {
+				const size_t thisIndex = handlerIndex++;
 				if (handler->doThisProduct()) {
+					// marked first: a handler that fails partway has already released
+					// some of the file's cells, and must not release them twice
+					isFinished[thisIndex] = true;
 					handler->finishLasFile(projectedExtent, n);
 				}
 			}
@@ -780,10 +968,28 @@ namespace lazuli {
 
 		LAZULI_CHECK_ABORT;
 		DiagnosticGeopackage::get().updateLasStatus(n, "complete", "", totalPoints, totalPoints > 0 ? totalPoints : 0);
-		LazuliLogger::getLogger().incrementTask("Las File Finished");
+		log.setInputFileStatus(n, totalPoints > 0 ? InputFileStatus::Done : InputFileStatus::NoPoints, pointsReadBefore);
+		log.incrementTask("Las File Finished");
 	}
 
 	const void LazuliController::tileThread(cell_t tile)
+	{
+		LazuliLogger& log = LazuliLogger::getLogger();
+		try {
+			_processTile(tile);
+		}
+		catch (const std::bad_alloc&) {
+			throw; // ends the run, with a message about memory
+		}
+		catch (const std::exception& e) {
+			log.logError("Processing failed for tile " + parameterManager().layoutTileName(tile) + ": " + e.what());
+			log.setTileStatus(static_cast<size_t>(tile), TileStatus::Failed);
+			DiagnosticGeopackage::get().setTileError(static_cast<size_t>(tile), e.what());
+			log.incrementTask("Tile Failed");
+		}
+	}
+
+	void LazuliController::_processTile(cell_t tile)
 	{
 		ParameterManager& pm = parameterManager();
 

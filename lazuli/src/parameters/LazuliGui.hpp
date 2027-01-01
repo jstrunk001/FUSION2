@@ -18,6 +18,7 @@
 #include"LazuliParameters.hpp"
 #include"AllParameters.hpp"
 #include"RecentDirs.hpp"
+#include"PipelineTab.hpp"
 #include"..\utils\LazuliFonts.hpp"
 
 namespace lazuli {
@@ -57,6 +58,8 @@ namespace lazuli {
 			std::function<void(const std::string&)> renderer;
 		};
 		std::vector<NameAndRenderer> _mods;
+
+		PipelineTab _pipelineTab;
 	};
 
 	template<class RUNNERTYPE>
@@ -237,6 +240,8 @@ namespace lazuli {
 			ImGui::EndDisabled();
 			ImGui::EndTabItem();
 		}
+
+		_pipelineTab.renderTabItem();
 
 		if (running && ImGui::BeginTabItem("Progress")) {
 			if (ImGui::Button("Cancel")) {
@@ -919,10 +924,41 @@ namespace lazuli {
 
 			// 17C — LAS file extents
 			if (s_showLas) {
-				for (const auto& e : lasExts) {
-					ImVec2 tl = w2s(e.xmin(), e.ymax());
-					ImVec2 br = w2s(e.xmax(), e.ymin());
-					draw->AddRect(tl, br, IM_COL32(80,140,255,220), 0.f, 0, 1.5f);
+				// Outlines are colored by how far along each file is. Files refused when their
+				// headers were read come after the files of lasExts and are drawn as well.
+				// Before a run has started there are no records, and every outline is blue.
+				// The records are copied twice a second rather than every frame: a large
+				// project has many thousands of them.
+				static std::vector<InputFileRecord> fileRecords;
+				static double lastRecordTime = -1.;
+				if (lastRecordTime < 0. || ImGui::GetTime() - lastRecordTime > 0.5) {
+					fileRecords = LazuliLogger::getLogger().inputFiles();
+					lastRecordTime = ImGui::GetTime();
+				}
+				auto drawOutline = [&](double xmin, double xmax, double ymin, double ymax, InputFileStatus status) {
+					ImU32 color = IM_COL32(80,140,255,220);
+					float thickness = 1.5f;
+					switch (status) {
+					case InputFileStatus::Reading:    color = IM_COL32(255,200,  0,255); thickness = 2.5f; break;
+					case InputFileStatus::Done:       color = IM_COL32(  0,230,110,220); break;
+					case InputFileStatus::NoPoints:
+					case InputFileStatus::Skipped:    color = IM_COL32(150,150,150,220); break;
+					case InputFileStatus::Damaged:
+					case InputFileStatus::Unreadable:
+					case InputFileStatus::Failed:     color = IM_COL32(255, 50, 50,255); thickness = 2.5f; break;
+					default: break;
+					}
+					draw->AddRect(w2s(xmin, ymax), w2s(xmax, ymin), color, 0.f, 0, thickness);
+				};
+				for (size_t i = 0; i < lasExts.size(); ++i) {
+					InputFileStatus status = i < fileRecords.size() ? fileRecords[i].status : InputFileStatus::Pending;
+					drawOutline(lasExts[i].xmin(), lasExts[i].xmax(), lasExts[i].ymin(), lasExts[i].ymax(), status);
+				}
+				for (size_t i = lasExts.size(); i < fileRecords.size(); ++i) {
+					const InputFileRecord& record = fileRecords[i];
+					if (record.hasExtent) {
+						drawOutline(record.xmin, record.xmax, record.ymin, record.ymax, record.status);
+					}
 				}
 			}
 
@@ -988,7 +1024,7 @@ namespace lazuli {
 		}
 
 		// Legend (rendered in the strip reserved above via legendReservedY; BUG-17-01)
-		if (!s_showTiles) return;
+		if (!s_showTiles && !s_showLas) return;
 		auto legendEntry = [&](ImU32 color, const char* label) {
 			ImDrawList* ld = ImGui::GetWindowDrawList();
 			ImVec2 pos = ImGui::GetCursorScreenPos();
@@ -996,11 +1032,26 @@ namespace lazuli {
 			ImGui::Dummy({ 14.f, 12.f }); ImGui::SameLine();
 			ImGui::Text(label); ImGui::SameLine(0.f, 16.f);
 		};
-		legendEntry(IM_COL32(120,120,120,200), "Pending");
-		legendEntry(IM_COL32(255,200,  0,200), "Processing");
-		legendEntry(IM_COL32(  0,200, 80,200), "Complete");
-		legendEntry(IM_COL32( 60, 80,120,200), "No Data");
-		legendEntry(IM_COL32(220, 40, 40,200), "Failed");
+		if (s_showTiles) {
+			legendEntry(IM_COL32(120,120,120,200), "Pending");
+			legendEntry(IM_COL32(255,200,  0,200), "Processing");
+			legendEntry(IM_COL32(  0,200, 80,200), "Complete");
+			legendEntry(IM_COL32( 60, 80,120,200), "No Data");
+			legendEntry(IM_COL32(220, 40, 40,200), "Failed");
+		}
+		if (s_showLas) {
+			auto outlineEntry = [&](ImU32 color, const char* label) {
+				ImVec2 pos = ImGui::GetCursorScreenPos();
+				ImGui::GetWindowDrawList()->AddRect(pos, { pos.x+12.f, pos.y+12.f }, color, 0.f, 0, 2.f);
+				ImGui::Dummy({ 14.f, 12.f }); ImGui::SameLine();
+				ImGui::Text(label); ImGui::SameLine(0.f, 16.f);
+			};
+			outlineEntry(IM_COL32( 80,140,255,220), "File");
+			outlineEntry(IM_COL32(255,200,  0,255), "Reading");
+			outlineEntry(IM_COL32(  0,230,110,220), "Read");
+			outlineEntry(IM_COL32(150,150,150,220), "No points used");
+			outlineEntry(IM_COL32(255, 50, 50,255), "Damaged or failed");
+		}
 		ImGui::NewLine();
 	}
 

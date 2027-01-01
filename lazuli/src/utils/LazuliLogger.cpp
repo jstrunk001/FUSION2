@@ -271,6 +271,55 @@ namespace lazuli {
 		}
 	}
 
+	std::vector<std::string> LazuliLogger::errorMessages() const
+	{
+		std::scoped_lock lock{ *_mut };
+		std::vector<std::string> out;
+		for (const Message& m : _messages) {
+			if (m.type == Message::Type::Error) {
+				out.push_back(m.msg);
+			}
+		}
+		return out;
+	}
+	void LazuliLogger::initInputFiles(std::vector<InputFileRecord> files)
+	{
+		std::scoped_lock lock{ *_mut };
+		_inputFiles = std::move(files);
+		_nOutputFailures = 0;
+	}
+
+	void LazuliLogger::setInputFileStatus(size_t index, InputFileStatus status, uint64_t pointsRead, const std::string& message)
+	{
+		std::scoped_lock lock{ *_mut };
+		if (index >= _inputFiles.size()) {
+			return;
+		}
+		InputFileRecord& record = _inputFiles[index];
+		record.status = status;
+		record.pointsRead = pointsRead;
+		record.message = message;
+	}
+
+	std::vector<InputFileRecord> LazuliLogger::inputFiles() const
+	{
+		std::scoped_lock lock{ *_mut };
+		return _inputFiles;
+	}
+
+	void LazuliLogger::countOutputFailure(const std::string& what)
+	{
+		logError(what);
+		std::scoped_lock lock{ *_mut };
+		++_nOutputFailures;
+	}
+
+	size_t LazuliLogger::outputFailureCount() const
+	{
+		std::scoped_lock lock{ *_mut };
+		return _nOutputFailures;
+	}
+
 	void LazuliLogger::setLogFile(const std::filesystem::path& fileName)
 	{
 		_logFile = std::ofstream(fileName);

@@ -178,6 +178,12 @@ namespace lazuli {
 		template<class T>
 		Raster<T> getEmptyRasterFromTile(cell_t tile, const Alignment& a, coord_t minBufferMeters) const;
 
+		// The cells of a that cover the whole tile and a buffer around it
+		Alignment tileAlign(cell_t tile, const Alignment& a, coord_t minBufferMeters) const;
+
+		// The part of a tile that this run writes: all of it, or what lies inside the block
+		Extent tileExtent(cell_t tile) const;
+
 		void tryRemove(std::filesystem::path p);
 
 		template<class T>
@@ -264,7 +270,7 @@ namespace lazuli {
 			r.writeRaster(filename.string());
 		}
 		catch (const InvalidRasterFileException&) {
-			LazuliLogger::getLogger().logWarning("Error writing " + filename.string());
+			LazuliLogger::getLogger().countOutputFailure("Error writing " + filename.string());
 		}
 	}
 	template<class GEOMETRY>
@@ -280,11 +286,15 @@ namespace lazuli {
 			v.writeShapefile(filename.string());
 		}
 		catch (const InvalidVectorFileException&) {
-			LazuliLogger::getLogger().logWarning("Error writing " + filename.string());
+			LazuliLogger::getLogger().countOutputFailure("Error writing " + filename.string());
 		}
 	}
 	template<class T>
 	inline Raster<T> ProductHandler::getEmptyRasterFromTile(cell_t tile, const Alignment& a, coord_t minBufferMeters) const
+	{
+		return Raster<T>(tileAlign(tile, a, minBufferMeters));
+	}
+	inline Alignment ProductHandler::tileAlign(cell_t tile, const Alignment& a, coord_t minBufferMeters) const
 	{
 		std::shared_ptr<Alignment> layout = _sharedGetter->layout();
 		std::shared_ptr<Alignment> metricAlign = _sharedGetter->metricAlign();
@@ -296,7 +306,13 @@ namespace lazuli {
 			bufferDist = std::max(std::max(metricAlign->xres(), metricAlign->yres()), bufferDist);
 		}
 		Extent bufferExt = Extent(thistile.xmin() - bufferDist, thistile.xmax() + bufferDist, thistile.ymin() - bufferDist, thistile.ymax() + bufferDist);
-		return Raster<T>(cropAlignment(a, bufferExt, SnapType::ll));
+		return cropAlignment(a, bufferExt, SnapType::ll);
+	}
+	inline Extent ProductHandler::tileExtent(cell_t tile) const
+	{
+		Extent whole = _sharedGetter->layout()->extentFromCell(tile);
+		const GridWindow& window = _sharedGetter->metricWindow();
+		return window.isWhole ? whole : cropExtent(whole, window.extent);
 	}
 
     template<class HANDLER>

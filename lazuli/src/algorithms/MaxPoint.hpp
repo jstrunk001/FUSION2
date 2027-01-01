@@ -24,6 +24,8 @@ namespace lazuli {
 
 		std::unique_ptr<CsmMaker> getCsmMaker(const Alignment& a) override;
 
+		Alignment makerAlignment(const Alignment& a) const override;
+
 		csm_t combineCells(csm_t a, csm_t b) override;
 
 		void describeInPdf(MetadataPdf& pdf, CsmParameterGetter* getter) override;

@@ -11,6 +11,8 @@ namespace lazuli {
 
 		virtual Raster<csm_t> postProcess(const Raster<csm_t>& csm);
 
+		rowcol_t lookDistance() const override { return _smoothLookDist; }
+
 		void describeInPdf(MetadataPdf& pdf, CsmParameterGetter* getter) override;
 
 	protected:

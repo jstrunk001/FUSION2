@@ -54,7 +54,9 @@ namespace lazuli {
 
 		const Extent& fullExtent() override;
 		const std::shared_ptr<Alignment> metricAlign() override;
+		const GridWindow& metricWindow() override;
 		const std::shared_ptr<Alignment> csmAlign() override;
+		const std::unordered_map<cell_t, Extent>& tileDataExtents() override;
 		const std::shared_ptr<Alignment> fineIntAlign() override;
 		std::shared_ptr<Raster<bool>> layout() override;
 		std::string layoutTileName(cell_t tile) override;
@@ -86,6 +88,8 @@ namespace lazuli {
 		const std::vector<std::unique_ptr<TaoSegmentAlgorithm>>& taoSegAlgorithms() override;
 
 
+		GridWindow topoWindow() override;
+		rowcol_t topoReach() override;
 		Raster<coord_t> bufferedElev(const Raster<coord_t>& unbufferedElev) override;
 		const std::vector<coord_t>& topoWindows() override;
 		const std::vector<std::string>& topoWindowNames() override;
@@ -148,6 +152,9 @@ namespace lazuli {
 
 		bool verboseLogging() override;
 
+		coord_t blockSize() override { return _blockSize; }
+		bool isBlockChild() override { return _blockWindowSpec.has_value(); }
+
 	private:
 
 		bool _debugRun = false;
@@ -155,6 +162,10 @@ namespace lazuli {
 		int _debugW = 5;
 		bool _checkUnitsMode = false;
 		bool _mapPreviewMode = false;
+		coord_t _blockSize = 0;
+		std::optional<std::array<rowcol_t, 4>> _blockWindowSpec;
+		GridWindow _metricWindow;
+		std::unordered_map<cell_t, Extent> _tileDataExtents;
 		LinearUnit _prevUnits;
 		LinearUnit _prevVertUnit{ linearUnitPresets::unknownLinear };
 		// Cat 22 followup: cached resolution of VertUnitsParameter against the

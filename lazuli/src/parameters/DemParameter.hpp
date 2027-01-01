@@ -4,6 +4,7 @@
 
 #include"Parameter.hpp"
 #include"..\algorithms\DemAlgorithm.hpp"
+#include"..\utils\GridWindow.hpp"
 
 namespace lazuli {
 
@@ -67,7 +68,7 @@ namespace lazuli {
 		//The output is a raster which matched the alignment of the input raster, with an extent at least as large as desired
 		//The values in the places where unbuffered has values will not be altered, but where unbuffered is NoData, the values will be filled in, where possible,
 		//using a bilinear extraction from the rasters provided by the user
-		Raster<coord_t> bufferElevation(const Raster<coord_t>& unbuffered, const Extent& desired);
+		Raster<coord_t> bufferElevation(const Raster<coord_t>& elev, const GridWindow& elevWindow, const Extent& desired);
 
 		//dependency injection for tests
         void setFileSystemWrapperForTests(std::unique_ptr<FileSystemWrapper>&& fsWrapper);

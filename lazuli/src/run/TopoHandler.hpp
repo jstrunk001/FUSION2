@@ -69,11 +69,17 @@ namespace lazuli {
 			Raster<coord_t> meanElev();
 
 		private:
+			GridWindow window; // the cells kept here, as a part of the full metric grid
 			Raster<ElevMergerRasterCell> cells;
 			TopoHandler::ParamGetter* getter;
 		};
 
 		std::unique_ptr<ElevMerger> merger;
+
+		// In a block run, the metrics are computed for the block and its surroundings. This
+		// returns the cells inside the block; in a whole run it returns r as it is.
+		template<class T>
+		Raster<T> _keepWindow(Raster<T>&& r) const;
 	};
 }
 
