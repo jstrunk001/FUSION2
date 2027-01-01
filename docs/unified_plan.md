@@ -64,6 +64,16 @@ Rasters are resampled at most once, before any derived value is computed. Slope,
 
 ## 6. Every FUSION2 tool through the Lazuli interface
 
+### Design approach
+
+The interface follows Lazuli's simplicity and functions. It does not have to keep Lazuli's underlying code.
+
+- **Keep what makes Lazuli easy:** a few plain tabs, sensible defaults, short help beside each setting, a map of the data and progress, and one start button. Less common settings stay under Advanced.
+- **Keep its functions:** each thing a user can do in Lazuli today is listed before work starts, and each is kept, improved, or dropped with a stated reason.
+- **Reuse Lazuli's code by default,** in particular the window, map, file pickers, coordinate system entry, unit handling, progress lists, and settings checks.
+- **Replace a part only when** FUSION2 has a simpler or better one, or when the part is tied to an engine feature that was not chosen (Section 8). For example, forms built from tool descriptions replace forms written by hand.
+- **Before any Lazuli code is removed,** it is checked for pieces worth moving: algorithms, checks, tests, and fixes for unusual files.
+
 ### What the user sees
 
 One **FUSION2 tools** area in Lazuli with three parts:
@@ -212,7 +222,7 @@ Each of the 15 tools holds its own copy of the same libraries: about 27 MB each 
 
 ### Rule
 
-For every job that both programs do, the two versions are tested on the same data, one is chosen, and the other is removed from the code. The result may combine them, for example Lazuli's reading order with FUSION2's reader. No feature ships in two versions, and there is no switch between them. Git history and the separate Lazuli repository keep the removed code.
+For every job that both programs do, the two versions are tested on the same data, one is chosen, and the other is removed from the code. The result may combine them, for example Lazuli's reading order with FUSION2's reader. Useful parts of the version not chosen, including its tests and its fixes for unusual data, are moved over before it is removed. No feature ships in two versions, and there is no switch between them. Git history and the separate Lazuli repository keep the removed code.
 
 Versions are judged in this order:
 
