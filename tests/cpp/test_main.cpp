@@ -20,6 +20,7 @@ int RunHeightRoundingTests();
 int RunCrsTests();
 int RunLasReprojectionTests();
 int RunCrsOptionsTests();
+int RunGeoPackageWriterTests();
 
 int main() {
     int failures = 0;
@@ -43,6 +44,7 @@ int main() {
     failures += RunCrsTests();
     failures += RunLasReprojectionTests();
     failures += RunCrsOptionsTests();
+    failures += RunGeoPackageWriterTests();
 
     if (failures == 0) {
         std::cout << "\nAll fusion_tests passed.\n";

@@ -131,6 +131,7 @@ add_library(fusion_core STATIC
     src/libfusion_core/CoordTransform.cpp
     src/libfusion_core/LasCrs.cpp
     src/libfusion_core/CrsOptions.cpp
+    src/libfusion_core/GeoPackageWriter.cpp
     deps/sqlite3_amalgamation/sqlite3.c
 )
 
@@ -140,6 +141,12 @@ set_source_files_properties(src/libfusion_core/HeightRounding.cpp PROPERTIES
     COMPILE_DEFINITIONS "FUSION2_VERSION=\"${PROJECT_VERSION}\""
 )
 
+# GDAL's GeoPackage driver runs on the one SQLite linked into each tool, and
+# that is this copy, not the toolchain's. It needs the spatial index (RTREE),
+# and it asks SQLite which table a result column came from (COLUMN_METADATA).
+set_source_files_properties(deps/sqlite3_amalgamation/sqlite3.c PROPERTIES
+    COMPILE_DEFINITIONS "SQLITE_ENABLE_RTREE;SQLITE_ENABLE_COLUMN_METADATA"
+)
 
 target_link_libraries(fusion_core PUBLIC GDAL::GDAL)
 
@@ -276,6 +283,7 @@ add_executable(fusion_tests
     tests/cpp/test_crs.cpp
     tests/cpp/test_las_reprojection.cpp
     tests/cpp/test_crs_options.cpp
+    tests/cpp/test_geopackage_writer.cpp
 )
 target_link_libraries(fusion_tests PRIVATE fusion_core)
 add_test(NAME fusion_tests COMMAND fusion_tests)

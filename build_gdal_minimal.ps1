@@ -1,6 +1,8 @@
 <#
 Builds a lightweight, minimal static build of GDAL tailored specifically for
-FUSION2 tools (GeoTIFF, Cloud Optimized GeoTIFF / COG, and VRT only).
+FUSION2 tools: GeoTIFF, Cloud Optimized GeoTIFF (COG), VRT, GeoPackage, and
+the vector formats GDAL always includes. GeoPackage needs GDAL's SQLite driver,
+so that one is on as well.
 
 Produces a static libgdal.a and associated CMake configuration in deps/gdal_minimal/
 with zero external DLL dependencies.
@@ -12,12 +14,18 @@ the compact output into deps/gdal_minimal/.
 Usage:
   .\build_gdal_minimal.ps1             # download + build + install minimal GDAL
   .\build_gdal_minimal.ps1 -Clean      # wipe existing build/install and re-build
+  .\build_gdal_minimal.ps1 -Jobs 12    # limit the number of compile jobs
+
+An install made before GeoPackage was added is rebuilt automatically: the
+script records the optional drivers it built in share\fusion_gdal_drivers.txt
+and rebuilds when that record is missing or differs.
 #>
 
 param(
     [string]$GdalVersion = "3.12.1"
   , [string]$InstallDir = ""
   , [switch]$Clean
+  , [int]$Jobs = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -87,7 +95,15 @@ $build_dir  = Join-Path $local_temp "build"
 # Check if already installed
 $installed_cmake = Join-Path $InstallDir "lib\cmake\gdal\GDALConfig.cmake"
 $installed_cmake64 = Join-Path $InstallDir "lib64\cmake\gdal\GDALConfig.cmake"
-if (-not $Clean -and ((Test-Path $installed_cmake) -or (Test-Path $installed_cmake64))) {
+$optional_drivers = "GTiff COG VRT SQLite GPKG"
+$driver_record = Join-Path $InstallDir "share\fusion_gdal_drivers.txt"
+$is_installed = (Test-Path $installed_cmake) -or (Test-Path $installed_cmake64)
+$has_drivers = (Test-Path $driver_record) -and ((Get-Content $driver_record -Raw).Trim() -eq $optional_drivers)
+if ($is_installed -and -not $has_drivers -and -not $Clean) {
+    Write-Host "The installed GDAL was built with a different driver list -- rebuilding it with: $optional_drivers"
+    $Clean = $true
+}
+if (-not $Clean -and $is_installed) {
     Write-Host "Minimal static GDAL is already installed at: $InstallDir"
     Write-Host "Pass -Clean to force a rebuild."
     Install-ProjDb -GdalInstallDir $InstallDir
@@ -160,6 +176,10 @@ $configure_args = @(
   , "-DGDAL_ENABLE_DRIVER_GTIFF=ON"
   , "-DGDAL_ENABLE_DRIVER_COG=ON"
   , "-DGDAL_ENABLE_DRIVER_VRT=ON"
+  # GeoPackage output for vector layers. The GPKG driver is built on GDAL's
+  # SQLite driver, and CMake refuses it unless both are on.
+  , "-DOGR_ENABLE_DRIVER_SQLITE=ON"
+  , "-DOGR_ENABLE_DRIVER_GPKG=ON"
   , "-DGDAL_USE_TIFF_INTERNAL=ON"
   , "-DGDAL_USE_GEOTIFF_INTERNAL=ON"
   , "-DGDAL_USE_ZLIB_INTERNAL=ON"
@@ -246,7 +266,9 @@ if ($LASTEXITCODE -ne 0) {
 
 # 5. Compile
 Write-Host "Compiling minimal static GDAL in parallel..."
-& cmake --build $build_dir --parallel
+$parallel_args = @("--parallel")
+if ($Jobs -gt 0) { $parallel_args += "$Jobs" }
+& cmake --build $build_dir @parallel_args
 if ($LASTEXITCODE -ne 0) {
     throw "Compilation of minimal GDAL failed."
 }
@@ -257,6 +279,10 @@ Write-Host "Installing minimal GDAL to $InstallDir..."
 if ($LASTEXITCODE -ne 0) {
     throw "Installation of minimal GDAL failed."
 }
+
+# Record which optional drivers this install holds (read at the top of this
+# script on the next run).
+Set-Content -Path $driver_record -Value $optional_drivers -Encoding ascii
 
 # 7. Vendor proj.db alongside the freshly built GDAL install (see
 # Install-ProjDb's definition above for why).

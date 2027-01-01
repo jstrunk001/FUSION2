@@ -8,6 +8,11 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+- The bundled GDAL now includes the GeoPackage and SQLite drivers, so tools can
+  write vector layers to GeoPackage (`include/fusion/vector/GeoPackageWriter.h`).
+  Each `.exe` grows by about 1.3 MB. `build_gdal_minimal.ps1` rebuilds an older
+  install by itself, and `-Jobs` limits its compile jobs.
+
 ## [0.0.8] - 2026-12-25
 
 - `gridmetrics` and `cloudmetrics` read inputs in different coordinate systems (CRS):
