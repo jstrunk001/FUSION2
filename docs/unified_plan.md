@@ -74,6 +74,37 @@ The interface follows Lazuli's simplicity and functions. It does not have to kee
 - **Replace a part only when** FUSION2 has a simpler or better one, or when the part is tied to an engine feature that was not chosen (Section 8). For example, forms built from tool descriptions replace forms written by hand.
 - **Before any Lazuli code is removed,** it is checked for pieces worth moving: algorithms, checks, tests, and fixes for unusual files.
 
+### Name, colors, and labels
+
+The interface is presented as part of FUSION2, with its own look. Lazuli's name, colors, and terms are phased out of what the user sees.
+
+- **Name:** the window title, icon, messages, reports, and output files say FUSION2. "Lazuli" stays only in the history and the license notices.
+- **Colors:** a light neutral background with a deep teal accent replaces the dark background with purple tabs. A dark version can be chosen. All colors are set in one file, so they are easy to change.
+- **Status colors** can be told apart by color-blind users, and none relies on color alone:
+
+| Status | Color |
+|---|---|
+| Waiting | Gray outline |
+| Running | Amber |
+| Done | Blue |
+| No data | Light gray with hatching |
+| Failed | Red-orange with a cross |
+
+- **Labels** use everyday terms, the same ones in the interface, help, reports, and output names:
+
+| Now | New |
+|---|---|
+| Las Files | Point data |
+| Ground Model | Ground |
+| Canopy Surface Model, CSM | Canopy surface |
+| Tree ID, TAO | Trees, tree tops, crowns |
+| Topography | Terrain |
+| Fine-Scale Intensity | Intensity image |
+| QA Report | Data quality |
+| Messages with codes such as "Cat8H:" | The same message without the code |
+
+- **Required notices stay.** Code from Lapis and Lazuli keeps its copyright and license text in the source files, in `NOTICE.md`, and in an About window. The license requires this, and it does not allow the University of Washington's name to be used to promote the program.
+
 ### What the user sees
 
 One **FUSION2 tools** area in Lazuli with three parts:
@@ -135,6 +166,7 @@ The current tabs keep working with Lazuli's own engine. Each Lazuli product gain
 |---|---|---|
 | U7 Tool descriptions | Typed options in `ArgumentParser`, `/describe`, unknown-option errors, `/settings`, `/progress`, all tools | F1, F2, U1 to U4, and U11 merged |
 | U8 Form builder and single-tool runs | Read descriptions, draw forms, check input, run, show messages and results | U7 format; L2 process control |
+| U15 New look and labels | Colors in one file, name, icon, labels, messages, and report text; sample screens for approval before the full change | L1 and L2 merged; before U8 |
 | U9 Full pipeline editor | Every stage and option, one-stage values, saved chains, ready-made chains | U7, L2 |
 | U10 Runs list, map layers, product presets | History, output display, **Run with FUSION2** | U8, U9, U6 comparisons |
 
@@ -255,6 +287,7 @@ A difference in results is explained before speed is considered.
 | Canopy surface and gap filling | `canopymodel` | Surface and fill algorithms | Open | Surface differences by point density |
 | Tree tops and crowns | `canopymaxima`, `treeseg` | Two segmentation methods | Open | Same surface: counts, heights, crown areas, tile edges. Distinct methods, such as two segmentation algorithms, both stay as choices |
 | Terrain products | `topometrics` | Topography products | FUSION2 after U1 | Agreement and time |
+| Canopy surface summaries | `canopystats` (U1) | Canopy surface metrics; rumple is wrong unless cells are about 1.4 units wide | FUSION2 | Agreement after the rumple fix |
 | Area-of-interest masks | Polygons in two tools | Buffer, holes, invert, clip | Lazuli | Agreement with GIS clipping |
 | Settings files | Command line | `.ini` files | One format for both | Round trip between interface and command line |
 | Logs and run report | Console text, metadata files | PDF report, warnings list | Combine | Review |
