@@ -26,6 +26,8 @@ Every tool that reads point clouds (`gridmetrics`, `cloudmetrics`, `canopymodel`
 - A file is **damaged** when it opens but fewer points can be read than its header states, as in a file whose download was cut short. Points that can be read are used.
 - A file is **unreadable** when it cannot be opened, or its coordinates cannot be converted to the output system. It is skipped, and the other files are still processed.
 - Either kind is named on the console with the points expected and read. The outputs are written, and are incomplete where those files lie.
+- A LAS 1.4 file may store its coordinate system after the points. If that part is missing or lies outside the file, the file is damaged. Its points are still read, except when they must be converted to another system: then the file is unreadable unless `/incrs` gives its system. Tools that merge several files into one stream (all but folder mode in `gridmetrics`) stop with exit code 1 in that case.
+- A file that declares no coordinate system, in a run that converts coordinates, is read as already in the output system and is named in a warning (the first ten files; `input_files.csv` lists all). Give `/incrs` if that is wrong. This is not damage.
 - Points left out because a filter dropped them or because their coordinates could not be converted are not damage. Neither is reading only the part of a COPC file that a run needs.
 - `/strictinput`: Accepted by all of these tools. Stop at once with exit code 1 at the first damaged or unreadable file. Outputs already written stay where they are.
 

@@ -27,6 +27,13 @@ README's "Distributing built tools" section.
   cannot be written.
 - GeoTIFFs over 2 GB before compression are written as BigTIFF, in every tool
   and in merged mosaics. A compressed file over 4 GB failed before.
+- A coordinate system stored after the points (an extended record, allowed in
+  LAS 1.4) is read. Before, such a file was treated as declaring none, and
+  `/outcrs` left its points where they were. A file whose extended records lie
+  outside the file is reported as damaged, and is not converted unless `/incrs`
+  gives its system.
+- With `/outcrs`, each file that declares no coordinate system is named (the
+  first ten on the console, all in `input_files.csv`).
 - `gridmetrics /cog` writes cloud-optimized GeoTIFFs.
 
 ## [0.0.8] - 2026-12-25

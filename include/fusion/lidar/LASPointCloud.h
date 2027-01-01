@@ -56,9 +56,13 @@ struct LASHeaderInfo {
     std::string systemID;
     std::string generatingSoftware;
     // OGC WKT coordinate system string, read from the "LASF_Projection"
-    // VLR (record ID 2112) when present -- empty if the file carries no WKT
-    // VLR (e.g. an older file using GeoTIFF keys instead).
+    // VLR (record ID 2112), or from the extended VLR of the same name that
+    // LAS 1.4 allows after the points -- empty if the file carries no WKT
+    // (e.g. an older file using GeoTIFF keys instead).
     std::string projectionWKT;
+    // Why the extended VLRs could not be searched for the WKT (they lie
+    // outside the file, as when it was cut off). Empty when nothing is wrong.
+    std::string projectionProblem;
     // The header's global encoding bit field. Bit 0 says whether GPS time
     // is adjusted standard GPS time (1) or GPS week time (0); bit 4 says the
     // coordinate system is stored as WKT. Readers such as lidR/rlas ignore
@@ -143,7 +147,7 @@ public:
         uint64_t pointsRead{0};     // points decoded from the file
         bool isFinished{false};     // the pass reached the end, or a point that could not be read
         bool isPartial{false};      // only the chunks covering an extent were asked for
-        bool isDamaged{false};      // a point that should be there could not be read
+        bool isDamaged{false};      // a point, or the record that may hold the CRS, could not be read
         std::string message;        // the reason, when isDamaged
     };
     ReadSummary GetReadSummary() const;
@@ -157,8 +161,10 @@ public:
     // and before reading. The file's own CRS is spec.sourceOverride when
     // given, else what its header declares (see fusion/crs/LasCrs.h). A file
     // that declares nothing is read as already being in the target CRS; that
-    // is not a failure, and message then says so. Returns false, with message
-    // saying why, when a conversion is needed and PROJ cannot build one.
+    // is not a failure, and message then says so, and InputFileLog names the
+    // file. Returns false, with message saying why, when a conversion is
+    // needed and PROJ cannot build one, and when the file is damaged where
+    // its CRS may be stored (LASHeaderInfo::projectionProblem).
     // After a successful call GetHeader() describes the converted file (see
     // LASHeaderInfo::isReprojected). Points are converted in blocks as they
     // are read, so a file that needs no conversion costs nothing extra.

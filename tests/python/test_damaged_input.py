@@ -84,6 +84,33 @@ def write_copc(source, target, chunk_size=50000):
     return chunk_count
 
 
+def write_las14(target, wkt, start_shift=0):
+    """Write a small LAS 1.4 file whose WKT is only in an extended record after the points.
+
+    start_shift moves the position the header gives for that record; wkt=None writes no record.
+    """
+    count = 20000
+    random_source = np.random.default_rng(3)
+    points = np.zeros(count, dtype=np.dtype([("xyz", "<i4", 3), ("intensity", "<u2"), ("returns", "u1"), ("flags", "u1"),
+                                             ("rest", "V4"), ("source", "<u2"), ("time", "<f8")]))
+    points["xyz"] = random_source.integers(0, 20000, (count, 3))
+    points["returns"] = 0x11
+    header = bytearray(375)
+    header[0:4] = b"LASF"
+    struct.pack_into("<H", header, 6, 16)
+    header[24:26] = bytes([1, 4])
+    struct.pack_into("<HIIBH", header, 94, 375, 375, 0, 6, 30)
+    struct.pack_into("<6d", header, 131, 0.01, 0.01, 0.01, 500000.0, 4500000.0, 0.0)
+    struct.pack_into("<6d", header, 179, 500200.0, 500000.0, 4500200.0, 4500000.0, 200.0, 0.0)
+    struct.pack_into("<Q", header, 247, count)
+    record = b""
+    if wkt is not None:
+        text = wkt.encode() + b"\0"
+        record = struct.pack("<H16sHQ32s", 0, b"LASF_Projection", 2112, len(text), b"") + text
+        struct.pack_into("<QI", header, 235, 375 + 30 * count + start_shift, 1)
+    Path(target).write_bytes(bytes(header) + points.tobytes() + record)
+
+
 def read_bands(path):
     with rasterio.open(path) as src:
         return src.read(), src.descriptions, src.transform, src.crs
@@ -293,7 +320,41 @@ def main():
             check(layout == "COG" and same_raster(plain_dir / name, cog_dir / name), f"{mode} {name}: COG, same cells")
         check(not list(cog_dir.glob("*.partial")), f"{mode}: no temporary files left")
 
-    # 9. undamaged input against the reference release
+    # 9. a coordinate system stored after the points (LAS 1.4)
+    print("Coordinate system after the points")
+    utm_wkt = rasterio.crs.CRS.from_epsg(26910).to_wkt()
+    crs_cases = {"found": (utm_wkt, 0), "outside": (utm_wkt, 10**9), "none": (None, 0)}
+    to_albers = ["/outcrs:EPSG:5070"]
+    for name, (wkt, start_shift) in crs_cases.items():
+        source = work / f"crs_{name}"
+        source.mkdir(exist_ok=True)
+        write_las14(source / "a.las", wkt, start_shift)
+    for mode, mode_options in modes.items():
+        out_dir = work / f"crs_out_{mode}"
+        code, _ = run(gridmetrics, work / "crs_found", f"/outdir:{out_dir / 'found'}", *options, *mode_options, *to_albers)
+        row = read_input_csv(out_dir / "found")[1]["a.las"]
+        check(code == 0 and row["status"] == "ok" and float(row["min_x"]) < -1000000,
+              f"{mode}: exit code {code}, converted, min_x {row['min_x']}")
+        code, text = run(gridmetrics, work / "crs_outside", f"/outdir:{out_dir / 'outside'}", *options, *mode_options,
+                         *to_albers)
+        check(code != 0 and "a.las" in text and "/incrs" in text, f"{mode}, record outside the file: exit code {code}, named")
+        code, text = run(gridmetrics, work / "crs_outside", f"/outdir:{out_dir / 'given'}", *options, *mode_options,
+                         *to_albers, "/incrs:EPSG:26910")
+        row = read_input_csv(out_dir / "given")[1]["a.las"]
+        check(code == 2 and row["status"] == "damaged" and row["points_read"] == "20000",
+              f"{mode}, record outside the file and /incrs: exit code {code}, {row['status']}, read {row['points_read']}")
+        code, text = run(gridmetrics, work / "crs_none", f"/outdir:{out_dir / 'none'}", *options, *mode_options, *to_albers)
+        row = read_input_csv(out_dir / "none")[1]["a.las"]
+        check(code == 0 and "a.las declares no usable" in text and "no usable" in row["message"],
+              f"{mode}, no coordinate system: exit code {code}, named")
+    out_dir = work / "crs_single"
+    code, _ = run(gridmetrics, work / "crs_found" / "a.las", f"/outdir:{out_dir / 'found'}", *options)
+    with rasterio.open(next((out_dir / "found").glob("*.tif"))) as src:
+        check(code == 0 and src.crs.to_epsg() == 26910, f"one file: exit code {code}, raster in {src.crs.to_string()[:20]}")
+    code, text = run(gridmetrics, work / "crs_outside" / "a.las", f"/outdir:{out_dir / 'outside'}", *options, *to_albers)
+    check(code == 1 and "a.las" in text and "/incrs" in text, f"one file, record outside the file: exit code {code}, named")
+
+    # 10. undamaged input against the reference release
     print("Against the reference release")
     if reference is None:
         print("  SKIPPED: no reference release was given")

@@ -42,7 +42,9 @@ std::string CsvRow(const InputFileRecord& record) {
     }
     std::string message = record.message;
     bool isOk = record.status == InputFileStatus::Ok;
-    if (isOk && message.empty() && !record.isReadAttempted) {
+    if (isOk && message.empty() && !record.note.empty()) {
+        message = record.note;
+    } else if (isOk && message.empty() && !record.isReadAttempted) {
         message = "only the header was read";
     } else if (isOk && message.empty() && record.isPartialRead) {
         message = "only the part needed was read";
@@ -56,9 +58,12 @@ std::string DescribeProblem(const InputFileRecord& record) {
     std::ostringstream text;
     text << record.path.string() << ": ";
     if (record.status == InputFileStatus::Damaged) {
-        text << "damaged, read " << record.pointsRead << " of " << record.pointsExpected << " points";
+        text << "damaged";
     } else {
         text << "could not be read";
+    }
+    if (record.status == InputFileStatus::Damaged && record.isReadAttempted) {
+        text << ", read " << record.pointsRead << " of " << record.pointsExpected << " points";
     }
     if (!record.message.empty()) {
         text << " (" << record.message << ")";
@@ -94,6 +99,7 @@ void InputFileLog::Report(const InputFileRecord& record) {
     bool isNew = (found == m_entries.end());
     Entry& entry = m_entries[record.path];
     InputFileRecord& known = entry.record;
+    bool isFirstNote = !record.note.empty() && (isNew || known.note.empty());
     bool isFirstProblem = record.status != InputFileStatus::Ok && (isNew || known.status == InputFileStatus::Ok);
 
     // 1. combine with what is already known: the worst status wins, then a
@@ -126,7 +132,21 @@ void InputFileLog::Report(const InputFileRecord& record) {
         }
     }
 
-    // 3. say so once, and stop here when /strictinput was given. _Exit ends
+    // 3. keep a note, and name its file once. A folder can hold thousands of
+    //    such files, so only the first ten are named here; all are in the CSV.
+    if (isFirstNote) {
+        known.note = record.note;
+        entry.isChanged = true;
+        ++m_noteCount;
+        constexpr size_t kMaxNamed = 10;
+        if (m_noteCount <= kMaxNamed) {
+            std::cerr << "Warning: input file " << known.path.string() << " " << known.note << "\n";
+        } else if (m_noteCount == kMaxNamed + 1) {
+            std::cerr << "Warning: more input files have the same note and are not named here.\n";
+        }
+    }
+
+    // 4. say so once, and stop here when /strictinput was given. _Exit ends
     //    the process without waiting for other threads that are still working.
     if (isFirstProblem) {
         std::cerr << (m_isStrict ? "Error: " : "Warning: ") << "input file " << DescribeProblem(known) << "\n";
@@ -267,6 +287,7 @@ void InputFileLog::Clear() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_entries.clear();
     m_isStrict = false;
+    m_noteCount = 0;
 }
 
 } // namespace fusion::lidar

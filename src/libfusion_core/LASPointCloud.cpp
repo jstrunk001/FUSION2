@@ -47,6 +47,9 @@ public:
     bool isReadFailed{false};  // the sequential pass cannot go on
     std::string failMessage;
 
+    // Set when a conversion was asked for and the file declares no CRS.
+    std::string note;
+
     // The reason LASzip gave for its last failure.
     std::string LastError() const {
         laszip_CHAR* err = nullptr;
@@ -60,6 +63,8 @@ public:
     void StartPass(uint64_t pointsExpected) {
         summary = ReadSummary();
         summary.pointsExpected = pointsExpected;
+        summary.isDamaged = !nativeHeader.projectionProblem.empty();
+        summary.message = nativeHeader.projectionProblem;
         isPassEnded = false;
         isReadFailed = false;
         failMessage.clear();
@@ -76,6 +81,7 @@ public:
 
     void ResetReprojection() {
         sourceCrs = fusion::crs::CoordRef();
+        note.clear();
         transform = nullptr;
         block.clear();
         blockNext = 0;
@@ -149,7 +155,17 @@ void LASReader::ReportToLog() const {
     record.maxX = m_header.maxX;
     record.maxY = m_header.maxY;
     record.message = summary.message;
+    record.note = m_impl->note;
     InputFileLog::Instance().Report(record);
+}
+
+// Adds what is wrong with the extended VLRs, if anything, to a finished pass.
+static void AddProjectionProblem(const LASHeaderInfo& header, LASReader::ReadSummary& summary) {
+    if (header.projectionProblem.empty()) {
+        return;
+    }
+    summary.isDamaged = true;
+    summary.message += (summary.message.empty() ? "" : "; ") + header.projectionProblem;
 }
 
 // Ends a sequential pass, at the last point or at a failed read. Kept out of
@@ -164,6 +180,7 @@ void LASReader::EndPass() {
     summary.isFinished = true;
     summary.isDamaged = m_impl->isReadFailed;
     summary.message = m_impl->failMessage;
+    AddProjectionProblem(m_header, summary);
     m_impl->summary = summary;
     m_impl->isPassEnded = true;
     ReportToLog();
@@ -175,6 +192,70 @@ LASReader::ReadSummary LASReader::GetReadSummary() const {
         summary.pointsRead = m_impl->currentPointIndex;
     }
     return summary;
+}
+
+// Looks for the coordinate system WKT ("LASF_Projection", record ID 2112) in
+// the extended VLRs, which LAS 1.4 stores after the points. Each has a 60-byte
+// header: 2 reserved bytes, a 16-byte user ID, a 2-byte record ID, an 8-byte
+// data length, and a 32-byte description. Every position is checked against
+// the file's size before it is used, and problem says what does not fit.
+static std::string ReadExtendedWkt(const std::filesystem::path& filePath, uint64_t firstRecord, uint32_t recordCount,
+                                   std::string& problem) {
+    constexpr uint64_t kRecordHeaderBytes = 60;
+    constexpr uint64_t kMaxWktBytes = 16u * 1024u * 1024u;
+
+    // 1. the records must start after the 375-byte LAS 1.4 header and inside the file
+    std::error_code sizeError;
+    uint64_t fileSize = std::filesystem::file_size(filePath, sizeError);
+    std::ifstream in(filePath, std::ios::binary);
+    if (sizeError || !in.is_open()) {
+        problem = "the extended records after the points could not be read";
+        return std::string();
+    }
+
+    // 2. step from record to record until the WKT is found
+    uint64_t position = firstRecord;
+    for (uint32_t record_i = 0; record_i < recordCount; ++record_i) {
+        std::string place = "extended record " + std::to_string(record_i + 1) + " of " + std::to_string(recordCount)
+                            + ", which may hold the coordinate system,";
+        if (position < 375 || position > fileSize || fileSize - position < kRecordHeaderBytes) {
+            problem = place + " lies outside the file (byte " + std::to_string(position) + " of "
+                      + std::to_string(fileSize) + ")";
+            return std::string();
+        }
+        char recordHeader[kRecordHeaderBytes];
+        in.seekg(static_cast<std::streamoff>(position));
+        in.read(recordHeader, sizeof(recordHeader));
+        if (!in.good()) {
+            problem = place + " could not be read";
+            return std::string();
+        }
+        uint16_t recordID = 0;
+        uint64_t dataLength = 0;
+        std::memcpy(&recordID, recordHeader + 18, sizeof(recordID));
+        std::memcpy(&dataLength, recordHeader + 20, sizeof(dataLength));
+        uint64_t dataStart = position + kRecordHeaderBytes;
+        if (dataLength > fileSize - dataStart) {
+            problem = place + " runs past the end of the file";
+            return std::string();
+        }
+        if (recordID == 2112 && std::strncmp(recordHeader + 2, "LASF_Projection", 16) == 0) {
+            if (dataLength > kMaxWktBytes) {
+                problem = place + " is too long to be a coordinate system";
+                return std::string();
+            }
+            std::string wkt(static_cast<size_t>(dataLength), '\0');
+            in.read(wkt.data(), static_cast<std::streamsize>(dataLength));
+            if (!in.good()) {
+                problem = place + " could not be read";
+                return std::string();
+            }
+            wkt.resize(strnlen(wkt.c_str(), wkt.size()));
+            return wkt;
+        }
+        position = dataStart + dataLength;
+    }
+    return std::string();
 }
 
 bool LASReader::Open(const std::filesystem::path& filePath) {
@@ -258,6 +339,14 @@ bool LASReader::Open(const std::filesystem::path& filePath) {
             raw.data.assign(vlr.data, vlr.data + vlr.record_length_after_header);
             m_header.geoKeyVLRs.push_back(std::move(raw));
         }
+    }
+
+    // LAS 1.4 also allows the WKT in an extended VLR after the points.
+    m_header.projectionProblem.clear();
+    if (m_header.projectionWKT.empty() && h.version_minor >= 4 && h.number_of_extended_variable_length_records > 0) {
+        m_header.projectionWKT = ReadExtendedWkt(filePath, h.start_of_first_extended_variable_length_record,
+                                                 h.number_of_extended_variable_length_records,
+                                                 m_header.projectionProblem);
     }
 
     m_impl->currentPointIndex = 0;
@@ -441,11 +530,20 @@ bool LASReader::SetReprojection(const Reprojection& spec, std::string& message) 
     if (source.IsEmpty()) {
         std::string problem;
         source = fusion::crs::CrsFromLasHeader(m_impl->nativeHeader, problem);
+        if (source.IsEmpty() && !m_impl->nativeHeader.projectionProblem.empty()) {
+            // the file may declare a CRS that the damage hides, so its
+            // coordinates cannot be taken as anything
+            message = "its coordinate system is unknown because " + m_impl->nativeHeader.projectionProblem
+                      + "; give /incrs to say what it is";
+            return false;
+        }
         if (source.IsEmpty()) {
             message = "declares no usable coordinate system, so its coordinates are taken as already in the output CRS";
             if (!problem.empty()) {
                 message += " (" + problem + ")";
             }
+            m_impl->note = message;
+            ReportToLog(); // names the file
             return true;
         }
     }
@@ -596,6 +694,7 @@ void LASReader::ReadPointsInExtent(double minX, double minY, double maxX, double
                 summary.message = std::to_string(pointsDecoded) + " of the " + std::to_string(pointsWanted)
                                   + " points needed could be read: " + readError;
             }
+            AddProjectionProblem(m_header, summary);
 
             // Leave the reader positioned at a defined, reusable state for any
             // caller that follows with a plain ReadNextPoint() loop.

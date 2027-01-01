@@ -34,6 +34,7 @@ struct InputFileRecord {
     double maxX{0.0};
     double maxY{0.0};
     std::string message;
+    std::string note;            // something to know about a file that is not a problem (it declares no CRS)
 };
 
 // The condition of every input point file this program has opened. LASReader
@@ -58,7 +59,8 @@ public:
 
     // Adds what was learned about a file. A file reported more than once (two
     // passes, or several tiles) keeps its worst status. The first report of a
-    // problem prints one warning line.
+    // problem prints one warning line, and so does the first note, for up to
+    // ten files.
     void Report(const InputFileRecord& record);
 
     // True when the file has been reported unreadable.
@@ -99,6 +101,7 @@ private:
     mutable std::mutex m_mutex;
     std::map<std::filesystem::path, Entry> m_entries;
     bool m_isStrict{false};
+    size_t m_noteCount{0}; // files with a note
 };
 
 } // namespace fusion::lidar

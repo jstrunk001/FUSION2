@@ -3,13 +3,16 @@
 #include "fusion/cli/CrsOptions.h"
 #include "fusion/crs/CoordTransform.h"
 #include "fusion/crs/LasCrs.h"
+#include "fusion/lidar/InputFileLog.h"
 #include "fusion/lidar/LASPointCloud.h"
 #include "fusion/lidar/MergedPointCloudReader.h"
 #include "test_assert.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -53,13 +56,13 @@ std::vector<PointRecord> MakePoints(size_t count, double baseX, double baseY) {
     return points;
 }
 
-// Writes the points to a LAS 1.2 file (format 1) with the given CRS records.
+// Writes the points to a LAS 1.2 file (format 1), or LAS 1.4 (format 6), with the given CRS records.
 bool WriteLas(const std::filesystem::path& path, const std::vector<PointRecord>& points,
-              const std::string& wkt, const std::vector<LASHeaderInfo::RawVLR>& geoKeys) {
+              const std::string& wkt, const std::vector<LASHeaderInfo::RawVLR>& geoKeys, bool isLas14 = false) {
     LASHeaderInfo header;
-    header.pointFormat = 1;
+    header.pointFormat = isLas14 ? 6 : 1;
     header.versionMajor = 1;
-    header.versionMinor = 2;
+    header.versionMinor = isLas14 ? 4 : 2;
     header.xScaleFactor = header.yScaleFactor = header.zScaleFactor = 0.001;
     header.xOffset = std::floor(points.front().x);
     header.yOffset = std::floor(points.front().y);
@@ -110,6 +113,31 @@ LASHeaderInfo::RawVLR MakeGeoKeys(const std::vector<std::pair<uint16_t, uint16_t
         record.data.push_back(static_cast<uint8_t>(word >> 8));
     }
     return record;
+}
+
+// Adds extended records after the points of a LAS 1.4 file: one unrelated
+// record, then the WKT. startShift moves the position the header gives for
+// them, and lengthShift changes the length the WKT's record states.
+void AppendExtendedWkt(const std::filesystem::path& path, const std::string& wkt, int64_t startShift, int64_t lengthShift) {
+    uint64_t start = std::filesystem::file_size(path);
+    auto makeRecord = [](const std::string& userID, uint16_t recordID, const std::string& data, int64_t shift) {
+        std::string bytes(60, '\0');
+        uint64_t length = data.size() + shift;
+        std::memcpy(&bytes[2], userID.data(), userID.size());
+        std::memcpy(&bytes[18], &recordID, sizeof(recordID));
+        std::memcpy(&bytes[20], &length, sizeof(length));
+        return bytes + data;
+    };
+    std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+    file.seekp(0, std::ios::end);
+    std::string records = makeRecord("other", 2112, "not a coordinate system", 0)
+                          + makeRecord("LASF_Projection", 2112, wkt + '\0', lengthShift);
+    file.write(records.data(), static_cast<std::streamsize>(records.size()));
+    uint64_t statedStart = start + startShift;
+    uint32_t count = 2;
+    file.seekp(235);
+    file.write(reinterpret_cast<const char*>(&statedStart), sizeof(statedStart));
+    file.write(reinterpret_cast<const char*>(&count), sizeof(count));
 }
 
 bool Near(double a, double b, double tolerance) {
@@ -298,6 +326,68 @@ int RunLasReprojectionTests() {
         CHECK(reader.SetReprojection(spec, message) && message.empty() && reader.IsReprojecting(), failures);
         CHECK(reader.ReadNextPoint(first), failures);
         CHECK(first.x < -122.0 && first.x > -125.0, failures);
+    }
+
+    // 7b. WKT stored only in an extended record after the points (LAS 1.4)
+    for (const std::string extension : { ".las", ".laz" }) {
+        using fusion::lidar::InputFileLog;
+        using fusion::lidar::InputFileStatus;
+        InputFileLog::Instance().Clear();
+        Reprojection spec;
+        spec.target = utm11;
+        std::string message;
+        PointRecord first;
+
+        // the record is found, and the points are converted
+        std::filesystem::path wholeFile = ScratchPath("evlr" + extension);
+        CHECK(WriteLas(wholeFile, sourcePoints, "", {}, true), failures);
+        AppendExtendedWkt(wholeFile, utm10.WKT(), 0, 0);
+        LASReader reader;
+        CHECK(reader.Open(wholeFile), failures);
+        CHECK(reader.GetHeader().projectionWKT == utm10.WKT(), failures);
+        CHECK(reader.SetReprojection(spec, message) && message.empty() && reader.IsReprojecting(), failures);
+        CHECK(ReadAll(reader).size() == sourcePoints.size(), failures);
+        CHECK(!reader.GetReadSummary().isDamaged && InputFileLog::Instance().ProblemCount() == 0, failures);
+
+        // records said to start outside the file, or longer than the file, or
+        // at a wrapped-around position: named as damaged, every point still
+        // read, and no conversion without /incrs
+        struct BadRecord { std::string name; int64_t startShift; int64_t lengthShift; };
+        const std::vector<BadRecord> badRecords = { { "past_end", 1000000000, 0 }, { "long", 0, 1000000000 },
+                                                    { "huge_start", -static_cast<int64_t>(1) << 62, 0 },
+                                                    { "huge_length", 0, -100000000 } };
+        for (const BadRecord& bad : badRecords) {
+            std::filesystem::path badFile = ScratchPath("evlr_" + bad.name + extension);
+            CHECK(WriteLas(badFile, sourcePoints, "", {}, true), failures);
+            AppendExtendedWkt(badFile, utm10.WKT(), bad.startShift, bad.lengthShift);
+            LASReader badReader;
+            CHECK(badReader.Open(badFile), failures);
+            CHECK(badReader.GetHeader().projectionWKT.empty(), failures);
+            CHECK(!badReader.GetHeader().projectionProblem.empty(), failures);
+            CHECK(ReadAll(badReader).size() == sourcePoints.size(), failures);
+            CHECK(badReader.GetReadSummary().isDamaged, failures);
+            CHECK(!badReader.SetReprojection(spec, message) && message.find("/incrs") != std::string::npos, failures);
+            Reprojection withSource = spec;
+            withSource.sourceOverride = utm10;
+            CHECK(badReader.SetReprojection(withSource, message) && badReader.IsReprojecting(), failures);
+            CHECK(badReader.ReadNextPoint(first), failures);
+        }
+        CHECK(InputFileLog::Instance().ProblemCount() == badRecords.size(), failures);
+        for (const auto& record : InputFileLog::Instance().Files()) {
+            if (record.path != wholeFile) {
+                CHECK(record.status == InputFileStatus::Damaged && record.pointsRead == sourcePoints.size(), failures);
+            }
+        }
+
+        // a file that declares nothing is named with a note, and is not a problem
+        InputFileLog::Instance().Clear();
+        std::filesystem::path bareFile = ScratchPath("evlr_none" + extension);
+        CHECK(WriteLas(bareFile, sourcePoints, "", {}, true), failures);
+        LASReader bareReader;
+        CHECK(bareReader.Open(bareFile) && bareReader.SetReprojection(spec, message), failures);
+        CHECK(InputFileLog::Instance().Files().size() == 1 && !InputFileLog::Instance().Files()[0].note.empty(), failures);
+        CHECK(InputFileLog::Instance().ProblemCount() == 0, failures);
+        InputFileLog::Instance().Clear();
     }
 
     // 8. heights: converted by default, left alone with convertHeights = false
