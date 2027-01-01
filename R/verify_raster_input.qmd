@@ -1,0 +1,425 @@
+---
+title: "Verify Lazuli raster input against FUSION2 gridmetrics, tile seams, and CSM"
+format: html
+---
+
+This script verifies Lazuli's `raster-input=` mode against four criteria:
+
+1. Band-by-band agreement with FUSION2 `gridmetrics` on a single 1 m CHM raster
+   (within `1e-4` in every cell, with matching NoData masks), and confirmation
+   that `int_metrics.tif` and `FirstReturns/` are skipped.
+2. Tile-seam invariance when that CHM raster is split into a 2 x 2 folder of
+   tiles whose edges fall directly on 20 m output cell edges (ISSUE-015 case).
+3. Canopy model identity (`smooth=1`, `no-csm-fill=`): Lazuli's output CSM equals
+   the input CHM cell for cell, and tree tops (TAOs) are produced from it.
+4. Surface model + ground subtraction (`raster-input=` + `dem=`): matches
+   FUSION2 `gridmetrics /ground:` on the same DSM raster within `1e-4`.
+
+Not rendered; run chunk by chunk or extract and execute with `Rscript`.
+
+# Step 1: Set paths and shared settings
+
+```{r, settings, eval=T}
+
+    # 1. load packages
+        library(data.table)
+        library(terra)
+
+    # 2. executables and input data
+        #    Set LAZULI_EXE to Lazuli.exe, FUSION2_BIN to the folder holding the FUSION2 programs,
+        #    and LAZULI_TEST_LAS_TILE and LAZULI_TEST_DEM_TILE to a LAS tile and its ground model.
+        exe_lazuli = Sys.getenv("LAZULI_EXE")
+        exe_f2_canopy = file.path(Sys.getenv("FUSION2_BIN"), "canopymodel.exe")
+        exe_f2_gridmetrics = file.path(Sys.getenv("FUSION2_BIN"), "gridmetrics.exe")
+
+        path_laz = Sys.getenv("LAZULI_TEST_LAS_TILE")
+        path_dtm = Sys.getenv("LAZULI_TEST_DEM_TILE")
+        if(!all(file.exists(c(exe_lazuli, exe_f2_canopy, exe_f2_gridmetrics, path_laz, path_dtm)))){
+            stop("Set LAZULI_EXE, FUSION2_BIN, LAZULI_TEST_LAS_TILE, and LAZULI_TEST_DEM_TILE to existing files.")
+        }
+
+    # 3. output folder, outside the repository (set LAZULI_CHECK_DIR to choose it)
+        dir_check = Sys.getenv("LAZULI_CHECK_DIR", file.path(tempdir(), "lazuli_raster_input_check"))
+        dir.create(dir_check, recursive = TRUE, showWarnings = FALSE)
+
+        path_chm = file.path(dir_check, "chm_1m.tif")
+        path_dsm = file.path(dir_check, "dsm_1m.tif")
+        dir_tiles_2x2 = file.path(dir_check, "tiles_2x2")
+
+    # 4. shared grid and metric settings (meters)
+        cell_size = 20
+        canopy_ht = 2
+        strata_breaks = c(0.5, 2, 5, 10, 20, 30)
+        n_threads = 16
+        max_allowed_diff = 1e-4
+
+    # Validation 1 (STOP). confirm executables and inputs exist
+        required_paths = c(exe_lazuli, exe_f2_canopy, exe_f2_gridmetrics, path_laz, path_dtm)
+        if (!all(file.exists(required_paths))) {
+            stop("Missing required file(s): ", paste(required_paths[!file.exists(required_paths)], collapse = ", "))
+        }
+
+```
+
+# Step 2: Helpers
+
+```{r, helpers, eval=T}
+
+    # 1. Windows path formatting
+    fn_win_path = function(path) {
+        normalizePath(path, winslash = "\\", mustWork = FALSE)
+    }
+
+    # 2. run a program and stop on non-zero exit
+    fn_run_program = function(exe, args, path_log) {
+        status = system2(exe, args, stdout = path_log, stderr = path_log)
+        if (status != 0) {
+            stop("Command failed (exit ", status, "): ", exe, " ", paste(args, collapse = " "), "\nSee: ", path_log)
+        }
+        invisible(status)
+    }
+
+    # 3. read one or more multiband GeoTIFFs into a long data.table (x, y, band, value)
+    fn_read_bands = function(paths_tif) {
+        parts = vector("list", length(paths_tif))
+        for (i in seq_along(paths_tif)) {
+            r = terra::rast(paths_tif[i])
+            dt = as.data.table(terra::as.data.frame(r, xy = TRUE, na.rm = FALSE))
+            parts[[i]] = melt(dt, id.vars = c("x", "y"),
+                              variable.name = "band", value.name = "value",
+                              variable.factor = FALSE)
+        }
+        rbindlist(parts)
+    }
+
+    # 4. compare two band tables cell-by-cell on overlapping bands
+    fn_compare_band_tables = function(dt_a, dt_b, label_a, label_b, tol = 1e-4) {
+        common_bands = intersect(unique(dt_a$band), unique(dt_b$band))
+        if (length(common_bands) == 0) {
+            stop("No overlapping band names between ", label_a, " and ", label_b)
+        }
+        a = dt_a[band %in% common_bands]
+        b = dt_b[band %in% common_bands]
+        a[, x_key := round(x, 3)]
+        a[, y_key := round(y, 3)]
+        b[, x_key := round(x, 3)]
+        b[, y_key := round(y, 3)]
+
+        m = merge(a[, .(x_key, y_key, band, val_a = value)],
+                  b[, .(x_key, y_key, band, val_b = value)],
+                  by = c("x_key", "y_key", "band"), all = TRUE)
+
+        summary_dt = m[, .(
+            n_cells = .N,
+            n_both_valid = sum(!is.na(val_a) & !is.na(val_b)),
+            n_na_mismatch = sum(is.na(val_a) != is.na(val_b)),
+            max_abs_diff = if (any(!is.na(val_a) & !is.na(val_b))) {
+                max(abs(val_a - val_b), na.rm = TRUE)
+            } else {
+                0
+            }
+        ), by = band]
+
+        summary_dt[, pass := (n_na_mismatch == 0) & (max_abs_diff <= tol)]
+        summary_dt
+    }
+
+```
+
+# Step 3: Build test CHM, DSM, and 2x2 split tiles
+
+```{r, build_rasters, eval=T}
+
+    # 1. generate 1 m CHM with FUSION2 canopymodel (ground-normalized)
+        if (!file.exists(path_chm)) {
+            fn_run_program(
+                exe_f2_canopy,
+                c(
+                    fn_win_path(path_laz),
+                    paste0("/ground:", fn_win_path(path_dtm)),
+                    "/cellsize:1.0",
+                    paste0("/output:", fn_win_path(path_chm))
+                ),
+                file.path(dir_check, "log_canopymodel_chm.txt")
+            )
+        }
+
+    # 2. generate 1 m DSM with FUSION2 canopymodel (elevations, no ground subtraction)
+        if (!file.exists(path_dsm)) {
+            fn_run_program(
+                exe_f2_canopy,
+                c(
+                    fn_win_path(path_laz),
+                    "/cellsize:1.0",
+                    paste0("/output:", fn_win_path(path_dsm))
+                ),
+                file.path(dir_check, "log_canopymodel_dsm.txt")
+            )
+        }
+
+    # 3. inspect CHM extent and compute Lazuli origin matching FUSION2's upper-left anchor
+        r_chm = terra::rast(path_chm)
+        ext_chm = terra::ext(r_chm)
+        origin_x = as.numeric(ext_chm$xmin) %% cell_size
+        origin_y = as.numeric(ext_chm$ymax) %% cell_size
+        cat(sprintf("CHM: %d x %d, res = (%.3f, %.3f), ext = [%.3f, %.3f] x [%.3f, %.3f]\n",
+                    ncol(r_chm), nrow(r_chm), res(r_chm)[1], res(r_chm)[2],
+                    ext_chm$xmin, ext_chm$xmax, ext_chm$ymin, ext_chm$ymax))
+        cat(sprintf("Matched Lazuli origin: xorigin = %.6f, yorigin = %.6f\n", origin_x, origin_y))
+
+    # 4. split CHM into 2 x 2 tiles whose split lines fall directly on 20 m output cell edges
+        dir.create(dir_tiles_2x2, recursive = TRUE, showWarnings = FALSE)
+        mid_x = ext_chm$xmin + floor((ext_chm$xmax - ext_chm$xmin) / (2 * cell_size)) * cell_size
+        mid_y = ext_chm$ymax - floor((ext_chm$ymax - ext_chm$ymin) / (2 * cell_size)) * cell_size
+        tile_exts = list(
+            nw = terra::ext(ext_chm$xmin, mid_x, mid_y, ext_chm$ymax),
+            ne = terra::ext(mid_x, ext_chm$xmax, mid_y, ext_chm$ymax),
+            sw = terra::ext(ext_chm$xmin, mid_x, ext_chm$ymin, mid_y),
+            se = terra::ext(mid_x, ext_chm$xmax, ext_chm$ymin, mid_y)
+        )
+        for (nm in names(tile_exts)) {
+            out_tile = file.path(dir_tiles_2x2, paste0("chm_", nm, ".tif"))
+            if (!file.exists(out_tile)) {
+                terra::crop(r_chm, tile_exts[[nm]], filename = out_tile, overwrite = TRUE)
+            }
+        }
+        cat(sprintf("2x2 split lines: x = %.3f, y = %.3f (exact 20 m cell edges)\n", mid_x, mid_y))
+
+```
+
+# Step 4: Verification 1 — FUSION2 gridmetrics vs Lazuli (single CHM)
+
+```{r, verify_fusion2_chm, eval=T}
+
+    # 1. run FUSION2 gridmetrics on the single CHM (rounded heights)
+        dir_f2_chm = file.path(dir_check, "f2_chm")
+        dir.create(dir_f2_chm, recursive = TRUE, showWarnings = FALSE)
+        path_f2_chm_out = file.path(dir_f2_chm, "f2_chm.tif")
+        fn_run_program(
+            exe_f2_gridmetrics,
+            c(
+                fn_win_path(path_chm),
+                paste0("/minht:", canopy_ht),
+                paste0("/cellsize:", cell_size),
+                paste0("/strata:", paste(strata_breaks, collapse = ",")),
+                "/strataraster",
+                paste0("/outdir:", fn_win_path(dir_f2_chm))
+            ),
+            file.path(dir_check, "log_f2_chm.txt")
+        )
+
+    # 2. run Lazuli on the single CHM (metrics only)
+        dir_lazuli_chm = file.path(dir_check, "lazuli_chm")
+        dir.create(dir_lazuli_chm, recursive = TRUE, showWarnings = FALSE)
+        path_ini_chm = file.path(dir_check, "lazuli_chm.ini")
+        writeLines(c(
+            paste0("raster-input=", fn_win_path(path_chm)),
+            paste0("output=", fn_win_path(dir_lazuli_chm)),
+            "user-units=meters",
+            paste0("xres=", cell_size),
+            paste0("yres=", cell_size),
+            paste0("xorigin=", origin_x),
+            paste0("yorigin=", origin_y),
+            "minht=-1000",
+            "maxht=1000",
+            paste0("canopy=", canopy_ht),
+            paste0("strata=", paste(strata_breaks, collapse = ",")),
+            paste0("thread=", n_threads),
+            "skip-csm=",
+            "skip-tao=",
+            "skip-topo="
+        ), path_ini_chm)
+
+        fn_run_program(
+            exe_lazuli,
+            c("--nodefault", paste0("--ini-file=", fn_win_path(path_ini_chm))),
+            file.path(dir_check, "log_lazuli_chm.txt")
+        )
+
+    # 3. check skipped outputs: int_metrics.tif and FirstReturns/ must not exist
+        pm_dir = file.path(dir_lazuli_chm, "PointMetrics")
+        if (file.exists(file.path(pm_dir, "int_metrics.tif"))) {
+            stop("FAIL: int_metrics.tif was written in raster mode")
+        }
+        if (dir.exists(file.path(pm_dir, "FirstReturns"))) {
+            stop("FAIL: FirstReturns/ folder was created in raster mode")
+        }
+
+    # 4. compare every band of ht_metrics, cover_metrics, strata_metrics against FUSION2
+        lazuli_tifs = file.path(pm_dir, c("ht_metrics.tif", "cover_metrics.tif", "strata_metrics.tif"))
+        dt_lazuli_chm = fn_read_bands(lazuli_tifs)
+        f2_tifs = list.files(dir_f2_chm, pattern = "\\.tif$", full.names = TRUE)
+        dt_f2_chm = fn_read_bands(f2_tifs)
+
+        dt_cmp_chm = fn_compare_band_tables(dt_lazuli_chm, dt_f2_chm, "Lazuli", "FUSION2", tol = max_allowed_diff)
+        cat(sprintf("\n[CHECK 1: CHM vs FUSION2] %d/%d bands passed (max diff = %.2e, NA mismatches = %d)\n",
+                    sum(dt_cmp_chm$pass), nrow(dt_cmp_chm),
+                    max(dt_cmp_chm$max_abs_diff), sum(dt_cmp_chm$n_na_mismatch)))
+        if (any(!dt_cmp_chm$pass)) {
+            print(dt_cmp_chm[pass == FALSE])
+        }
+
+```
+
+# Step 5: Verification 2 — 2x2 tile seam invariance
+
+```{r, verify_tile_seams, eval=T}
+
+    # 1. run Lazuli on the 2 x 2 folder of CHM tiles
+        dir_lazuli_2x2 = file.path(dir_check, "lazuli_2x2")
+        dir.create(dir_lazuli_2x2, recursive = TRUE, showWarnings = FALSE)
+        path_ini_2x2 = file.path(dir_check, "lazuli_2x2.ini")
+        writeLines(c(
+            paste0("raster-input=", fn_win_path(dir_tiles_2x2)),
+            paste0("output=", fn_win_path(dir_lazuli_2x2)),
+            "user-units=meters",
+            paste0("xres=", cell_size),
+            paste0("yres=", cell_size),
+            paste0("xorigin=", origin_x),
+            paste0("yorigin=", origin_y),
+            "minht=-1000",
+            "maxht=1000",
+            paste0("canopy=", canopy_ht),
+            paste0("strata=", paste(strata_breaks, collapse = ",")),
+            paste0("thread=", n_threads),
+            "skip-csm=",
+            "skip-tao=",
+            "skip-topo="
+        ), path_ini_2x2)
+
+        fn_run_program(
+            exe_lazuli,
+            c("--nodefault", paste0("--ini-file=", fn_win_path(path_ini_2x2))),
+            file.path(dir_check, "log_lazuli_2x2.txt")
+        )
+
+    # 2. compare every band in every cell against the single-raster Lazuli run
+        lazuli_2x2_tifs = file.path(dir_lazuli_2x2, "PointMetrics",
+                                   c("ht_metrics.tif", "cover_metrics.tif", "strata_metrics.tif"))
+        dt_lazuli_2x2 = fn_read_bands(lazuli_2x2_tifs)
+        dt_cmp_2x2 = fn_compare_band_tables(dt_lazuli_chm, dt_lazuli_2x2, "Single", "Tiles2x2", tol = 1e-6)
+        cat(sprintf("\n[CHECK 2: 2x2 Tile Seams] %d/%d bands passed (max diff = %.2e, NA mismatches = %d)\n",
+                    sum(dt_cmp_2x2$pass), nrow(dt_cmp_2x2),
+                    max(dt_cmp_2x2$max_abs_diff), sum(dt_cmp_2x2$n_na_mismatch)))
+        if (any(!dt_cmp_2x2$pass)) {
+            print(dt_cmp_2x2[pass == FALSE])
+        }
+
+```
+
+# Step 6: Verification 3 — Canopy model cell-for-cell identity and tree tops
+
+```{r, verify_csm_tao, eval=T}
+
+    # 1. run Lazuli on the single CHM with CSM and TAO enabled, smoothing off, fill off
+        dir_lazuli_csm = file.path(dir_check, "lazuli_csm_tao")
+        dir.create(dir_lazuli_csm, recursive = TRUE, showWarnings = FALSE)
+        path_ini_csm = file.path(dir_check, "lazuli_csm_tao.ini")
+        writeLines(c(
+            paste0("raster-input=", fn_win_path(path_chm)),
+            paste0("output=", fn_win_path(dir_lazuli_csm)),
+            "user-units=meters",
+            paste0("xres=", cell_size),
+            paste0("yres=", cell_size),
+            paste0("xorigin=", origin_x),
+            paste0("yorigin=", origin_y),
+            "minht=-1000",
+            "maxht=1000",
+            "smooth=1",
+            "no-csm-fill=",
+            paste0("thread=", n_threads),
+            "skip-point-metrics=",
+            "skip-topo="
+        ), path_ini_csm)
+
+        fn_run_program(
+            exe_lazuli,
+            c("--nodefault", paste0("--ini-file=", fn_win_path(path_ini_csm))),
+            file.path(dir_check, "log_lazuli_csm_tao.txt")
+        )
+
+    # 2. compare output CSM against input CHM cell for cell
+        csm_files = list.files(file.path(dir_lazuli_csm, "CanopySurfaceModel"),
+                               pattern = "\\.tif$", full.names = TRUE)
+        r_csm = if (length(csm_files) > 1) terra::vrt(csm_files) else terra::rast(csm_files[1])
+        r_csm_crop = terra::crop(r_csm, r_chm, snap = "near")
+
+        vals_chm = terra::values(r_chm, mat = FALSE)
+        vals_csm = terra::values(r_csm_crop, mat = FALSE)
+        na_mismatch_csm = sum(is.na(vals_chm) != is.na(vals_csm))
+        max_diff_csm = max(abs(vals_chm - vals_csm), na.rm = TRUE)
+        cat(sprintf("\n[CHECK 3: CSM Identity] max diff = %.2e, NA mismatches = %d, res match = %s\n",
+                    max_diff_csm, na_mismatch_csm,
+                    all(abs(res(r_csm) - res(r_chm)) < 1e-9)))
+
+    # 3. verify tree-top outputs were created
+        tao_files = list.files(file.path(dir_lazuli_csm, "TreeApproximateObjects"),
+                               recursive = TRUE, full.names = TRUE)
+        cat(sprintf("[CHECK 3: Tree Tops] %d file(s) created in TreeApproximateObjects/\n", length(tao_files)))
+
+```
+
+# Step 7: Verification 4 — DSM + ground subtraction (`raster-input=` + `dem=`)
+
+```{r, verify_dsm_ground, eval=T}
+
+    # 1. run FUSION2 gridmetrics on the DSM with /ground:
+        dir_f2_dsm = file.path(dir_check, "f2_dsm_ground")
+        dir.create(dir_f2_dsm, recursive = TRUE, showWarnings = FALSE)
+        path_f2_dsm_out = file.path(dir_f2_dsm, "f2_dsm.tif")
+        fn_run_program(
+            exe_f2_gridmetrics,
+            c(
+                fn_win_path(path_dsm),
+                paste0("/ground:", fn_win_path(path_dtm)),
+                paste0("/minht:", canopy_ht),
+                paste0("/cellsize:", cell_size),
+                paste0("/strata:", paste(strata_breaks, collapse = ",")),
+                "/strataraster",
+                paste0("/outdir:", fn_win_path(dir_f2_dsm))
+            ),
+            file.path(dir_check, "log_f2_dsm.txt")
+        )
+
+    # 2. run Lazuli on the DSM with dem=
+        dir_lazuli_dsm = file.path(dir_check, "lazuli_dsm_ground")
+        dir.create(dir_lazuli_dsm, recursive = TRUE, showWarnings = FALSE)
+        path_ini_dsm = file.path(dir_check, "lazuli_dsm.ini")
+        writeLines(c(
+            paste0("raster-input=", fn_win_path(path_dsm)),
+            paste0("dem=", fn_win_path(path_dtm)),
+            paste0("output=", fn_win_path(dir_lazuli_dsm)),
+            "user-units=meters",
+            paste0("xres=", cell_size),
+            paste0("yres=", cell_size),
+            paste0("xorigin=", origin_x),
+            paste0("yorigin=", origin_y),
+            "minht=-1000",
+            "maxht=1000",
+            paste0("canopy=", canopy_ht),
+            paste0("strata=", paste(strata_breaks, collapse = ",")),
+            paste0("thread=", n_threads),
+            "skip-csm=",
+            "skip-tao=",
+            "skip-topo="
+        ), path_ini_dsm)
+
+        fn_run_program(
+            exe_lazuli,
+            c("--nodefault", paste0("--ini-file=", fn_win_path(path_ini_dsm))),
+            file.path(dir_check, "log_lazuli_dsm.txt")
+        )
+
+    # 3. compare every band against FUSION2 /ground:
+        dt_lazuli_dsm = fn_read_bands(file.path(dir_lazuli_dsm, "PointMetrics",
+                                               c("ht_metrics.tif", "cover_metrics.tif", "strata_metrics.tif")))
+        dt_f2_dsm = fn_read_bands(list.files(dir_f2_dsm, pattern = "\\.tif$", full.names = TRUE))
+        dt_cmp_dsm = fn_compare_band_tables(dt_lazuli_dsm, dt_f2_dsm, "Lazuli_DSM", "FUSION2_DSM", tol = max_allowed_diff)
+        cat(sprintf("\n[CHECK 4: DSM + Ground vs FUSION2] %d/%d bands passed (max diff = %.2e, NA mismatches = %d)\n",
+                    sum(dt_cmp_dsm$pass), nrow(dt_cmp_dsm),
+                    max(dt_cmp_dsm$max_abs_diff), sum(dt_cmp_dsm$n_na_mismatch)))
+        if (any(!dt_cmp_dsm$pass)) {
+            print(dt_cmp_dsm[pass == FALSE])
+        }
+
+```

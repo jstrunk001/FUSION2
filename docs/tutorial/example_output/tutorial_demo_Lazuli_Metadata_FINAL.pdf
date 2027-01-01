@@ -1,0 +1,1791 @@
+%PDF-1.3
+%·¾­ª
+1 0 obj
+<<
+/Type /Catalog
+/Pages 2 0 R
+>>
+endobj
+2 0 obj
+<<
+/Type /Pages
+/Kids [ 6 0 R 9 0 R 12 0 R 15 0 R 18 0 R 21 0 R 24 0 R 27 0 R 30 0 R 33 0 R 36 0 R 39 0 R 42 0 R 45 0 R 48 0 R 51 0 R 54 0 R 57 0 R 60 0 R 63 0 R 66 0 R ]
+/Count 21
+>>
+endobj
+3 0 obj
+<<
+/Producer (Haru Free PDF Library 2.4.6)
+>>
+endobj
+4 0 obj
+<<
+/Type /Font
+/BaseFont /Times-Roman
+/Subtype /Type1
+/Encoding /StandardEncoding
+>>
+endobj
+5 0 obj
+<<
+/Type /Font
+/BaseFont /Times-Bold
+/Subtype /Type1
+/Encoding /StandardEncoding
+>>
+endobj
+6 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 7 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+7 0 obj
+<<
+/Length 8 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 24 Tf
+174.83999 0 Td
+(tutorial_demo) Tj
+-174.83999 0 Td
+0 -48 Td
+/F2 12 Tf
+207.67199 0 Td
+(Processed Using) Tj
+-207.67199 0 Td
+0 -24 Td
+/F1 18 Tf
+180.24299 0 Td
+(Lapis Version 0.9) Tj
+-180.24299 0 Td
+0 -36 Td
+/F2 16 Tf
+184.62799 0 Td
+(December 15, 2026\012) Tj
+-184.62799 0 Td
+0 -32 Td
+ET
+
+endstream
+endobj
+8 0 obj
+306
+endobj
+9 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 10 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+10 0 obj
+<<
+/Length 11 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 24 Tf
+129.192 0 Td
+(RunParameters Folder) Tj
+-129.192 0 Td
+0 -48 Td
+0 -30 Td
+/F2 12 Tf
+/F2 12 Tf
+(The RunParameters folder contains files that have the full details of this run, which can be loaded into) Tj
+0 -24 Td
+/F2 12 Tf
+(Lapis to duplicate part or all of this run.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(FullParameters.ini) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(FullParameters.ini contains all parameters used in this run. Loading it will allow you to duplicate it) Tj
+0 -24 Td
+/F2 12 Tf
+(precisely.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(DataParameters.ini) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(DataParameters.ini contains the parameters that describe the input data of the run. Loading it will) Tj
+0 -24 Td
+/F2 12 Tf
+(allow you to process the same data with new options.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(ProcessingParameters.ini) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(ProcessingParameters.ini contains the parameters that describe the method by which the data was) Tj
+0 -24 Td
+/F2 12 Tf
+(processed. Loading it will allow you to process a new dataset with the same methods.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(ComputerParameters.ini) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(ComputerParameters.ini contains the parameters which are specific to the computer on which the run) Tj
+0 -24 Td
+/F2 12 Tf
+(was performed. Loading it will allow you to perform runs on the same computer without needing to) Tj
+0 -24 Td
+/F2 12 Tf
+(re-set them.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(ProcessingAndComputerParameters.ini) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(ProcessingAndComputerParameters.ini contains all parameters in either ComputerParameters.ini or) Tj
+0 -24 Td
+/F2 12 Tf
+(ProcessingParameters.ini. It's like a profile for how you process lidar, which you can apply) Tj
+0 -24 Td
+/F2 12 Tf
+(to new datasets.) Tj
+0 -24 Td
+ET
+
+endstream
+endobj
+11 0 obj
+1792
+endobj
+12 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 13 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+13 0 obj
+<<
+/Length 14 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 24 Tf
+183.83999 0 Td
+(Point Filters) Tj
+-183.83999 0 Td
+0 -48 Td
+0 -30 Td
+/F2 12 Tf
+/F2 12 Tf
+(It is very common for lidar data files to include a large number of points which are unsuitable for) Tj
+0 -24 Td
+/F2 12 Tf
+(processing, either because they are errors or because you're doing a special run. This page) Tj
+0 -24 Td
+/F2 12 Tf
+(describes the strategies used to exclude those points from the run.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(Outlier Filter) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(Points below -8 meters or above 100 meters were excluded.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(Withheld Filter) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(Points are sometimes marked 'withheld', indicating that a previous piece of software concluded they) Tj
+0 -24 Td
+/F2 12 Tf
+(were unsuitable for use. Withheld points were excluded from this run.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(Class Filter) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(Lapis does not perform point classification. However, it is common for input data to already be) Tj
+0 -24 Td
+/F2 12 Tf
+(classified by some previous software. If this is the case for this data, then the following) Tj
+0 -24 Td
+/F2 12 Tf
+(standard classes were filtered: ) Tj
+0 -24 Td
+/F2 12 Tf
+/F2 12 Tf
+(Low Point) Tj
+0 -24 Td
+/F2 12 Tf
+/F2 12 Tf
+(Water) Tj
+0 -24 Td
+/F2 12 Tf
+/F2 12 Tf
+(High Noise) Tj
+0 -24 Td
+ET
+
+endstream
+endobj
+14 0 obj
+1331
+endobj
+15 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 16 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+16 0 obj
+<<
+/Length 17 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 24 Tf
+101.52 0 Td
+(Output Data Characteristics) Tj
+-101.52 0 Td
+0 -48 Td
+0 -30 Td
+/F2 12 Tf
+/F2 12 Tf
+(All metrics were processed at a cellsize of 30 meters.) Tj
+0 -24 Td
+/F2 12 Tf
+/F2 12 Tf
+(Where appropriate, the units of all output data are meters.) Tj
+0 -24 Td
+/F2 12 Tf
+/F2 12 Tf
+(All output data of this run is in the following coordinate reference system: NAD83\0502011\051 \057 UTM zone) Tj
+0 -24 Td
+/F2 12 Tf
+(11N + NAVD88 height - Geoid18 \050m\051. The full WKT string is provided below for reference:) Tj
+0 -24 Td
+0 -24 Td
+/F2 12 Tf
+(COMPOUNDCRS\133"NAD83\0502011\051 \057 UTM zone 11N + NAVD88 height - Geoid18 \050m\051",) Tj
+0 -24 Td
+/F2 12 Tf
+(    PROJCRS\133"NAD83\0502011\051 \057 UTM zone 11N",) Tj
+0 -24 Td
+/F2 12 Tf
+(        BASEGEOGCRS\133"NAD83\0502011\051",) Tj
+0 -24 Td
+/F2 12 Tf
+(            DATUM\133"NAD83 \050National Spatial Reference System 2011\051",) Tj
+0 -24 Td
+/F2 12 Tf
+(                ELLIPSOID\133"GRS 1980",6378137,298.257222101\135\135,) Tj
+0 -24 Td
+/F2 12 Tf
+(            UNIT\133"degree",0.0174532925199433\135,) Tj
+0 -24 Td
+/F2 12 Tf
+(            ID\133"EPSG",6318\135\135,) Tj
+0 -24 Td
+/F2 12 Tf
+(        CONVERSION\133"UTM zone 11N",) Tj
+0 -24 Td
+/F2 12 Tf
+(            METHOD\133"Transverse Mercator"\135,) Tj
+0 -24 Td
+/F2 12 Tf
+(            PARAMETER\133"Latitude of natural origin",0\135,) Tj
+0 -24 Td
+/F2 12 Tf
+(            PARAMETER\133"Longitude of natural origin",-117\135,) Tj
+0 -24 Td
+/F2 12 Tf
+(            PARAMETER\133"Scale factor at natural origin",0.9996\135,) Tj
+0 -24 Td
+/F2 12 Tf
+(            PARAMETER\133"False easting",500000\135,) Tj
+0 -24 Td
+/F2 12 Tf
+(            PARAMETER\133"False northing",0\135\135,) Tj
+0 -24 Td
+/F2 12 Tf
+(        CS\133Cartesian,2\135,) Tj
+0 -24 Td
+/F2 12 Tf
+(            AXIS\133"x",east\135,) Tj
+0 -24 Td
+/F2 12 Tf
+(            AXIS\133"y",north\135,) Tj
+0 -24 Td
+/F2 12 Tf
+(            UNIT\133"meter",1\135,) Tj
+0 -24 Td
+/F2 12 Tf
+(        ID\133"EPSG",6340\135\135,) Tj
+0 -24 Td
+/F2 12 Tf
+(    VERTCRS\133"NAVD88 height - Geoid18 \050m\051",) Tj
+0 -24 Td
+/F2 12 Tf
+(        VDATUM\133"North American Vertical Datum 1988"\135,) Tj
+0 -24 Td
+/F2 12 Tf
+(        CS\133vertical,1\135,) Tj
+0 -24 Td
+/F2 12 Tf
+(            AXIS\133"up",up\135,) Tj
+0 -24 Td
+ET
+
+endstream
+endobj
+17 0 obj
+2269
+endobj
+18 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 19 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+19 0 obj
+<<
+/Length 20 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 12 Tf
+(            UNIT\133"meter",1\135,) Tj
+0 -24 Td
+/F1 12 Tf
+(        GEOIDMODEL\133"GEOID18"\135,) Tj
+0 -24 Td
+/F1 12 Tf
+(        ID\133"EPSG",5703\135\135\135) Tj
+0 -24 Td
+ET
+
+endstream
+endobj
+20 0 obj
+198
+endobj
+21 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 22 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+22 0 obj
+<<
+/Length 23 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 24 Tf
+114.828 0 Td
+(Ground Model Algorithm) Tj
+-114.828 0 Td
+0 -48 Td
+0 -30 Td
+/F2 12 Tf
+/F2 12 Tf
+(In this run, Lapis did not calculate its own ground model. Instead, the user supplied a rasterized) Tj
+0 -24 Td
+/F2 12 Tf
+(ground model produced by previous software. The elevation of the ground beneath each point was) Tj
+0 -24 Td
+/F2 12 Tf
+(estimated with a bilinear interpolation from those rasters.) Tj
+0 -24 Td
+ET
+
+endstream
+endobj
+23 0 obj
+435
+endobj
+24 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 25 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+25 0 obj
+<<
+/Length 26 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 24 Tf
+129.50399 0 Td
+(Canopy Surface Model) Tj
+-129.50399 0 Td
+0 -48 Td
+0 -30 Td
+0 -20 Td
+/F1 16 Tf
+(Overall Description) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(A canopy surface model \050CSM\051 is a raster product representing Lapis' best guess at the height of the) Tj
+0 -24 Td
+/F2 12 Tf
+(canopy at each point in the area. The CSM files can be found in the CanopySurfaceModel directory.) Tj
+0 -24 Td
+/F2 12 Tf
+(They have names like "CanopySurfaceModel_Col1_Row1_Meters.tif". ) Tj
+0 -24 Td
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(CSM Creation Algorithm) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(The CSM for this run was produced with the Max Point algorithm. In this algorithm, the value of a cell) Tj
+0 -24 Td
+/F2 12 Tf
+(in the output raster is equal to the maximum height of lidar returns that fall in that cell. Returns) Tj
+0 -24 Td
+/F2 12 Tf
+(were treated as circles with radius 0.2 meters, in order to account for the width of a lidar pulse.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(Smoothing) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(After producing the initial CSM, it was smoothed by applying a 3x3 mean filter smooth. This means) Tj
+0 -24 Td
+/F2 12 Tf
+(that each pixel was assigned a value equal to the mean of the values in the 3x3 window) Tj
+0 -24 Td
+/F2 12 Tf
+(surrounding it. This process is designed to reduce noise in the CSM.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(Hole-Filling) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(It is normal, especially in lower-density lidar acquisitions, for some small areas to not receive any lidar) Tj
+0 -24 Td
+/F2 12 Tf
+(pulses. Small holes in the CSM were filled with an inverse distance weighted mean of the values in nearby) Tj
+0 -24 Td
+/F2 12 Tf
+(cells.) Tj
+0 -24 Td
+ET
+
+endstream
+endobj
+26 0 obj
+1685
+endobj
+27 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 28 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+28 0 obj
+<<
+/Length 29 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 24 Tf
+165.17999 0 Td
+(Canopy Metrics) Tj
+-165.17999 0 Td
+0 -48 Td
+0 -30 Td
+/F2 12 Tf
+/F2 12 Tf
+(The metrics in the CanopyMetrics directory are derived products from the canopy surface model. Each) Tj
+0 -24 Td
+/F2 12 Tf
+(one is calculated by applying a summary statistic to the canopy pixels contained in the larger) Tj
+0 -24 Td
+/F2 12 Tf
+(metric pixel.) Tj
+0 -24 Td
+ET
+
+endstream
+endobj
+29 0 obj
+386
+endobj
+30 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 31 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+31 0 obj
+<<
+/Length 32 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 24 Tf
+126.85198 0 Td
+(Flightline Vector Layer) Tj
+-126.85198 0 Td
+0 -48 Td
+0 -30 Td
+/F2 12 Tf
+/F2 12 Tf
+(This section is produced by Lapis's flightline vector pipeline \050Cat 34\051. The file flightlines.gpkg) Tj
+0 -24 Td
+/F2 12 Tf
+(contains two layers, centerlines and extents, with one feature per LAS pointSourceID. Total) Tj
+0 -24 Td
+/F2 12 Tf
+(features written: 5. Centerlines are derived from a moving-median XY smoothing \0500.5 s window\051 of) Tj
+0 -24 Td
+/F2 12 Tf
+(thinned first returns ordered by GPS time, then decimated to roughly every 100 m of along-track) Tj
+0 -24 Td
+/F2 12 Tf
+(distance. Extents are the convex hull of the same thinned samples.) Tj
+0 -24 Td
+ET
+
+endstream
+endobj
+32 0 obj
+697
+endobj
+33 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 34 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+34 0 obj
+<<
+/Length 35 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 24 Tf
+177.85198 0 Td
+(Point Metrics) Tj
+-177.85198 0 Td
+0 -48 Td
+0 -30 Td
+/F2 12 Tf
+/F2 12 Tf
+(The PointMetrics folder holds the point metrics of FUSION2 gridmetrics, computed with the same) Tj
+0 -24 Td
+/F2 12 Tf
+(formulas and band names. Each group of metrics is one multiband GeoTIFF; each band's name) Tj
+0 -24 Td
+/F2 12 Tf
+(\050for example ht_p95\051 is stored as its band description. Canopy returns are returns at least 2) Tj
+0 -24 Td
+/F2 12 Tf
+(meters above the ground. Each group was computed twice: from all returns) Tj
+0 -24 Td
+/F2 12 Tf
+(\050PointMetrics\057AllReturns\051 and from first returns only \050PointMetrics\057FirstReturns\051.) Tj
+0 -24 Td
+/F2 12 Tf
+/F2 12 Tf
+(Before the height metrics were computed, each canopy height was moved to the middle of its 2 cm) Tj
+0 -24 Td
+/F2 12 Tf
+(step, as FUSION2 does by default. No height moved by more than 1 cm. Cover, counts, and strata) Tj
+0 -24 Td
+/F2 12 Tf
+(compare unrounded heights.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(ht_metrics.tif) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(40 bands of statistics of canopy return heights: ht_min, ht_max, ht_mean, ht_stddev, ht_variance,) Tj
+0 -24 Td
+/F2 12 Tf
+(ht_cv, ht_skewness, ht_kurtosis, ht_crr \050canopy relief ratio\051, ht_mode, ht_median, ht_iqr, the) Tj
+0 -24 Td
+/F2 12 Tf
+(percentiles ht_p01 to ht_p99, ht_aad \050average absolute deviation from the mean\051, ht_mad_median,) Tj
+0 -24 Td
+/F2 12 Tf
+(ht_mad_mode, the L-moments ht_l1 to ht_l4 and their ratios ht_l_cv, ht_l_skewness,) Tj
+0 -24 Td
+/F2 12 Tf
+(ht_l_kurtosis, ht_quadratic_mean, ht_cubic_mean, and ht_profile_area. The standard deviation,) Tj
+0 -24 Td
+/F2 12 Tf
+(variance, skewness, and kurtosis use an n - 1 divisor. Percentiles interpolate between the two) Tj
+0 -24 Td
+/F2 12 Tf
+(nearest heights. The mode is the middle of the most common 0.5-unit bin. A cell with returns but) Tj
+0 -24 Td
+/F2 12 Tf
+(no canopy returns has 0 in every band.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(cover_metrics.tif) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(17 bands: canopy_cover \050percent of returns that are canopy returns\051, point_density \050returns per unit) Tj
+0 -24 Td
+/F2 12 Tf
+(area\051, r1count to r9count \050returns by return number; r9count also holds return numbers 0 and above) Tj
+0 -24 Td
+/F2 12 Tf
+(9\051, allcover and afcover \050canopy returns as a percent of all returns and of first returns\051, and) Tj
+0 -24 Td
+/F2 12 Tf
+(allabovemean, allabovemode, afabovemean, afabovemode \050canopy returns above the cell's mean or mode) Tj
+0 -24 Td
+/F2 12 Tf
+(height, as a percent of all or of first returns\051.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(int_metrics.tif) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(39 bands of the same statistics as ht_metrics, computed on the intensity of canopy returns \050int_min to) Tj
+0 -24 Td
+ET
+
+endstream
+endobj
+35 0 obj
+2787
+endobj
+36 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 37 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 4 0 R
+/F2 5 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+37 0 obj
+<<
+/Length 38 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 12 Tf
+(int_cubic_mean\051. Intensities are not rounded.) Tj
+0 -24 Td
+0 -20 Td
+/F2 16 Tf
+(strata_metrics.tif) Tj
+0 -32 Td
+/F1 12 Tf
+/F1 12 Tf
+(For each height stratum NN \05000 is the lowest\051, density_stratum_NN \050returns per unit area\051 and) Tj
+0 -24 Td
+/F1 12 Tf
+(stratum_NN_count, _proportion \050a fraction of all returns\051, _mean, _stddev, _min, and _max of) Tj
+0 -24 Td
+/F1 12 Tf
+(the heights in the stratum. Then, for the same height strata, intstratum_NN_count,) Tj
+0 -24 Td
+/F1 12 Tf
+(_proportion, _mean, _stddev, _min, and _max of the intensities of the returns in the) Tj
+0 -24 Td
+/F1 12 Tf
+(stratum. Strata include every return. The strata of this run are: 00 LessThan0.5Meters, 01) Tj
+0 -24 Td
+/F1 12 Tf
+(0.5To1Meters, 02 1To2Meters, 03 2To4Meters, 04 4To8Meters, 05 8To16Meters, 06 16To32Meters,) Tj
+0 -24 Td
+/F1 12 Tf
+(07 32To48Meters, 08 48To64Meters, 09 GreaterThan64Meters.) Tj
+0 -24 Td
+ET
+
+endstream
+endobj
+38 0 obj
+933
+endobj
+39 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 40 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+40 0 obj
+<<
+/Length 41 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 24 Tf
+90.81599 0 Td
+(Acquisition Quality Assurance) Tj
+-90.81599 0 Td
+0 -48 Td
+0 -30 Td
+/F2 12 Tf
+/F2 12 Tf
+(This section is produced by Lapis's acquisition QA pipeline \050Cat 33\051 and corresponds to the three QA) Tj
+0 -24 Td
+/F2 12 Tf
+(rasters and tabular summary called for by the vendor delivery clause: a 10 m pulse-density raster,) Tj
+0 -24 Td
+/F2 12 Tf
+(an editable-cellsize ground-returns raster, and a 10 m distinct-flightline-count raster. The) Tj
+0 -24 Td
+/F2 12 Tf
+(summary CSV qa_summary.csv contains the same three numbers in a machine-readable form.) Tj
+0 -24 Td
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(PulseDensity_10m.tif) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(Pulses per square meter, counted as first returns divided by the 10 m cell area. Target: at least 8) Tj
+0 -24 Td
+/F2 12 Tf
+(pulses\057m^2 \050tolerance -1\045 gives a minimum of 7.92 pulses\057m^2\051. Compliant cells \050density \076=) Tj
+0 -24 Td
+/F2 12 Tf
+(minimum\051: 36 of 36 interior cells \050100\045\051. Only interior cells \050pulses present in the cell AND in) Tj
+0 -24 Td
+/F2 12 Tf
+(all four N\057S\057E\057W neighbors\051 are counted; 30 edge cells were excluded to avoid partial-coverage) Tj
+0 -24 Td
+/F2 12 Tf
+(bias.) Tj
+0 -24 Td
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(Ground returns raster) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(The ground-returns raster was not produced for this run \050toggle off in QA settings\051.) Tj
+0 -24 Td
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(Flightlines_10m.tif) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(Distinct LAS pointSourceID values present in each 10 m cell. Cells with two or more flightlines: 65 of) Tj
+0 -24 Td
+/F2 12 Tf
+(66. A small number of cells contained more than 64 distinct source IDs; spillover storage was used) Tj
+0 -24 Td
+/F2 12 Tf
+(\050high watermark = 5 in one cell\051.) Tj
+0 -24 Td
+0 -24 Td
+ET
+
+endstream
+endobj
+41 0 obj
+1814
+endobj
+42 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 43 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+43 0 obj
+<<
+/Length 44 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 24 Tf
+109.19999 0 Td
+(Tree-Approximate Objects) Tj
+-109.19999 0 Td
+0 -48 Td
+0 -30 Td
+/F2 12 Tf
+/F2 12 Tf
+(Tree-approximate objects \050TAOs\051 represent Lapis' best guess at where individual trees are. The name) Tj
+0 -24 Td
+/F2 12 Tf
+(TAO reflects the uncertainty inherent in this task.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(High Points TAO Identification Algorithm) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(This run used the High Points algorithm to identify the locations of TAOs. This is a canopy surface) Tj
+0 -24 Td
+/F2 12 Tf
+(model-based algorithm; it it calculated entirely on the CSM, without reference to the original) Tj
+0 -24 Td
+/F2 12 Tf
+(lidar points. A pixel in the CSM is considered a TAO if it is higher than the eight pixels) Tj
+0 -24 Td
+/F2 12 Tf
+(surrounding it. This algorithm works well with tree species, such as conifers, that have a) Tj
+0 -24 Td
+/F2 12 Tf
+(well-defined top. ) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(Watershed Segmentation Algorithm) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(A tree segmentation algorithm takes the TAOs identified by the identification algorithm and assigns) Tj
+0 -24 Td
+/F2 12 Tf
+(regions of the acquisition to each one. The watershed segmentation algorithm is a canopy surface) Tj
+0 -24 Td
+/F2 12 Tf
+(model-based algorithm; it is performed entirely on the CSM, without reference to the original) Tj
+0 -24 Td
+/F2 12 Tf
+(point data. It gets its name from hydrology, where it is used to segment landscapes into) Tj
+0 -24 Td
+/F2 12 Tf
+(watersheds. The algorithm turns the canopy upside-down and treats it as if it were terrain; each) Tj
+0 -24 Td
+/F2 12 Tf
+(TAO is assigned to the 'watershed' it would belong to if this imaginary terrain were filled with) Tj
+0 -24 Td
+/F2 12 Tf
+(water. This algorithm has the advantage that every cell of the CSM over the canopy cutoff is) Tj
+0 -24 Td
+/F2 12 Tf
+(assigned to exactly one TAO, and no cells are left unassigned.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(Products) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(The output TAO data can be found in the TreeApproximateObjects directory. There are three kinds of) Tj
+0 -24 Td
+/F2 12 Tf
+(products: the TAOs themselves, the segment raster and polygons, and the tao height rasters. To) Tj
+0 -24 Td
+/F2 12 Tf
+(avoid unusably large filesizes, they are tiled. Their filenames indicate the row and column each) Tj
+0 -24 Td
+/F2 12 Tf
+(tile belongs to. The location of each tile is available in TileLayout.shp, in the Layout) Tj
+0 -24 Td
+/F2 12 Tf
+(directory.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(TAOs) Tj
+0 -32 Td
+/F2 12 Tf
+ET
+
+endstream
+endobj
+44 0 obj
+2530
+endobj
+45 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 46 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 4 0 R
+/F2 5 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+46 0 obj
+<<
+/Length 47 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 12 Tf
+(The TAOs themselves are stored in files with names like "TAOs_Col1_Row1.shp". These are point) Tj
+0 -24 Td
+/F1 12 Tf
+(vector files, whose locations represent the TAOs identified by the identification algorithm.) Tj
+0 -24 Td
+/F1 12 Tf
+(There are six attributes in the attribute table. ID is a unique identifier for each TAO. X) Tj
+0 -24 Td
+/F1 12 Tf
+(and Y are the coordinates of the TAO. Height is the height of the TAO, measured from the) Tj
+0 -24 Td
+/F1 12 Tf
+(canopy surface model, in meters. Area is the area of the region assigned to each TAO by the) Tj
+0 -24 Td
+/F1 12 Tf
+(segmentation algorithm, in square meters. Radius is the estimated crown radius of the TAO,) Tj
+0 -24 Td
+/F1 12 Tf
+(derived directly from the area, as if the TAO was a circle, in meters.) Tj
+0 -24 Td
+0 -20 Td
+/F2 16 Tf
+(Segments) Tj
+0 -32 Td
+/F1 12 Tf
+/F1 12 Tf
+(The files with names like "Segments_Col1_Row1.tif" represent the division of the landscape into) Tj
+0 -24 Td
+/F1 12 Tf
+(TAOs. There are two variants, raster and polygon. The raster variant assigns each pixel's) Tj
+0 -24 Td
+/F1 12 Tf
+(value to be the ID of the TAO it belongs to, or nodata if it doesn't belong to any TAO. The) Tj
+0 -24 Td
+/F1 12 Tf
+(rasters have the same resolution as the canopy surface model. The polygons represent the same) Tj
+0 -24 Td
+/F1 12 Tf
+(data, converted into polygons, each TAO receiving a unique polygon. A companion Segments.vrt) Tj
+0 -24 Td
+/F1 12 Tf
+(file is written alongside the tiled segment rasters in each segmenter's SegmentRasters folder;) Tj
+0 -24 Td
+/F1 12 Tf
+(opening it in QGIS or ArcGIS loads all tiles as a single seamless layer.) Tj
+0 -24 Td
+0 -20 Td
+/F2 16 Tf
+(Tao Height) Tj
+0 -32 Td
+/F1 12 Tf
+/F1 12 Tf
+(The files with names like "TaoHeight_Col1_Row1_Meters.tif" are similar to the segments files, but) Tj
+0 -24 Td
+/F1 12 Tf
+(instead of using the TAO's ID as their value, they use the TAO's height. These are thus similar) Tj
+0 -24 Td
+/F1 12 Tf
+(in concept to a canopy surface model, but as if trees were a constant height, instead of having) Tj
+0 -24 Td
+/F1 12 Tf
+(varying heights throughout their area. A companion TaoHeight_Meters.vrt file is written) Tj
+0 -24 Td
+/F1 12 Tf
+(alongside the tiled height rasters in each segmenter's TaoHeightRasters folder; opening it in) Tj
+0 -24 Td
+/F1 12 Tf
+(QGIS or ArcGIS loads all tiles as a single seamless layer.) Tj
+0 -24 Td
+ET
+
+endstream
+endobj
+47 0 obj
+2387
+endobj
+48 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 49 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+49 0 obj
+<<
+/Length 50 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 24 Tf
+139.17599 0 Td
+(Topographic Metrics) Tj
+-139.17599 0 Td
+0 -48 Td
+0 -30 Td
+/F2 12 Tf
+/F2 12 Tf
+(A TopoMetrics.vrt file is written in the Topography directory; opening it in QGIS or ArcGIS loads) Tj
+0 -24 Td
+/F2 12 Tf
+(every topo metric \050MeanElevation, Slope, Aspect, curvature variants, TRI, SRI, and each) Tj
+0 -24 Td
+/F2 12 Tf
+(configured radius of TopoPositionIndex\051 as a band of a single raster for easy comparison.) Tj
+0 -24 Td
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(MeanElevation_Meters.tif) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(The mean elevation in each pixel. The units are Meters.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(Slope_Degrees.tif) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(The slope of the terrain, calculated on a 3x3 window around each pixel. The units are degrees.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(Aspect_Degrees.tif) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(The aspect of the terrain, calculated on a 3x3 window around each pixel. The units are degrees.A value) Tj
+0 -24 Td
+/F2 12 Tf
+(near 0 or 360 indicated a northward-facing slope, and it continues clockwise, so 90 is east, 180 is) Tj
+0 -24 Td
+/F2 12 Tf
+(south, and 270 is west.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(Curvature.tif) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(The overall curvature of the terrain. Ranges from 0 \050nearly flat\051 to 100 \050extremely curved\051.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(ProfileCurvature.tif) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(The curvature of the terrain in the direction of the slope. Ranges from 0 \050flat\051 to 100 \050extremely) Tj
+0 -24 Td
+/F2 12 Tf
+(curved\051) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(PlanCurvature.tif) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(The curvature of the terrain perpindicular to the direction of the slope. Ranges from 0 \050flat\051 to 100) Tj
+0 -24 Td
+/F2 12 Tf
+(\050extremely curved\051.) Tj
+0 -24 Td
+0 -20 Td
+ET
+
+endstream
+endobj
+50 0 obj
+1831
+endobj
+51 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 52 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+52 0 obj
+<<
+/Length 53 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 16 Tf
+(SolarRadiationIndex.tif) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(An index of how much sunlight each pixel receives, based on its slope, aspect, and latitude. Ranges) Tj
+0 -24 Td
+/F2 12 Tf
+(from 0 \050very little\051 to 2 \050a lot\051.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(TopoRuggednessIndex_Meters.tif) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(A measure of how rugged the terrain is. Values below 100 meters \050330 feet\051 indicate relative flatness.) Tj
+0 -24 Td
+/F2 12 Tf
+(Values above 500 meters\0501600 feet\051 indicate very rough terrain. The units are Meters.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(Radius-based Metrics) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(Some metrics are calculated on a variety of scales, specified by the user. The following radii were used) Tj
+0 -24 Td
+/F2 12 Tf
+(in this run:) Tj
+0 -24 Td
+/F2 12 Tf
+/F2 12 Tf
+(500Meters) Tj
+0 -24 Td
+/F2 12 Tf
+/F2 12 Tf
+(1000Meters) Tj
+0 -24 Td
+/F2 12 Tf
+/F2 12 Tf
+(2000Meters) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(TopoPositionIndex_XXMeters_Meters.tif) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(The topographic position index \050TPI\051 is a measure of the difference between the elevation at each) Tj
+0 -24 Td
+/F2 12 Tf
+(pixel and the mean eleveation a certain radius away. A positive value indicates that the pixel) Tj
+0 -24 Td
+/F2 12 Tf
+(is higher elevation than its surroundings, and is perhaps on a ridgetop. A negative value) Tj
+0 -24 Td
+/F2 12 Tf
+(indicates a valley bottom. A value near 0 indicates either flat terrain, or a mid-slope) Tj
+0 -24 Td
+/F2 12 Tf
+(position. The units are Meters.) Tj
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(CRS Inventory \342\200\224 LAS Files) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(1 LAS files: NAD83\0502011\051 \057 UTM zone 11N + NAVD88 height - Geoid18 \050m\051 \1336340+5703; XY) Tj
+0 -24 Td
+/F2 12 Tf
+(meter; Z meter\135) Tj
+0 -24 Td
+0 -24 Td
+/F2 12 Tf
+/F2 12 Tf
+(All 1 LAS files share a single CRS \342\200\224 practically equivalent for downstream processing.) Tj
+0 -24 Td
+0 -24 Td
+0 -20 Td
+/F1 16 Tf
+(CRS Inventory \342\200\224 DEM Files) Tj
+0 -32 Td
+/F2 12 Tf
+ET
+
+endstream
+endobj
+53 0 obj
+2046
+endobj
+54 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 55 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 4 0 R
+/F2 5 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+55 0 obj
+<<
+/Length 56 0 R
+>>
+stream
+BT
+50 791 Td
+/F1 12 Tf
+(1 DEM files: NAD83\0502011\051 \057 UTM zone 11N \1336340; XY metre; Z meter\135) Tj
+0 -24 Td
+0 -24 Td
+/F1 12 Tf
+/F1 12 Tf
+(All 1 DEM files share a single CRS \342\200\224 practically equivalent for downstream processing.) Tj
+0 -24 Td
+0 -24 Td
+/F1 12 Tf
+/F1 12 Tf
+(LAS dominant CRS \0506340+5703\051 and DEM dominant CRS \0506340\051 are practically consistent.) Tj
+0 -24 Td
+0 -24 Td
+0 -20 Td
+/F2 16 Tf
+(Vertical Units Diagnostic) Tj
+0 -32 Td
+/F1 12 Tf
+/F1 12 Tf
+(Sampled LAS Z range: \1331069.9, 1181.62\135 declared meter \050from 1 LAS file headers\051. Sampled DEM Z) Tj
+0 -24 Td
+/F1 12 Tf
+(range: \1331114.88, 1172.3\135 declared meter. Output XY unit: metre.) Tj
+0 -24 Td
+0 -24 Td
+/F1 12 Tf
+/F1 12 Tf
+(Overlap test: if LAS Z were interpreted as each unit below, would its range overlap the DEM elevation) Tj
+0 -24 Td
+/F1 12 Tf
+(range? The line marked * is the unit Lapis detected from the LAS CRS header. A line with overlap=NO) Tj
+0 -24 Td
+/F1 12 Tf
+(under the detected unit indicates a unit mismatch. DEM range in metres: 1114.9 to 1172.3.) Tj
+0 -24 Td
+/F1 12 Tf
+/F1 12 Tf
+(If LAS Z is in metre: LAS in metres = \1331069.9, 1181.6\135 \342\200\224 overlap with DEM: yes) Tj
+0 -24 Td
+/F1 12 Tf
+/F1 12 Tf
+(If LAS Z is in foot: LAS in metres = \133326.1, 360.2\135 \342\200\224 overlap with DEM: NO) Tj
+0 -24 Td
+/F1 12 Tf
+/F1 12 Tf
+(If LAS Z is in US survey foot: LAS in metres = \133326.1, 360.2\135 \342\200\224 overlap with DEM: NO) Tj
+0 -24 Td
+0 -24 Td
+/F1 12 Tf
+/F1 12 Tf
+(Verdict: LAS Z under the declared unit \050meter\051 does NOT overlap DEM Z; treating LAS as metre) Tj
+0 -24 Td
+/F1 12 Tf
+(would produce overlap. Set vert-unit=metre on the Processing Options tab \050or pass) Tj
+0 -24 Td
+/F1 12 Tf
+(--vert-unit on the CLI\051.) Tj
+0 -24 Td
+0 -24 Td
+ET
+
+endstream
+endobj
+56 0 obj
+1792
+endobj
+57 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 58 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+58 0 obj
+<<
+/Length 59 0 R
+>>
+stream
+BT
+50 791 Td
+0 -20 Td
+/F1 16 Tf
+(Run Failures Summary) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(The counts below are derived from the run's processingLog.txt and the in-memory tile-status tracker.) Tj
+0 -24 Td
+/F2 12 Tf
+(Investigate any non-zero category before relying on the run outputs.) Tj
+0 -24 Td
+0 -24 Td
+/F2 12 Tf
+/F2 12 Tf
+(CRS validation failure lines in log: 1) Tj
+0 -24 Td
+0 -24 Td
+ET
+
+endstream
+endobj
+59 0 obj
+389
+endobj
+60 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 61 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+61 0 obj
+<<
+/Length 62 0 R
+>>
+stream
+BT
+50 791 Td
+0 -20 Td
+/F1 16 Tf
+(Final Processing Status) Tj
+0 -32 Td
+/F2 12 Tf
+/F2 12 Tf
+(Per-tile completion status at end of run, summed across 1 processing tiles.) Tj
+0 -24 Td
+0 -24 Td
+/F2 12 Tf
+/F2 12 Tf
+(Complete: 1 tile) Tj
+0 -24 Td
+0 -24 Td
+ET
+
+endstream
+endobj
+62 0 obj
+252
+endobj
+63 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 64 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+64 0 obj
+<<
+/Length 65 0 R
+>>
+stream
+BT
+/F1 20 Tf
+198.05 771 Td
+(Final Processing Status) Tj
+ET
+0.6 0.6 0.6 RG
+0.5 w
+50 110 495 641 re
+S
+q
+50 110 495 641 re
+W
+n
+0 0.54599 0.21699 RG
+0.2 w
+0 0.77999 0.30999 rg
+50 183 495 495 re
+B
+Q
+0 0.54599 0.21699 RG
+0.8 w
+0 0.77999 0.30999 rg
+50 68 14 10 re
+B
+BT
+/F2 10 Tf
+0 0 0 rg
+68 69 Td
+(Complete \0501\051) Tj
+ET
+q
+50 110 495 641 re
+W
+n
+Q
+
+endstream
+endobj
+65 0 obj
+343
+endobj
+66 0 obj
+<<
+/Type /Page
+/MediaBox [ 0 0 595 841 ]
+/Contents 67 0 R
+/Resources <<
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+/Font <<
+/F1 5 0 R
+/F2 4 0 R
+>>
+>>
+/Parent 2 0 R
+>>
+endobj
+67 0 obj
+<<
+/Length 68 0 R
+>>
+stream
+BT
+/F1 20 Tf
+243.91 771 Td
+(Project Map) Tj
+ET
+0.6 0.6 0.6 RG
+0.5 w
+50 110 495 641 re
+S
+q
+50 110 495 641 re
+W
+n
+0.2 0.4 0.8 RG
+0.4 w
+384.49609 239.375 8.64779 8.64779 re
+S
+0.85 0.45 0.1 RG
+0.4 w
+384.49609 239.375 4.32389 8.64779 re
+S
+0.35 0.35 0.35 RG
+0.25 w
+50 183 495 495 re
+S
+Q
+0.35 0.35 0.35 RG
+0.8 w
+50 68 14 10 re
+S
+BT
+/F2 10 Tf
+0 0 0 rg
+68 69 Td
+(Processing Tiles \0501\051) Tj
+ET
+q
+50 110 495 641 re
+W
+n
+Q
+0.2 0.4 0.8 RG
+0.8 w
+163.98999 68 14 10 re
+S
+BT
+/F2 10 Tf
+0 0 0 rg
+181.98999 69 Td
+(Lidar Files \0501\051) Tj
+ET
+q
+50 110 495 641 re
+W
+n
+Q
+0.85 0.45 0.1 RG
+0.8 w
+255.75999 68 14 10 re
+S
+BT
+/F2 10 Tf
+0 0 0 rg
+273.76 69 Td
+(DTM Files \0501\051) Tj
+ET
+q
+50 110 495 641 re
+W
+n
+Q
+
+endstream
+endobj
+68 0 obj
+689
+endobj
+xref
+0 69
+0000000000 65535 f
+0000000015 00000 n
+0000000064 00000 n
+0000000263 00000 n
+0000000324 00000 n
+0000000424 00000 n
+0000000523 00000 n
+0000000709 00000 n
+0000001069 00000 n
+0000001088 00000 n
+0000001275 00000 n
+0000003123 00000 n
+0000003144 00000 n
+0000003332 00000 n
+0000004719 00000 n
+0000004740 00000 n
+0000004928 00000 n
+0000007253 00000 n
+0000007274 00000 n
+0000007452 00000 n
+0000007706 00000 n
+0000007726 00000 n
+0000007914 00000 n
+0000008405 00000 n
+0000008425 00000 n
+0000008613 00000 n
+0000010354 00000 n
+0000010375 00000 n
+0000010563 00000 n
+0000011005 00000 n
+0000011025 00000 n
+0000011213 00000 n
+0000011966 00000 n
+0000011986 00000 n
+0000012174 00000 n
+0000015017 00000 n
+0000015038 00000 n
+0000015226 00000 n
+0000016215 00000 n
+0000016235 00000 n
+0000016423 00000 n
+0000018293 00000 n
+0000018314 00000 n
+0000018502 00000 n
+0000021088 00000 n
+0000021109 00000 n
+0000021297 00000 n
+0000023740 00000 n
+0000023761 00000 n
+0000023949 00000 n
+0000025836 00000 n
+0000025857 00000 n
+0000026045 00000 n
+0000028147 00000 n
+0000028168 00000 n
+0000028356 00000 n
+0000030204 00000 n
+0000030225 00000 n
+0000030413 00000 n
+0000030858 00000 n
+0000030878 00000 n
+0000031066 00000 n
+0000031374 00000 n
+0000031394 00000 n
+0000031582 00000 n
+0000031981 00000 n
+0000032001 00000 n
+0000032189 00000 n
+0000032934 00000 n
+trailer
+<<
+/Root 1 0 R
+/Info 3 0 R
+/Size 69
+>>
+startxref
+32954
+%%EOF

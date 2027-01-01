@@ -1,0 +1,514 @@
+---
+title: "Compare Lazuli point metrics with FUSION2 gridmetrics"
+format: html
+---
+
+This script runs Lazuli and FUSION2 gridmetrics on the same point clouds with
+matched settings, then compares every metric band cell by cell. It checks
+that Lazuli computes the FUSION2 metric groups (ht_*, cover and counts, int_*,
+strata) with the same values and band names, with rounded heights and with
+exact heights, for all returns and for first returns. It also checks that the
+older one-file-per-metric files hold the same values as their new bands.
+
+Pass rule: in every compared cell, every band differs by less than 1e-4, and
+a cell is NoData in one program exactly when it is NoData in the other.
+
+Not rendered; run chunk by chunk.
+
+# Step 1: Set paths, datasets, and matched settings
+
+Two datasets are compared:
+
+- naip3d_tile: one NAIP3D photogrammetric tile (17.1 million points) with
+  the shared 1 m DTM, 20 m cells. Every point has return number 0, so there
+  are no first returns: both programs write NoData in every first-return
+  cell, and the first-return comparison of this tile compares no values.
+- lidar_test: Lazuli's lidar test file (540,000 points, return numbers 1 to
+  7) with the DTM that covers its west half, 5 m cells. Both programs drop
+  points with no ground value under them, so only cells inside the DTM, and
+  not in its last column, are compared.
+
+The two programs share the canopy cutoff and strata breaks. Lazuli drops
+points outside its minht and maxht filter, while FUSION2's /outlier keeps them
+in the return counts, so the Lazuli filter is set wide (-1000 to 1000 m) and
+/outlier is not used. FUSION2's single-file grid starts at the data's
+upper-left corner, so the Lazuli grid origin is set to match.
+
+```{r, settings, eval=T}
+
+    # 1. load packages
+
+        library(data.table)
+
+    # 2. set the programs and the output folders
+
+        # A. Lazuli and FUSION2 programs (FUSION2 0.0.6 or newer, with ht_* band names).
+        #    Set LAZULI_EXE to Lazuli.exe and FUSION2_BIN to the folder holding gridmetrics.exe.
+        exe_lazuli = Sys.getenv("LAZULI_EXE")
+        exe_fusion2_gridmetrics = file.path(Sys.getenv("FUSION2_BIN"), "gridmetrics.exe")
+
+        # B. output folder, outside the repository because the rasters are large
+        #    (set LAZULI_CHECK_DIR to choose it)
+        dir_check = Sys.getenv("LAZULI_CHECK_DIR", file.path(tempdir(), "lazuli_fusion2_check"))
+        dir_tables = file.path(dir_check, "tables")
+        dir.create(dir_tables, recursive = TRUE, showWarnings = FALSE)
+
+    # 3. set the datasets
+        # the unit test data in this repository, plus an optional LAS tile and ground model
+        # named by LAZULI_TEST_LAS_TILE and LAZULI_TEST_DEM_TILE
+        dir_lazuli_testdata = normalizePath(file.path("..", "src", "test", "testdata"))
+        dt_datasets = data.table(
+            dataset = c("naip3d_tile", "lidar_test")
+            , path_laz = c(
+                Sys.getenv("LAZULI_TEST_LAS_TILE", "not_set.laz")
+                , file.path(dir_lazuli_testdata, "real_data.laz")
+            )
+            , path_dtm = c(
+                Sys.getenv("LAZULI_TEST_DEM_TILE", "not_set.tif")
+                , file.path(dir_lazuli_testdata, "real_data_left.tif")
+            )
+            , cell_size = c(20, 5)
+            , lazuli_origin_x = c(8, 0)
+            , lazuli_origin_y = c(16, 0)
+            , x_compare_max = c(Inf, 250050 - 5)
+            , has_first_returns = c(FALSE, TRUE)
+        )
+
+    # 3b. keep only the datasets whose files exist
+
+        dt_datasets = dt_datasets[file.exists(path_laz) & file.exists(path_dtm)]
+        if(nrow(dt_datasets) == 0){
+            stop("No dataset files found. Run from the R folder of the repository.")
+        }
+
+    # 4. set the settings shared by every run, in meters
+        canopy_ht = 2
+        strata_breaks = c(0.5, 2, 5, 10, 20, 30)
+        n_threads = 16
+        max_allowed_difference = 1e-4
+
+    # Validation 2 (STOP). confirm both programs exist
+        if(!all(file.exists(c(exe_lazuli, exe_fusion2_gridmetrics)))){
+            stop("Missing program: ", exe_lazuli, " or ", exe_fusion2_gridmetrics)
+        }
+
+    # Validation 3 (STOP). confirm every dataset's point cloud and DTM exist
+        paths_dataset_inputs = c(dt_datasets$path_laz, dt_datasets$path_dtm)
+        if(!all(file.exists(paths_dataset_inputs))){
+            stop("Missing input: ", paste(paths_dataset_inputs[!file.exists(paths_dataset_inputs)], collapse = ", "))
+        }
+
+```
+
+# Step 2: Define helper functions
+
+Helpers that write a Lazuli settings file, run a program with its console
+output saved to a log, and read the bands of a run into one table.
+
+```{r, helpers, eval=T}
+
+    # 1. Windows-style path, for Lazuli settings files and FUSION2 arguments
+    fn_win_path = function(path){
+        normalizePath(path, winslash = "\\", mustWork = FALSE)
+    }
+
+    # 2. write a Lazuli settings file for one run of one dataset
+    fn_write_lazuli_ini = function(
+        path_ini
+        , dt_dataset_row
+        , dir_out
+        , is_exact
+        , is_legacy
+    ){
+
+        # A. settings shared by every Lazuli run
+        lines_ini = c(
+            paste0("las=", fn_win_path(dt_dataset_row$path_laz))
+            , paste0("dem=", fn_win_path(dt_dataset_row$path_dtm))
+            , paste0("output=", fn_win_path(dir_out))
+            , "user-units=meters"
+            , paste0("xres=", dt_dataset_row$cell_size)
+            , paste0("yres=", dt_dataset_row$cell_size)
+            , paste0("xorigin=", dt_dataset_row$lazuli_origin_x)
+            , paste0("yorigin=", dt_dataset_row$lazuli_origin_y)
+            , "minht=-1000"
+            , "maxht=1000"
+            , paste0("canopy=", canopy_ht)
+            , paste0("strata=", paste(strata_breaks, collapse = ","))
+            , paste0("thread=", n_threads)
+            , "skip-csm="
+            , "skip-tao="
+            , "skip-topo="
+        )
+
+        # B. the switches that differ between runs
+        if(is_exact){
+            lines_ini = c(lines_ini, "exact-heights=")
+        }
+        if(is_legacy){
+            lines_ini = c(lines_ini, "legacy-metric-files=")
+        }
+        writeLines(lines_ini, path_ini)
+        invisible(path_ini)
+    }
+
+    # 3. run a program, saving its console output; stop if it fails
+    fn_run_program = function(
+        exe
+        , args
+        , path_log
+    ){
+        exit_status = system2(
+            exe
+            , args
+            , stdout = path_log
+            , stderr = path_log
+        )
+        if(exit_status != 0){
+            stop("Run failed (exit status ", exit_status, "); see ", path_log)
+        }
+        invisible(exit_status)
+    }
+
+    # 4. read every band of one or more GeoTIFFs into a long table of cell values
+    #  - one row per cell and band: x, y, band, value; NoData cells are NA
+    fn_read_bands = function(paths_tif){
+        list_band_tables = list()
+        for(tif_i in 1:length(paths_tif)){
+            rast_bands = terra::rast(paths_tif[tif_i])
+            df_cells = terra::as.data.frame(
+                rast_bands
+                , xy = TRUE
+                , na.rm = FALSE
+            )
+            dt_cells = as.data.table(df_cells)
+            dt_cells_long = melt(
+                dt_cells
+                , id.vars = c("x", "y")
+                , variable.name = "band"
+                , value.name = "value"
+                , variable.factor = FALSE
+            )
+            list_band_tables[[tif_i]] = dt_cells_long
+        }
+        dt_band_values = rbindlist(list_band_tables)
+        dt_band_values
+    }
+
+```
+
+# Step 3: Run FUSION2 gridmetrics
+
+Four runs per dataset: all returns and first returns, each with rounded
+heights (the default) and with exact heights (/zexact). Height and intensity
+strata use the same breaks. A run is skipped when its output already exists.
+
+```{r, run_fusion2, eval=T}
+
+    # 1. list the runs: every dataset with every combination of return type and height mode
+    dt_run_modes = data.table(
+        mode_name = c("all_rounded", "first_rounded", "all_exact", "first_exact")
+        , is_first = c(FALSE, TRUE, FALSE, TRUE)
+        , is_exact = c(FALSE, FALSE, TRUE, TRUE)
+    )
+    dt_fusion2_runs = CJ(dataset = dt_datasets$dataset, mode_name = dt_run_modes$mode_name, sorted = FALSE)
+    dt_fusion2_runs_modes = merge(dt_fusion2_runs, dt_run_modes, by = "mode_name", sort = FALSE)
+    dt_fusion2_runs_modes[, run_name := paste0("f2_", dataset, "_", mode_name)]
+
+    # 2. run each one whose output is missing
+    for(run_i in 1:nrow(dt_fusion2_runs_modes)){
+
+        # A. this run's folder; skip it when its output exists
+        run_name = dt_fusion2_runs_modes$run_name[run_i]
+        dir_run = file.path(dir_check, "runs", run_name)
+        dir.create(dir_run, recursive = TRUE, showWarnings = FALSE)
+        paths_existing_tif = list.files(dir_run, pattern = "_gridmetrics\\.tif$", full.names = TRUE)
+        if(length(paths_existing_tif) > 0){
+            next
+        }
+
+        # B. the arguments
+        dt_dataset_row = dt_datasets[dataset == dt_fusion2_runs_modes$dataset[run_i]]
+        args_fusion2 = c(
+            fn_win_path(dt_dataset_row$path_laz)
+            , paste0("/ground:", fn_win_path(dt_dataset_row$path_dtm))
+            , paste0("/outdir:", fn_win_path(dir_run))
+            , paste0("/cellsize:", dt_dataset_row$cell_size)
+            , paste0("/minht:", canopy_ht)
+            , paste0("/strata:", paste(strata_breaks, collapse = ","))
+            , paste0("/intstrata:", paste(strata_breaks, collapse = ","))
+            , "/strataraster"
+            , paste0("/threads:", n_threads)
+        )
+        if(dt_fusion2_runs_modes$is_first[run_i]){
+            args_fusion2 = c(args_fusion2, "/first")
+        }
+        if(dt_fusion2_runs_modes$is_exact[run_i]){
+            args_fusion2 = c(args_fusion2, "/zexact")
+        }
+
+        # C. run it
+        fn_run_program(exe_fusion2_gridmetrics, args_fusion2, file.path(dir_run, "console.log"))
+    }
+
+    # Validation 2 (STOP). confirm each FUSION2 run wrote one multiband GeoTIFF
+        for(run_i in 1:nrow(dt_fusion2_runs_modes)){
+            dir_run = file.path(dir_check, "runs", dt_fusion2_runs_modes$run_name[run_i])
+            paths_tif = list.files(dir_run, pattern = "_gridmetrics\\.tif$", full.names = TRUE)
+            if(length(paths_tif) != 1){
+                stop("FUSION2 run ", dt_fusion2_runs_modes$run_name[run_i], " has ", length(paths_tif), " output files")
+            }
+        }
+
+```
+
+# Step 4: Run Lazuli
+
+Two runs per dataset, each computing all returns and first returns: rounded
+heights with the older file layout also written, and exact heights. The run
+folders are named for the Lazuli build, so a new build is run again.
+
+```{r, run_lazuli, eval=T}
+
+    # 1. the Lazuli build, from its --version output
+    lazuli_version_text = system2(exe_lazuli, "--version", stdout = TRUE)[1]
+    lazuli_build_id = sub("^Lazuli v", "", lazuli_version_text)
+
+    # 2. list the runs: every dataset, rounded and exact
+    dt_lazuli_modes = data.table(
+        height_mode = c("rounded", "exact")
+        , is_exact = c(FALSE, TRUE)
+        , is_legacy = c(TRUE, FALSE)
+    )
+    dt_lazuli_runs = CJ(dataset = dt_datasets$dataset, height_mode = dt_lazuli_modes$height_mode, sorted = FALSE)
+    dt_lazuli_runs_modes = merge(dt_lazuli_runs, dt_lazuli_modes, by = "height_mode", sort = FALSE)
+    dt_lazuli_runs_modes[, run_name := paste0("lazuli_", dataset, "_", height_mode, "_", lazuli_build_id)]
+
+    # 3. run each one whose output is missing
+    for(run_i in 1:nrow(dt_lazuli_runs_modes)){
+
+        # A. this run's folder; skip it when its metrics exist
+        dir_run = file.path(dir_check, "runs", dt_lazuli_runs_modes$run_name[run_i])
+        dir_lazuli_out = file.path(dir_run, "out")
+        paths_existing_tif = list.files(dir_lazuli_out, pattern = "^ht_metrics\\.tif$", recursive = TRUE)
+        if(length(paths_existing_tif) > 0){
+            next
+        }
+        dir.create(dir_run, recursive = TRUE, showWarnings = FALSE)
+
+        # B. write the settings file and run
+        dt_dataset_row = dt_datasets[dataset == dt_lazuli_runs_modes$dataset[run_i]]
+        path_ini = file.path(dir_run, "run.ini")
+        fn_write_lazuli_ini(
+            path_ini
+            , dt_dataset_row
+            , dir_lazuli_out
+            , dt_lazuli_runs_modes$is_exact[run_i]
+            , dt_lazuli_runs_modes$is_legacy[run_i]
+        )
+        fn_run_program(exe_lazuli, c("--ini-file", fn_win_path(path_ini)), file.path(dir_run, "console.log"))
+    }
+
+    # Validation 3 (STOP). confirm each Lazuli run wrote the four groups for both return types
+        nms_group_files = c("ht_metrics.tif", "cover_metrics.tif", "int_metrics.tif", "strata_metrics.tif")
+        for(run_i in 1:nrow(dt_lazuli_runs_modes)){
+            dir_lazuli_out = file.path(dir_check, "runs", dt_lazuli_runs_modes$run_name[run_i], "out")
+            for(return_type in c("AllReturns", "FirstReturns")){
+                paths_group = file.path(dir_lazuli_out, "PointMetrics", return_type, nms_group_files)
+                if(!all(file.exists(paths_group))){
+                    stop("Lazuli run ", dt_lazuli_runs_modes$run_name[run_i], " is missing ", paste(basename(paths_group)[!file.exists(paths_group)], collapse = ", "), " in ", return_type)
+                }
+            }
+        }
+
+```
+
+# Step 5: Compare every band
+
+Each FUSION2 run is paired with the Lazuli run of the same dataset and height
+mode, and the Lazuli return-type folder that matches. The bands are read into
+one table of cell values per program, matched on cell center and band name,
+and compared. The outer ring of cells is left out, and for lidar_test the
+cells past the DTM's last column.
+
+```{r, compare_bands, eval=T}
+
+    # 1. pair each FUSION2 run with its Lazuli run
+    dt_pairs = copy(dt_fusion2_runs_modes)
+    setnames(dt_pairs, "run_name", "fusion2_run")
+    dt_pairs[, height_mode := fifelse(is_exact, "exact", "rounded")]
+    dt_pairs[, lazuli_run := paste0("lazuli_", dataset, "_", height_mode, "_", lazuli_build_id)]
+    dt_pairs[, lazuli_return_type := fifelse(is_first, "FirstReturns", "AllReturns")]
+    dt_pairs_datasets = merge(
+        dt_pairs
+        , dt_datasets[, .(dataset, cell_size, x_compare_max, has_first_returns)]
+        , by = "dataset"
+        , sort = FALSE
+    )
+    dt_pairs_datasets[, is_expected_empty := is_first & !has_first_returns]
+
+    # 2. compare each pair
+    nms_first_return_bands = c("afcover", "afabovemean", "afabovemode")
+    list_pair_summaries = list()
+    for(pair_i in 1:nrow(dt_pairs_datasets)){
+        cell_size_pair = dt_pairs_datasets$cell_size[pair_i]
+
+        # A. read FUSION2's bands
+        dir_fusion2_run = file.path(dir_check, "runs", dt_pairs_datasets$fusion2_run[pair_i])
+        path_fusion2_tif = list.files(dir_fusion2_run, pattern = "_gridmetrics\\.tif$", full.names = TRUE)
+        dt_fusion2_values = fn_read_bands(path_fusion2_tif)
+        setnames(dt_fusion2_values, "value", "value_fusion2")
+
+        # B. read Lazuli's bands, from its four group files
+        dir_lazuli_groups = file.path(
+            dir_check
+            , "runs"
+            , dt_pairs_datasets$lazuli_run[pair_i]
+            , "out"
+            , "PointMetrics"
+            , dt_pairs_datasets$lazuli_return_type[pair_i]
+        )
+        dt_lazuli_values = fn_read_bands(file.path(dir_lazuli_groups, nms_group_files))
+        setnames(dt_lazuli_values, "value", "value_lazuli")
+
+        # C. keep the cells inside FUSION2's grid, less its outer ring and any cells past x_compare_max
+        x_inner_min = min(dt_fusion2_values$x) + cell_size_pair
+        x_inner_max = min(max(dt_fusion2_values$x) - cell_size_pair, dt_pairs_datasets$x_compare_max[pair_i])
+        y_inner_min = min(dt_fusion2_values$y) + cell_size_pair
+        y_inner_max = max(dt_fusion2_values$y) - cell_size_pair
+        dt_fusion2_inner = dt_fusion2_values[x >= x_inner_min & x <= x_inner_max & y >= y_inner_min & y <= y_inner_max]
+
+        # D. match cells on center and band name
+        dt_matched = merge(
+            dt_fusion2_inner
+            , dt_lazuli_values
+            , by = c("x", "y", "band")
+            , all.x = TRUE
+        )
+
+        # E. per band: cells compared, cells with values in both, NoData mismatches, and the largest difference
+        dt_matched[, is_nodata_mismatch := is.na(value_fusion2) != is.na(value_lazuli)]
+        dt_matched[, abs_difference := abs(value_fusion2 - value_lazuli)]
+        dt_band_summary = dt_matched[
+            , .(
+                n_cell = .N
+                , n_both_values = sum(!is.na(abs_difference))
+                , n_nodata_mismatch = sum(is_nodata_mismatch)
+                , n_over_limit = sum(abs_difference > max_allowed_difference, na.rm = TRUE)
+                , max_abs_difference = if(any(!is.na(abs_difference))) max(abs_difference, na.rm = TRUE) else NA_real_
+            )
+            , by = band
+        ]
+        dt_band_summary[, fusion2_run := dt_pairs_datasets$fusion2_run[pair_i]]
+
+        # F. mark bands expected to hold no values: every band of a first-return
+        #    run, and the three bands divided by the first-return count, on a
+        #    dataset without first returns
+        is_pair_empty = dt_pairs_datasets$is_expected_empty[pair_i]
+        is_dataset_without_first = !dt_pairs_datasets$has_first_returns[pair_i]
+        dt_band_summary[, is_expected_empty := is_pair_empty | (is_dataset_without_first & band %in% nms_first_return_bands)]
+        list_pair_summaries[[pair_i]] = dt_band_summary
+    }
+    dt_comparison = rbindlist(list_pair_summaries)
+
+    # 3. save the comparison table
+    path_comparison = RForInvt::file_version(
+        file.path(dir_tables, "lazuli_fusion2_band_comparison.csv")
+        , increment = TRUE
+        , note = paste("Lazuli", lazuli_build_id, "against FUSION2 0.0.6 (6b40f8a)")
+    )
+    fwrite(dt_comparison, path_comparison)
+
+    # Validation 2a (STOP). confirm every pair compared values, except first returns on a tile without them
+        dt_pair_counts = dt_comparison[, .(n_both_values = sum(n_both_values)), by = .(fusion2_run, is_expected_empty)]
+        dt_pairs_without_values = dt_pair_counts[n_both_values == 0 & !is_expected_empty]
+        if(nrow(dt_pairs_without_values) > 0){
+            stop("Pairs that compared no values: ", paste(dt_pairs_without_values$fusion2_run, collapse = ", "))
+        }
+
+    # Validation 2b (STOP). confirm every band had values in both programs in some cell, in every pair that compared values
+        dt_bands_without_values = dt_comparison[!is_expected_empty & n_both_values == 0]
+        if(nrow(dt_bands_without_values) > 0){
+            print(dt_bands_without_values)
+            stop("Bands with no cell holding values in both programs.")
+        }
+
+    # Validation 2c (STOP). confirm NoData cells agree in every band
+        if(sum(dt_comparison$n_nodata_mismatch) > 0){
+            print(dt_comparison[n_nodata_mismatch > 0])
+            stop("NoData differs between Lazuli and FUSION2 in some cells.")
+        }
+
+    # Validation 2d (STOP). confirm every band agrees within the limit
+        if(sum(dt_comparison$n_over_limit) > 0){
+            print(dt_comparison[n_over_limit > 0][order(-max_abs_difference)])
+            stop("Some cells differ by more than ", max_allowed_difference, ".")
+        }
+
+    # Validation 2e (INSPECT). confirm the band counts, cells compared, and largest differences look right
+        dt_pair_overview = dt_comparison[
+            , .(
+                n_band = .N
+                , n_both_values = sum(n_both_values)
+                , max_abs_difference = suppressWarnings(max(max_abs_difference, na.rm = TRUE))
+            )
+            , by = fusion2_run
+        ]
+        print(dt_pair_overview)
+
+```
+
+# Step 6: Compare the older file layout with the new bands
+
+The rounded Lazuli run of the lidar test file also wrote the older
+one-file-per-metric files. Each should hold the value of the band it is
+taken from, in both return types where both exist.
+
+```{r, compare_legacy, eval=T}
+
+    # 1. pairs of old file and new band
+    dir_lazuli_rounded = file.path(dir_check, "runs", paste0("lazuli_lidar_test_rounded_", lazuli_build_id), "out")
+    dt_legacy_pairs = data.table(
+        legacy_file = file.path(
+            dir_lazuli_rounded
+            , c(
+                "HeightMetrics/AllReturns/Height_P95_Meters.tif"
+                , "HeightMetrics/FirstReturns/Height_Mean_Meters.tif"
+                , "HeightMetrics/AllReturns/Height_CanopyCover_Percent.tif"
+                , "StratumMetrics/AllReturns/StratumPercent_2To5Meters_Percent.tif"
+                , "IntensityMetrics/Intensity_Mean.tif"
+            )
+        )
+        , group_file = file.path(
+            dir_lazuli_rounded
+            , "PointMetrics"
+            , c("AllReturns/ht_metrics.tif", "FirstReturns/ht_metrics.tif", "AllReturns/cover_metrics.tif", "AllReturns/strata_metrics.tif", "AllReturns/int_metrics.tif")
+        )
+        , band = c("ht_p95", "ht_mean", "canopy_cover", "stratum_02_proportion", "int_mean")
+        , band_scale = c(1, 1, 1, 100, 1)
+    )
+
+    # 2. the largest difference between each old file and its band
+    dt_legacy_pairs[, max_abs_difference := NA_real_]
+    for(legacy_i in 1:nrow(dt_legacy_pairs)){
+        rast_legacy = terra::rast(dt_legacy_pairs$legacy_file[legacy_i])
+        rast_group = terra::rast(dt_legacy_pairs$group_file[legacy_i])
+        rast_band = rast_group[[dt_legacy_pairs$band[legacy_i]]] * dt_legacy_pairs$band_scale[legacy_i]
+        rast_difference = abs(rast_legacy - rast_band)
+        max_difference = terra::global(rast_difference, "max", na.rm = TRUE)[1, 1]
+        set(
+            dt_legacy_pairs
+            , i = legacy_i
+            , j = "max_abs_difference"
+            , value = max_difference
+        )
+    }
+
+    # Validation 2 (STOP). confirm each old file equals its band
+        is_legacy_mismatch = is.na(dt_legacy_pairs$max_abs_difference) | dt_legacy_pairs$max_abs_difference > max_allowed_difference
+        if(any(is_legacy_mismatch)){
+            print(dt_legacy_pairs)
+            stop("An old-layout file differs from its band.")
+        }
+
+```

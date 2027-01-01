@@ -1,0 +1,45 @@
+#pragma once
+#ifndef LP_TOPOPARAMETER_H
+#define LP_TOPOPARAMETER_H
+
+#include"Parameter.hpp"
+
+namespace lazuli {
+	class TopoParameter : public Parameter {
+	public:
+
+		TopoParameter();
+		LAZULI_PARAMETER_REGISTER_DECLARE;
+
+		void addToCmd(BoostOptDesc& visible,
+			BoostOptDesc& hidden) override;
+
+		std::ostream& printToIni(std::ostream& o) override;
+
+		ParamCategory getCategory() const override;
+
+		void renderGui() override;
+
+		void importFromBoost() override;
+		void updateUnits() override;
+
+		bool prepareForRun() override;
+		void cleanAfterRun() override;
+
+		void reset() override;
+
+		const std::vector<coord_t>& topoWindows();
+		const std::vector<std::string>& topoWindowNames();
+
+		bool useRadians();
+
+	private:
+		Title _title{ "Topography Options" };
+		MultiNumericTextBoxWithUnits _topoWindows;
+		std::vector<std::string> _topoWindowNames;
+		bool _runPrepared = false;
+		RadioBoolean _useRadians{ "radians","Radians","Degrees" };
+	};
+}
+
+#endif

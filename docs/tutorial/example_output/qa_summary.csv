@@ -1,0 +1,9 @@
+metric,value,total_cells,note
+total_data_cells,66,66,10m cells with at least one pulse (includes partial-coverage edge cells)
+interior_data_cells,36,36,10m cells with pulses AND all 4 N/S/E/W neighbors covered; the denominator for pulse-density compliance
+edge_cells_excluded,30,30,10m cells with pulses but a missing N/S/E/W neighbor; excluded from compliance to avoid partial-coverage bias
+pulse_density_compliant_cells,36,36,interior cells with density >= 7.92 pulses/m^2; denominator = interior_data_cells
+pulse_density_compliance_pct,100,36,target>=8 pulses/m^2 (tol -1%); compliant = density >= 7.92 pulses/m^2; denominator = interior_data_cells
+ground_void_cells,0,0,cellsize=; cells with zero class-2 returns; denominator = ground cells whose parent 10m cell is interior
+ground_void_pct,0,0,cellsize=; denominator = ground cells whose parent 10m cell is interior
+multi_flightline_cells,65,66,cells with >=2 distinct point source IDs; denominator = cells with flightline coverage
