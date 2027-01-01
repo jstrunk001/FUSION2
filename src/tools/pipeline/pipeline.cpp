@@ -793,7 +793,7 @@ static int RunPipeline(int argc, char* argv[]) {
     jobOpts.generateVRT = false;
     jobOpts.splitDir = processingDir / "_tile_points";
     fusion::batch::BatchPipeline batch(gridSpec, jobOpts);
-    const std::vector<fusion::batch::TileInfo>& tiles = batch.GetTiles();
+    const std::vector<fusion::batch::TileInfo> tiles = batch.GetTiles();
     std::vector<std::string> inputKeys = fusion::batch::BuildInputKeys(tiles, gridSpec, inputFiles);
 
     // 5b. a name in /tiles that is not in the grid is a mistake, not an empty job
@@ -1013,12 +1013,9 @@ static int RunPipeline(int argc, char* argv[]) {
     fusion::batch::StatusMessenger::Instance().SendStatus("Starting pipeline: " + parser.GetOption("pipeline").value_or(parser.GetOption("tool").value_or("")));
 
     // 11. Per-tile task: Stage 0 clip, then chain the requested stages.
-    //  - a tile reads input points only when it is in the requested subset
-    //    and its Stage 0 clip is not already done; BatchPipeline splits
-    //    shared input files only for those tiles
-    auto needsPoints = [&](const fusion::batch::TileInfo& tile) -> bool {
-        return isSelected(tile.name) && !inputKeyOf(tile).empty() && !isKnownEmpty(tile) && findNeeds(tile).needsClip;
-    };
+    //  - BatchPipeline splits shared input files only for tiles whose Stage 0
+    //    clip is not already done
+    auto needsPoints = [&](const fusion::batch::TileInfo& tile) -> bool { return findNeeds(tile).needsClip; };
 
     // Runs one step of a tile: records that it started, does the work, and
     // records how it ended. An error raised by the work is that step's failure.
@@ -1060,15 +1057,13 @@ static int RunPipeline(int argc, char* argv[]) {
     };
 
     auto tileTask = [&](const fusion::batch::TileInfo& tile, const fusion::batch::PipelineJobOptions&) -> bool {
-        // A. leave out tiles that are not wanted or already known to be empty
-        if (!isSelected(tile.name) || isKnownEmpty(tile)) return true;
+        // A. what earlier runs left to do
         TileNeeds needs = findNeeds(tile);
         std::filesystem::path logPath = tileDirOf(tile) / "log.txt";
 
         // B. Stage 0: buffered clip, resumable exactly like every other stage.
         if (needs.needsClip) {
             StageStatus clipStatus = runStep(tile, kClipStage, clipPathOf(tile), [&]() -> StepOutcome {
-                if (inputKeyOf(tile).empty()) return {StageStatus::NoData, 0, "no input file covers the tile"};
                 std::filesystem::create_directories(tileDirOf(tile));
                 ClipOutcome clip = isRasterInput
                     ? MaterializeTileRasterClip(rasterInputPath, rasterInputInfo, tile, clipPathOf(tile))
@@ -1124,6 +1119,27 @@ static int RunPipeline(int argc, char* argv[]) {
     //     state file cannot be written.
     std::atomic<bool> isStopRequested{false};
     std::atomic<size_t> numTilesStarted{0};
+
+    //  - tiles that no input file covers are settled here, so a large area
+    //    with few files costs little more than the tiles it has points for
+    batch.KeepTiles([&](const fusion::batch::TileInfo& tile) -> bool {
+        if (!isSelected(tile.name)) return false;
+        if (!inputKeyOf(tile).empty()) return !isFinishedTile(tile);
+        if (isKnownEmpty(tile)) return false;
+        StageResult result;
+        result.tile = tile.name;
+        result.stage = kClipStage;
+        result.status = StageStatus::NoData;
+        result.startedAt = fusion::batch::CurrentTimestamp();
+        result.finishedAt = result.startedAt;
+        result.settingsKey = plan.clipKey;
+        result.message = "no input file covers the tile";
+        state.Record(result);
+        return false;
+    });
+    const size_t numTilesToRun = batch.GetTiles().size();
+    std::cout << "[Pipeline] " << tiles.size() << " tile(s) in the run, " << numTilesToRun << " to process.\n";
+
     auto shouldStop = [&]() -> bool {
         std::error_code existsError;
         if (!isStopRequested && std::filesystem::exists(stopRequestPath, existsError)) isStopRequested = true;
@@ -1139,7 +1155,7 @@ static int RunPipeline(int argc, char* argv[]) {
         return finishRun("stopped", "Stopped: " + statePath.u8string() + " could not be written; is the disk full?", kExitCouldNotRun);
     }
     //  - a request that came after the last tile had started changes nothing
-    if (isStopRequested && numTilesStarted < tiles.size()) {
+    if (isStopRequested && numTilesStarted < numTilesToRun) {
         return finishRun("stopped", "Stopped on request. Run the same command again to continue.", kExitStopped);
     }
 
@@ -1200,6 +1216,10 @@ static int RunPipeline(int argc, char* argv[]) {
     size_t numEmptyTiles = 0;
     for (const auto& tile : tiles) {
         bool isFailed = false;
+        if (inputKeyOf(tile).empty()) {
+            ++numEmptyTiles;
+            continue;
+        }
         for (const auto& stageName : runInfo.stages) {
             auto result = state.Find(tile.name, stageName);
             if (!result) continue;

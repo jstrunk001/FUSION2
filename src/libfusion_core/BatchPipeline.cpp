@@ -228,6 +228,11 @@ BatchPipeline::BatchPipeline(TileGridSpec gridSpec, PipelineJobOptions jobOption
     std::filesystem::create_directories(m_options.outputDir);
 }
 
+void BatchPipeline::KeepTiles(const std::function<bool(const TileInfo& tile)>& isWanted) {
+    m_tiles.erase(std::remove_if(m_tiles.begin(), m_tiles.end(), [&](const TileInfo& tile) { return !isWanted(tile); }),
+                  m_tiles.end());
+}
+
 bool BatchPipeline::ExecutePipeline(const std::function<bool(const TileInfo& tile, const PipelineJobOptions& opts)>& tileTask,
                                     const std::function<bool(const TileInfo& tile)>& needsPoints,
                                     const std::function<bool()>& shouldStop) {

@@ -212,8 +212,13 @@ public:
                          const std::function<bool(const TileInfo& tile)>& needsPoints = {},
                          const std::function<bool()>& shouldStop = {});
 
-    // Every tile of the run, in tile-ID order (tileID is the position plus 1).
+    // Every tile of the run, in tile-ID order. Until KeepTiles is called, tileID
+    // is the position plus 1.
     const std::vector<TileInfo>& GetTiles() const { return m_tiles; }
+
+    // Leaves out the tiles that isWanted rejects. The others keep their IDs
+    // and names. Call before ExecutePipeline.
+    void KeepTiles(const std::function<bool(const TileInfo& tile)>& isWanted);
 
     const std::vector<std::filesystem::path>& GetGeneratedTileRasters() const { return m_tileRasterPaths; }
     std::filesystem::path GetVRTPath() const { return m_vrtPath; }

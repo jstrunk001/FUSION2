@@ -126,6 +126,13 @@ def started_tiles(out, rows_before):
     return {row["tile"] for row in read_state(out)[1][rows_before:]}
 
 
+def tools_running_in(folder):
+    """Process IDs of programs whose command line names a folder, including suspended ones."""
+    query = (f"Get-CimInstance Win32_Process | Where-Object {{ $_.Name -notlike 'powershell*' -and "
+             f"$_.CommandLine -like '*{folder}*' }} | ForEach-Object ProcessId")
+    return subprocess.run(["powershell", "-NoProfile", "-Command", query], capture_output=True, text=True).stdout.split()
+
+
 def assert_same_outputs(out_a, out_b, names):
     for name in names:
         if name.endswith(".csv"):
@@ -171,9 +178,9 @@ def check_force_stop():
     assert read_info(cut)["state"] == "running", "a run stopped by force must still read as running"
 
     # 2. the tools it had started end with it
-    time.sleep(0.5)
-    sizes = [sorted((p.name, p.stat().st_mtime_ns) for p in (cut / "_processing").rglob("*")) for _ in range(2) if not time.sleep(0.5)]
-    assert sizes[0] == sizes[1], "a tool was still writing after pipeline was stopped"
+    time.sleep(1)
+    left = tools_running_in(cut)
+    assert not left, f"tools still exist after pipeline was stopped: {left}"
 
     # 3. run again: finished tiles are kept, and the results are the same
     run(source, cut, *options)
