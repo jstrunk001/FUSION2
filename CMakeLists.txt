@@ -131,6 +131,10 @@ add_library(fusion_core STATIC
     src/libfusion_core/CoordTransform.cpp
     src/libfusion_core/LasCrs.cpp
     src/libfusion_core/CrsOptions.cpp
+    src/libfusion_core/SurfaceReader.cpp
+    src/libfusion_core/CellGrid.cpp
+    src/libfusion_core/TerrainMetrics.cpp
+    src/libfusion_core/CanopySurfaceMetrics.cpp
     deps/sqlite3_amalgamation/sqlite3.c
 )
 
@@ -231,6 +235,9 @@ target_link_libraries(cloudmetrics PRIVATE fusion_core)
 add_executable(topometrics src/tools/topometrics/topometrics.cpp)
 target_link_libraries(topometrics PRIVATE fusion_core)
 
+add_executable(canopystats src/tools/canopystats/canopystats.cpp)
+target_link_libraries(canopystats PRIVATE fusion_core)
+
 add_executable(gridsurfacestats src/tools/gridsurfacestats/gridsurfacestats.cpp)
 target_link_libraries(gridsurfacestats PRIVATE fusion_core)
 
@@ -276,6 +283,9 @@ add_executable(fusion_tests
     tests/cpp/test_crs.cpp
     tests/cpp/test_las_reprojection.cpp
     tests/cpp/test_crs_options.cpp
+    tests/cpp/test_surface_reader.cpp
+    tests/cpp/test_terrain_metrics.cpp
+    tests/cpp/test_canopy_surface_metrics.cpp
 )
 target_link_libraries(fusion_tests PRIVATE fusion_core)
 add_test(NAME fusion_tests COMMAND fusion_tests)
