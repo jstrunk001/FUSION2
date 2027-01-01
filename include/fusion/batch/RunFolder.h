@@ -162,8 +162,8 @@ public:
     void RecordHeader(const InputFileFacts& file);
 
     // Records how many points were read: "ok" when pointsRead is the number
-    // the header states, "damaged" when it is smaller.
-    void RecordPointsRead(const InputFileFacts& file, uint64_t pointsRead, const std::string& message);
+    // the header states, "damaged" when it is smaller (or when forceDamaged is true).
+    void RecordPointsRead(const InputFileFacts& file, uint64_t pointsRead, const std::string& message, bool forceDamaged = false);
 
     // True when the file's current row says damaged or unreadable.
     bool HasProblem(const InputFileFacts& file) const;

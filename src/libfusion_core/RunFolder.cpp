@@ -447,9 +447,9 @@ void InputFileLog::RecordHeader(const InputFileFacts& file) {
     Append(file, file.isReadable ? "ok" : "unreadable", "", file.message);
 }
 
-void InputFileLog::RecordPointsRead(const InputFileFacts& file, uint64_t pointsRead, const std::string& message) {
+void InputFileLog::RecordPointsRead(const InputFileFacts& file, uint64_t pointsRead, const std::string& message, bool forceDamaged) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    std::string status = pointsRead < file.pointCount ? "damaged" : "ok";
+    std::string status = (forceDamaged || pointsRead < file.pointCount) ? "damaged" : "ok";
     std::string readText = std::to_string(pointsRead);
     auto found = m_rows.find(file.path.u8string());
     if (found != m_rows.end() && found->second.status == status && found->second.pointsRead == readText &&

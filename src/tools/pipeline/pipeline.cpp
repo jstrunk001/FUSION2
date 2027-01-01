@@ -19,8 +19,10 @@
 #include "fusion/batch/RunFolder.h"
 #include "fusion/batch/StagePlan.h"
 #include "fusion/cli/CrsOptions.h"
+#include "fusion/cli/InputCheckOptions.h"
 #include "fusion/crs/LasCrs.h"
 #include "fusion/raster/GDALRaster.h"
+#include "fusion/lidar/InputFileLog.h"
 #include "fusion/lidar/InputResolver.h"
 #include "fusion/lidar/LASPointCloud.h"
 
@@ -538,6 +540,7 @@ static int RunPipeline(int argc, char* argv[]) {
     parser.AddFlag("cleanup", "Delete the processing subfolder after a fully successful run. Raster stages also need /merge, because their .vrt files read the tiles in that folder");
     parser.AddFlag("merge", "Also merge each raster stage's VRT into a single global GeoTIFF");
     fusion::cli::CrsOptions::RegisterOptions(parser);
+    fusion::cli::InputCheckOptions::RegisterOptions(parser);
 
     // Options forwarded verbatim into whichever stage understands them.
     for (const auto& name : kForwardableOptions) {
@@ -550,6 +553,7 @@ static int RunPipeline(int argc, char* argv[]) {
     if (!parser.Parse(argc, argv)) {
         return kExitOk;
     }
+    fusion::cli::InputCheckOptions::Apply(parser);
 
     auto optInput = parser.GetOption("input");
     auto optOutput = parser.GetOption("output");
@@ -1150,6 +1154,33 @@ static int RunPipeline(int argc, char* argv[]) {
             ++numTilesStarted;
             return tileTask(tile, opts);
         }, needsPoints, shouldStop);
+
+    // 12b. Copy point-read results from the LAS reader log into input_files.csv.
+    //      Only files in inputFiles are copied, so temporary per-tile clips are
+    //      left out. Healthy partial COPC reads stay "ok" rather than being
+    //      marked damaged for reading fewer points than the whole header count.
+    std::unordered_map<std::string, size_t> inputFileIndex;
+    for (size_t i = 0; i < inputFiles.size(); ++i) {
+        inputFileIndex[inputFiles[i].path.u8string()] = i;
+    }
+    for (const auto& rec : fusion::lidar::InputFileLog::Instance().Files()) {
+        if (!rec.isReadAttempted && rec.status == fusion::lidar::InputFileStatus::Ok) continue;
+        std::error_code normEc;
+        std::string key = std::filesystem::absolute(rec.path, normEc).lexically_normal().u8string();
+        auto found = inputFileIndex.find(key);
+        if (found == inputFileIndex.end()) continue;
+        const InputFileFacts& file = inputFiles[found->second];
+        if (rec.status == fusion::lidar::InputFileStatus::Damaged) {
+            inputFileLog.RecordPointsRead(file, rec.pointsRead, rec.message, true);
+        } else if (rec.status == fusion::lidar::InputFileStatus::Ok && !rec.isPartialRead) {
+            inputFileLog.RecordPointsRead(file, rec.pointsRead, rec.message);
+        } else if (rec.status == fusion::lidar::InputFileStatus::Unreadable) {
+            InputFileFacts unreadable = file;
+            unreadable.isReadable = false;
+            if (!rec.message.empty()) unreadable.message = rec.message;
+            inputFileLog.RecordHeader(unreadable);
+        }
+    }
 
     if (state.HasWriteError()) {
         return finishRun("stopped", "Stopped: " + statePath.u8string() + " could not be written; is the disk full?", kExitCouldNotRun);
