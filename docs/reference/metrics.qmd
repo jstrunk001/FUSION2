@@ -81,6 +81,12 @@ Calculated by `returndensity.exe` and `gridmetrics.exe`:
 
 ---
 
+## Terrain and Canopy Surface Products
+
+`topometrics` writes the terrain products in @tbl-topometrics-products, and `canopystats` writes `csm_max`, `csm_mean`, `csm_stddev`, and `csm_rumple` (@sec-canopystats). The math is in `TerrainMetrics.h` and `CanopySurfaceMetrics.h`.
+
+---
+
 ## Surface Area Ratio, Roughness & Cut/Fill Volume
 
 Computed by `fusion::metrics::ComputeSurfaceStatsGrid`/`SummarizeSurfaceStats` (`SurfaceStats.h`), and exposed from three places: the standalone `gridsurfacestats.exe`, `gridmetrics.exe`'s `/surfstats` flag (per-cell raster bands, fed from the same `ht_max`/`ht_mean` grid gridmetrics already holds), and `cloudmetrics.exe`'s `/surfstats` flag (scalar summary over a scratch `/cellsize` grid). No TIN/Delaunay triangulation is used -- surface area ratio is a direct closed-form derivation from Horn's-method slope (the same 3x3-neighbor calculation `topometrics.exe` uses for slope/aspect).

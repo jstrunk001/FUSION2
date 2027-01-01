@@ -1,9 +1,10 @@
-# `topometrics`: slope and aspect {#sec-topometrics}
+# `topometrics`: slope, aspect, and other terrain products {#sec-topometrics}
 
 ## What it does
 
-`topometrics` computes terrain slope and aspect from a ground elevation
-raster. Slope and aspect affect site productivity, solar exposure, and
+`topometrics` computes terrain products from a ground elevation raster:
+slope and aspect by default, and the others in @tbl-topometrics-products on
+request. Slope and aspect affect site productivity, solar exposure, and
 snow and moisture, so they are standard covariates alongside lidar
 metrics in forest models. `topometrics` works on any ground raster, not
 only one made by `groundfilter`.
@@ -12,7 +13,61 @@ Slope is in degrees from horizontal. Aspect is the compass direction the
 slope faces, in degrees clockwise from north (0 = north, 90 = east).
 Both are computed from each cell's eight neighbours with Horn's method,
 the same method GIS software commonly uses. Cells on the outer edge have
-no full set of neighbours and are left empty.
+no full set of neighbours and are left empty. Exactly level cells face
+nowhere, so their aspect is empty.
+
+| `/metrics` word | Band | Meaning |
+|:---------|:---------------------|:----------------------------------------|
+| `elevation` | `mean_elevation` | Mean elevation of the cell. |
+| `slope` | `slope_degrees` | Steepness. |
+| `aspect` | `aspect_degrees` | Compass direction the slope faces. |
+| `curvature` | `curvature` | Overall curvature; positive on rounded hills, negative in hollows. |
+| `profile` | `profile_curvature` | Curvature along the slope; positive where the slope steepens downhill. |
+| `plan` | `plan_curvature` | Curvature across the slope; positive in hollows that gather water, negative on spurs. |
+| `sri` | `solar_radiation_index` | Sunlight received for the cell's slope, aspect, and latitude, from 0 (little) to 2 (a lot). |
+| `tri` | `topo_ruggedness_index` | Ruggedness: square root of the summed squared differences from the eight neighbours, in elevation units. |
+| `tpi` | `topo_position_index_<radius>` | Elevation minus the mean elevation of a ring at the given radius; positive on ridges, negative in valleys. |
+
+: Terrain products. {#tbl-topometrics-products}
+
+Curvatures are 100 times the change in slope per unit of distance. Profile
+and plan curvature and the solar radiation index are empty on exactly level
+cells. Topographic position uses whatever part of the ring lies on the
+raster, so it has values up to the edge, but those near the edge rest on
+part of a ring.
+
+## Larger cells
+
+`/cellsize` averages the ground raster to larger cells first and computes
+every product from the averages. Cells start at multiples of the cell size.
+`/align` uses the cells of an existing raster instead, for example to match
+a `gridmetrics` output exactly:
+
+```bash
+topometrics ground_dem.tif /metrics:all /tpiradius:150,500 /align:out/gridmetrics.tif /output:out/terrain.tif
+```
+
+## Other coordinate systems and units
+
+Slope, curvature, and ruggedness compare heights with distances, so both
+must be in the same unit. `/outcrs` takes care of it: the ground raster is
+resampled once (bilinear) to that system, its heights are converted to the
+system's height unit, and the products are computed from the result. The
+products themselves are never resampled. Without `/outcrs`, use `/zmult` when
+the two units differ.
+
+```bash
+topometrics ground_dem_feet.tif /outcrs:EPSG:32610 /cellsize:30 /metrics:all /output:out/terrain_utm.tif
+```
+
+## Memory
+
+At the raster's own resolution, `topometrics` holds the raster and one
+output band, 8 bytes per pixel, plus GDAL's file cache (5% of the computer's
+memory unless `GDAL_CACHEMAX` is set). A table needs every band at once.
+With `/cellsize` or `/align`, one row of output cells is read at a time, so
+large rasters need little memory: a 12,000 x 12,000 raster took 2.8 GB at its
+own resolution and 0.6 GB averaged to 30 m cells, most of it the cache.
 
 ## Example commands
 
@@ -33,8 +88,9 @@ that FUSION2 did not produce.
 
 ## Outputs
 
-One GeoTIFF on the input raster's grid, with two bands:
-`slope_degrees` and `aspect_degrees`.
+One GeoTIFF on the input raster's grid (or the grid from `/cellsize`,
+`/align`, or `/outcrs`) with one band per product. The example writes two
+bands: `slope_degrees` and `aspect_degrees`.
 
 ## Results
 

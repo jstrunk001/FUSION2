@@ -52,6 +52,10 @@ that appear under many tools are described once in
 
 {{< include ../generated/help/topometrics.md >}}
 
+## `canopystats`
+
+{{< include ../generated/help/canopystats.md >}}
+
 ## `gridsurfacestats`
 
 {{< include ../generated/help/gridsurfacestats.md >}}
