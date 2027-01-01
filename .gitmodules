@@ -1,0 +1,3 @@
+[submodule "lazuli/src/nativefiledialog-extended"]
+	path = lazuli/src/nativefiledialog-extended
+	url = https://github.com/btzy/nativefiledialog-extended.git

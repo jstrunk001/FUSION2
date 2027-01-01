@@ -28,3 +28,8 @@ Licensing status of this code is to be confirmed.
 
 GDAL, PROJ, LASzip, and SQLite, each under its own license. The exact versions and
 license texts are to be listed here.
+
+## Lazuli
+
+The `lazuli/` folder holds the Lazuli interface and engine, derived from Lapis. Its license is
+`lazuli/LICENSE.txt` (BSD 3-Clause). Parts of the FUSION2 tools ported from it keep the same notice.
