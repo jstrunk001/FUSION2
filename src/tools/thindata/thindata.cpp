@@ -1,6 +1,7 @@
 // thindata.cpp : Modernized ThinData Executable for FUSION2
 //
 #include "fusion/cli/ArgumentParser.h"
+#include "fusion/cli/InputCheckOptions.h"
 #include "fusion/cli/ZTransform.h"
 #include "fusion/lidar/InputResolver.h"
 #include "fusion/lidar/MergedPointCloudReader.h"
@@ -19,10 +20,12 @@ int main(int argc, char* argv[]) {
     parser.AddOption("cellsize", "Grid cell size for 2D spatial thinning (same units as the input)", "1.0");
     fusion::lidar::PointFilter::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterOptions(parser);
+    fusion::cli::InputCheckOptions::RegisterOptions(parser);
 
     if (!parser.Parse(argc, argv)) {
         return 0;
     }
+    fusion::cli::InputCheckOptions::Apply(parser);
 
     const auto& posArgs = parser.GetPositionalArgs();
     if (posArgs.empty()) {
@@ -87,5 +90,5 @@ int main(int argc, char* argv[]) {
               << (100.0 * outCount / (inCount > 0 ? inCount : 1)) << "%).\n";
     std::cout << "[ThinData] Output written to: " << outputPath << "\n";
 
-    return 0;
+    return fusion::lidar::InputFileLog::Instance().FinishRun(0);
 }

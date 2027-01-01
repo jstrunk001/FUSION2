@@ -178,6 +178,14 @@ void COPCIndex::SortAndAccumulate() {
     }
 }
 
+uint64_t COPCIndex::PointCount() const {
+    uint64_t pointCount = 0;
+    for (const auto& chunk : m_chunks) {
+        pointCount += static_cast<uint64_t>(chunk.pointCount);
+    }
+    return pointCount;
+}
+
 std::vector<COPCChunk> COPCIndex::QueryChunks(double minX, double minY, double maxX, double maxY) const {
     std::vector<COPCChunk> result;
     for (const auto& chunk : m_chunks) {

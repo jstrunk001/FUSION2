@@ -49,8 +49,7 @@ bool WritePointCountRaster(const std::vector<std::filesystem::path>& files,
     }
     raster.SetBandDescription(1, "point_density");
     bool wrote = raster.WriteBandData(1, counts);
-    raster.Close();
-    return wrote;
+    return raster.Close() && wrote;
 }
 
 } // namespace fusion::lidar

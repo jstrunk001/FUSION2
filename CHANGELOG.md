@@ -39,6 +39,33 @@ README's "Distributing built tools" section.
   different systems, and every tile declares the run's coordinate system. A
   `/ground` raster in another system works with `gridmetrics`; with
   `canopymodel` and `densitymetrics` the run stops and says what to do.
+- Damaged and unreadable point files are named, with the points expected and
+  read, by every tool that reads point clouds, and the run ends with exit
+  code 2. Before, a LAZ file cut to half its length was read up to the cut
+  with no message and exit code 0. `/strictinput` stops at the first such file
+  with exit code 1.
+- A tool given several files skips one it cannot open and processes the rest
+  (exit code 2). Before, `canopymodel`, `clipdata`, and the other tools that
+  merge files stopped with exit code 1.
+- A COPC file whose index was cut off is read from start to end, so its
+  missing points are found. Before, it gave no points and no message.
+- `gridmetrics` on a folder writes `input_files.csv`, listing the condition of
+  every input file (`docs/run_folder_format.md`).
+- `gridmetrics` writes each raster under a temporary name and renames it when
+  complete. Rasters that cannot be created, written, or closed, and failed
+  tiles, now give a nonzero exit code; `canopymodel`, `groundfilter`,
+  `returndensity`, and `densitymetrics` also return 1 when their raster
+  cannot be written.
+- GeoTIFFs over 2 GB before compression are written as BigTIFF, in every tool
+  and in merged mosaics. A compressed file over 4 GB failed before.
+- A coordinate system stored after the points (an extended record, allowed in
+  LAS 1.4) is read. Before, such a file was treated as declaring none, and
+  `/outcrs` left its points where they were. A file whose extended records lie
+  outside the file is reported as damaged, and is not converted unless `/incrs`
+  gives its system.
+- With `/outcrs`, each file that declares no coordinate system is named (the
+  first ten on the console, all in `input_files.csv`).
+- `gridmetrics /cog` writes cloud-optimized GeoTIFFs.
 
 ## [0.0.8] - 2026-12-25
 

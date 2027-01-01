@@ -1,6 +1,7 @@
 // catalog.cpp : Modernized Catalog Executable for FUSION2
 //
 #include "fusion/cli/ArgumentParser.h"
+#include "fusion/cli/InputCheckOptions.h"
 #include "fusion/lidar/InputResolver.h"
 #include "fusion/lidar/PointDensity.h"
 #include "fusion/lidar/LASPointCloud.h"
@@ -16,10 +17,12 @@ int main(int argc, char* argv[]) {
     parser.SetPositionalArgsUsage("<input.las/laz or directory>");
     parser.AddOption("density", "Output GeoTIFF point density raster cell size");
     parser.AddOption("output", "Output CSV summary report file path");
+    fusion::cli::InputCheckOptions::RegisterOptions(parser);
 
     if (!parser.Parse(argc, argv)) {
         return 0;
     }
+    fusion::cli::InputCheckOptions::Apply(parser);
 
     const auto& posArgs = parser.GetPositionalArgs();
     if (posArgs.empty()) {
@@ -45,9 +48,11 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    size_t openedCount = 0;
     for (const auto& file : files) {
         fusion::lidar::LASReader reader;
         if (reader.Open(file)) {
+            ++openedCount;
             const auto& h = reader.GetHeader();
             std::cout << "  File: " << file.filename().string()
                       << " | Points: " << h.pointCount
@@ -59,8 +64,22 @@ int main(int argc, char* argv[]) {
                     << h.minZ << "," << h.maxZ << "," << (int)h.pointFormat << ","
                     << (h.isCompressed ? "1" : "0") << "\n";
             }
+
+            // The header does not show that points are missing. Only when the
+            // file is too short for the points it states are they read, to
+            // count the ones that are there.
+            if (!reader.IsFileLengthPlausible()) {
+                fusion::lidar::PointRecord pt;
+                while (reader.ReadNextPoint(pt)) {
+                }
+            }
             reader.Close();
         }
+    }
+
+    if (openedCount == 0) {
+        std::cerr << "Error: none of the input files could be read.\n";
+        return fusion::lidar::InputFileLog::Instance().FinishRun(1);
     }
 
     if (csv.is_open()) {
@@ -88,5 +107,5 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    return 0;
+    return fusion::lidar::InputFileLog::Instance().FinishRun(0);
 }

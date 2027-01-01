@@ -1,6 +1,7 @@
 // filterdata.cpp : Modernized FilterData Executable for FUSION2
 //
 #include "fusion/cli/ArgumentParser.h"
+#include "fusion/cli/InputCheckOptions.h"
 #include "fusion/cli/ZTransform.h"
 #include "fusion/lidar/InputResolver.h"
 #include "fusion/lidar/MergedPointCloudReader.h"
@@ -20,10 +21,12 @@ int main(int argc, char* argv[]) {
     parser.AddOption("maxz", "Maximum Z elevation threshold (in output vertical units, after /zmult and /zshift)");
     fusion::lidar::PointFilter::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterOptions(parser);
+    fusion::cli::InputCheckOptions::RegisterOptions(parser);
 
     if (!parser.Parse(argc, argv)) {
         return 0;
     }
+    fusion::cli::InputCheckOptions::Apply(parser);
 
     const auto& posArgs = parser.GetPositionalArgs();
     if (posArgs.empty()) {
@@ -85,5 +88,5 @@ int main(int argc, char* argv[]) {
     std::cout << "[FilterData] Read " << inCount << " points, retained " << outCount << " points.\n";
     std::cout << "[FilterData] Output written to: " << outputPath << "\n";
 
-    return 0;
+    return fusion::lidar::InputFileLog::Instance().FinishRun(0);
 }

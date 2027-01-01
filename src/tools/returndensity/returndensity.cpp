@@ -1,6 +1,7 @@
 // returndensity.cpp : Modernized ReturnDensity Executable for FUSION2
 //
 #include "fusion/cli/ArgumentParser.h"
+#include "fusion/cli/InputCheckOptions.h"
 #include "fusion/raster/GDALRaster.h"
 #include "fusion/lidar/InputResolver.h"
 #include "fusion/lidar/MergedPointCloudReader.h"
@@ -21,10 +22,12 @@ int main(int argc, char* argv[]) {
     fusion::lidar::PointFilter::RegisterOptions(parser);
     parser.AddOption("output-table", "Also write a multicolumn table alongside the raster (path ending in .csv or .sqlite) -- omit to skip table output entirely");
     parser.AddFlag("noraster", "Skip writing the GeoTIFF raster -- only valid together with /output-table, since a run must produce at least one output");
+    fusion::cli::InputCheckOptions::RegisterOptions(parser);
 
     if (!parser.Parse(argc, argv)) {
         return 0;
     }
+    fusion::cli::InputCheckOptions::Apply(parser);
 
     const auto& posArgs = parser.GetPositionalArgs();
     if (posArgs.empty()) {
@@ -110,9 +113,15 @@ int main(int argc, char* argv[]) {
             outRaster.SetBandDescription(2, "first_return_ratio_pct");
             outRaster.WriteBandData(2, firstReturnRatioData);
 
-            outRaster.Close();
+            if (!outRaster.Close()) {
+                std::cerr << "Error: could not finish writing raster " << outputPath << ".\n";
+                return fusion::lidar::InputFileLog::Instance().FinishRun(1);
+            }
             std::cout << "[ReturnDensity] Successfully output density GeoTIFF (" << ptsRead << " points processed from "
                       << inputFiles.size() << " file(s)): " << outputPath << "\n";
+        } else {
+            std::cerr << "Error: could not create raster " << outputPath << ".\n";
+            return fusion::lidar::InputFileLog::Instance().FinishRun(1);
         }
     }
 
@@ -127,5 +136,5 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    return 0;
+    return fusion::lidar::InputFileLog::Instance().FinishRun(0);
 }
