@@ -1,6 +1,7 @@
 // clipdata.cpp : Modernized ClipData Executable for FUSION2
 //
 #include "fusion/cli/ArgumentParser.h"
+#include "fusion/cli/InputCheckOptions.h"
 #include "fusion/cli/ZTransform.h"
 #include "fusion/raster/GDALRaster.h"
 #include "fusion/lidar/InputResolver.h"
@@ -136,10 +137,12 @@ int main(int argc, char* argv[]) {
     fusion::lidar::PointFilter::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterGroundOptions(parser);
+    fusion::cli::InputCheckOptions::RegisterOptions(parser);
 
     if (!parser.Parse(argc, argv)) {
         return 0;
     }
+    fusion::cli::InputCheckOptions::Apply(parser);
 
     const auto& posArgs = parser.GetPositionalArgs();
     if (posArgs.empty()) {
@@ -220,7 +223,7 @@ int main(int argc, char* argv[]) {
                   << featureSet.FeatureCount() << " polygon feature(s) -> " << outputPath << "...\n";
         int rc = RunMultiFileClip(reader, featureSet, outputPath, minX, minY, maxX, maxY, zMin, zMax, hasGround, groundRaster, pointFilter, zTransform, groundTransform);
         reader.Close();
-        return rc;
+        return fusion::lidar::InputFileLog::Instance().FinishRun(rc);
     }
 
     fusion::lidar::LASWriter writer;
@@ -263,5 +266,5 @@ int main(int argc, char* argv[]) {
     writer.Close();
 
     std::cout << "[ClipData] Successfully wrote " << clippedCount << " clipped points to " << outputPath << "\n";
-    return 0;
+    return fusion::lidar::InputFileLog::Instance().FinishRun(0);
 }

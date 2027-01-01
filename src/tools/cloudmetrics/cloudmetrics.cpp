@@ -1,6 +1,7 @@
 // cloudmetrics.cpp : Modernized CloudMetrics Executable for FUSION2
 //
 #include "fusion/cli/ArgumentParser.h"
+#include "fusion/cli/InputCheckOptions.h"
 #include "fusion/cli/ParseUtil.h"
 #include "fusion/cli/ZTransform.h"
 #include "fusion/cli/CrsOptions.h"
@@ -298,10 +299,12 @@ int main(int argc, char* argv[]) {
     fusion::cli::ZTransform::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterGroundOptions(parser);
     fusion::cli::CrsOptions::RegisterOptions(parser);
+    fusion::cli::InputCheckOptions::RegisterOptions(parser);
 
     if (!parser.Parse(argc, argv)) {
         return 0;
     }
+    fusion::cli::InputCheckOptions::Apply(parser);
 
     const auto& posArgs = parser.GetPositionalArgs();
     if (posArgs.empty()) {
@@ -779,7 +782,7 @@ int main(int argc, char* argv[]) {
             std::cout << "[CloudMetrics] Height normalization applied using ground DEM.\n";
         }
         std::cout << "[CloudMetrics] Output written to: " << outputPath << "\n";
-        return 0;
+        return fusion::lidar::InputFileLog::Instance().FinishRun(0);
     }
 
     std::cout << "[CloudMetrics] Processing point cloud metrics for " << inputFiles.size() << " file(s)...\n";
@@ -932,5 +935,5 @@ int main(int argc, char* argv[]) {
     }
     std::cout << "[CloudMetrics] Output written to: " << outputPath << "\n";
 
-    return 0;
+    return fusion::lidar::InputFileLog::Instance().FinishRun(0);
 }

@@ -1,10 +1,13 @@
 // gridmetrics.cpp : Comprehensive GridMetrics Executable for FUSION2
 //
 #include "fusion/cli/ArgumentParser.h"
+#include "fusion/cli/InputCheckOptions.h"
 #include "fusion/cli/ParseUtil.h"
 #include "fusion/cli/ZTransform.h"
 #include "fusion/raster/GDALRaster.h"
+#include "fusion/raster/RasterFileWriter.h"
 #include "fusion/raster/RasterPointReader.h"
+#include "fusion/lidar/InputFileLog.h"
 #include "fusion/lidar/InputResolver.h"
 #include "fusion/lidar/MergedPointCloudReader.h"
 #include "fusion/cli/CrsOptions.h"
@@ -360,6 +363,33 @@ static bool ForEachTilePixelConverted(const std::vector<RasterSource>& sources, 
         }
     }
     return true;
+}
+
+// Writes one GeoTIFF holding the given bands (each with a name and its
+// values), under a temporary name until it is complete, and prints what went
+// wrong when it cannot. BandDefList is a vector of a function's own struct
+// with members `name` and `data`.
+template <typename BandDefList>
+static bool WriteBandsToRaster(const std::filesystem::path& path, int cols, int rows, const BandDefList& bandDefs,
+                               const std::string& projectionWKT, const double* geotransform, double noDataValue,
+                               bool isCog) {
+    fusion::raster::RasterFileSpec spec;
+    spec.cols = cols;
+    spec.rows = rows;
+    spec.projectionWKT = projectionWKT;
+    std::copy(geotransform, geotransform + 6, spec.geotransform);
+    spec.noDataValue = noDataValue;
+    spec.isCog = isCog;
+    for (const auto& bandDef : bandDefs) {
+        spec.bandNames.push_back(bandDef.name);
+    }
+    std::string error;
+    bool isWritten = fusion::raster::WriteRasterFile(
+        path, spec, [&](size_t b) -> const std::vector<float>& { return bandDefs[b].data; }, error);
+    if (!isWritten) {
+        std::cerr << "Error: " + error + "\n";
+    }
+    return isWritten;
 }
 
 // Appends all accumulated point values and counts from src into dst.
@@ -1168,6 +1198,7 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
     }
 
     bool ioOk = true;
+    bool isCog = parser.HasFlag("cog");
     double globalGeotransform[6] = { gridSpec.minX, res, 0.0, gridSpec.maxY, 0.0, -res };
 
     if (!opts.noRaster) {
@@ -1202,28 +1233,27 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
                         gridSpec.maxY - row0 * res, 0.0, -res
                     };
 
-                    fusion::raster::GDALRaster raster;
-                    if (!raster.Create(outTif, tCols, tRows, static_cast<int>(bandDefs.size()),
-                                       "Float32", "GTiff", opts.projectionWKT, tileGT, -9999.0)) {
-                        continue;
-                    }
-
+                    // each band of the tile is copied out of the global grid just before it is written
+                    fusion::raster::RasterFileSpec tileSpec;
+                    tileSpec.cols = tCols;
+                    tileSpec.rows = tRows;
+                    tileSpec.projectionWKT = opts.projectionWKT;
+                    std::copy(tileGT, tileGT + 6, tileSpec.geotransform);
+                    tileSpec.isCog = isCog;
+                    for (const auto& bandDef : bandDefs) tileSpec.bandNames.push_back(bandDef.name);
                     sliceBuf.resize(static_cast<size_t>(tCols) * static_cast<size_t>(tRows));
-                    bool ok = true;
-                    for (size_t b = 0; b < bandDefs.size(); ++b) {
+                    auto sliceBand = [&](size_t b) -> const std::vector<float>& {
                         const auto& src = bandDefs[b].data;
                         for (int r = 0; r < tRows; ++r) {
                             const float* srcRow = src.data() + static_cast<size_t>(row0 + r) * static_cast<size_t>(globalCols) + col0;
                             float* dstRow = sliceBuf.data() + static_cast<size_t>(r) * static_cast<size_t>(tCols);
                             std::copy(srcRow, srcRow + tCols, dstRow);
                         }
-                        raster.SetBandDescription(static_cast<int>(b + 1), bandDefs[b].name);
-                        if (!raster.WriteBandData(static_cast<int>(b + 1), sliceBuf)) {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    raster.Close();
+                        return sliceBuf;
+                    };
+                    std::string writeError;
+                    bool ok = fusion::raster::WriteRasterFile(outTif, tileSpec, sliceBand, writeError);
+                    if (!ok) std::cerr << "Error: " + writeError + "\n";
                     if (ok) {
                         tilePaths[ti] = outTif;
                         tileOk[ti] = 1;
@@ -1246,6 +1276,7 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
                 std::filesystem::path vrtPath = outDir / "project_gridmetrics.vrt";
                 std::cout << "[GridMetrics] Generating GDAL VRT at: " << vrtPath << "...\n";
                 if (!fusion::raster::GDALRaster::BuildVRT(vrtPath, writtenTiles)) {
+                    std::cerr << "Error: could not write " << vrtPath.string() << ".\n";
                     ioOk = false;
                 }
             }
@@ -1253,19 +1284,9 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
             if (opts.mergeGeoTIFF) {
                 std::filesystem::path mergedTif = outDir / "project_gridmetrics_merged.tif";
                 std::cout << "[GridMetrics] Writing merged global GeoTIFF directly: " << mergedTif << "...\n";
-                fusion::raster::GDALRaster mergedRaster;
-                if (!mergedRaster.Create(mergedTif, globalCols, globalRows, static_cast<int>(bandDefs.size()),
-                                         "Float32", "GTiff", opts.projectionWKT, globalGeotransform, -9999.0)) {
+                if (!WriteBandsToRaster(mergedTif, globalCols, globalRows, bandDefs, opts.projectionWKT,
+                                        globalGeotransform, -9999.0, isCog)) {
                     ioOk = false;
-                } else {
-                    for (size_t b = 0; b < bandDefs.size(); ++b) {
-                        mergedRaster.SetBandDescription(static_cast<int>(b + 1), bandDefs[b].name);
-                        if (!mergedRaster.WriteBandData(static_cast<int>(b + 1), bandDefs[b].data)) {
-                            ioOk = false;
-                            break;
-                        }
-                    }
-                    mergedRaster.Close();
                 }
             }
         } else if (opts.outputMode == "singleband") {
@@ -1279,14 +1300,11 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
                     size_t b = nextBand.fetch_add(1);
                     if (b >= bandDefs.size()) break;
                     std::filesystem::path bpath = outDir / (stem + "_" + bandDefs[b].name + ".tif");
-                    fusion::raster::GDALRaster outRaster;
-                    if (!outRaster.Create(bpath, globalCols, globalRows, 1, "Float32", "GTiff",
-                                          opts.projectionWKT, globalGeotransform, -9999.0) ||
-                        !outRaster.SetBandDescription(1, bandDefs[b].name) ||
-                        !outRaster.WriteBandData(1, bandDefs[b].data)) {
+                    std::vector<BandDef> oneBand = {bandDefs[b]};
+                    if (!WriteBandsToRaster(bpath, globalCols, globalRows, oneBand, opts.projectionWKT,
+                                            globalGeotransform, -9999.0, isCog)) {
                         anyFailed.store(true);
                     }
-                    outRaster.Close();
                 }
             };
             std::vector<std::thread> ioThreads;
@@ -1304,19 +1322,9 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
             }
             std::cout << "[GridMetrics] Writing global GeoTIFF raster to: " << outTif
                       << " (" << bandDefs.size() << " bands)...\n";
-            fusion::raster::GDALRaster outRaster;
-            if (!outRaster.Create(outTif, globalCols, globalRows, static_cast<int>(bandDefs.size()),
-                                  "Float32", "GTiff", opts.projectionWKT, globalGeotransform, -9999.0)) {
+            if (!WriteBandsToRaster(outTif, globalCols, globalRows, bandDefs, opts.projectionWKT,
+                                    globalGeotransform, -9999.0, isCog)) {
                 ioOk = false;
-            } else {
-                for (size_t b = 0; b < bandDefs.size(); ++b) {
-                    outRaster.SetBandDescription(static_cast<int>(b + 1), bandDefs[b].name);
-                    if (!outRaster.WriteBandData(static_cast<int>(b + 1), bandDefs[b].data)) {
-                        ioOk = false;
-                        break;
-                    }
-                }
-                outRaster.Close();
             }
         }
     }
@@ -1664,7 +1672,14 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
 
         // 7. the CRS of every point file, and the CRS the points are read in
         std::vector<std::filesystem::path> pointFiles = fusion::lidar::ResolveInputFiles({inputDir.string()});
-        std::vector<fusion::crs::CoordRef> pointFileCrs = fusion::cli::CrsOptions::ReadPointFileCrs(pointFiles);
+        std::vector<fusion::crs::CoordRef> allFileCrs = fusion::cli::CrsOptions::ReadPointFileCrs(pointFiles);
+        std::vector<fusion::crs::CoordRef> pointFileCrs;
+        for (size_t file_i = 0; file_i < pointFiles.size(); ++file_i) {
+            // a file that cannot be read has no say in the coordinate system
+            if (!fusion::lidar::InputFileLog::Instance().IsUnreadable(pointFiles[file_i])) {
+                pointFileCrs.push_back(allFileCrs[file_i]);
+            }
+        }
         fusion::cli::CrsOptions::InputCrsSurvey pointSurvey = crsOptions.SurveyInputCrs(pointFileCrs);
         if (!pointSurvey.error.empty()) {
             std::cerr << "Error: " << pointSurvey.error << "\n";
@@ -1875,9 +1890,17 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
 
     fusion::batch::StatusMessenger::Instance().SendStatus("Initializing gridmetrics batch/tiled pipeline...");
 
+    // The merged raster is written here after the tiles, so that a failure is
+    // noticed and the file gets its name only once it is complete.
+    bool isMergeWanted = jobOpts.mergeGeoTIFF;
+    jobOpts.mergeGeoTIFF = false;
+    bool isCog = parser.HasFlag("cog");
+    std::mutex failedTilesMutex;
+    std::vector<std::string> failedTiles;
+
     fusion::batch::BatchPipeline pipeline(gridSpec, jobOpts);
 
-    auto tileTask = [gridSpec, pointFilter, isRasterInput, rasterInputPath, nodataAsZero, heightRounding, groundConversion, isRasterConverted, rasterSources](const fusion::batch::TileInfo& tile, const fusion::batch::PipelineJobOptions& opts) -> bool {
+    auto computeTile = [isCog, gridSpec, pointFilter, isRasterInput, rasterInputPath, nodataAsZero, heightRounding, groundConversion, isRasterConverted, rasterSources](const fusion::batch::TileInfo& tile, const fusion::batch::PipelineJobOptions& opts) -> bool {
         std::filesystem::path outTif = opts.outputDir / (tile.name + ".tif");
 
         double res = gridSpec.resolution;
@@ -2213,15 +2236,9 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
         double geotransform[6] = { tile.minX, res, 0.0, tile.maxY, 0.0, -res };
 
         if (!opts.noRaster) {
-            fusion::raster::GDALRaster raster;
-            if (!raster.Create(outTif, cols, rows, static_cast<int>(bandDefs.size()), "Float32", "GTiff", opts.projectionWKT, geotransform, -9999.0)) {
+            if (!WriteBandsToRaster(outTif, cols, rows, bandDefs, opts.projectionWKT, geotransform, -9999.0, isCog)) {
                 return false;
             }
-            for (size_t b = 0; b < bandDefs.size(); ++b) {
-                raster.SetBandDescription(static_cast<int>(b + 1), bandDefs[b].name);
-                raster.WriteBandData(static_cast<int>(b + 1), bandDefs[b].data);
-            }
-            raster.Close();
         }
 
         if (!opts.outputTablePath.empty()) {
@@ -2273,7 +2290,10 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
             }
 
             fusion::table::RowTableWriter tableWriter;
-            if (tableWriter.Open(tileTablePath, columnNames)) {
+            if (!tableWriter.Open(tileTablePath, columnNames)) {
+                std::cerr << "Error: failed to open table output '" + tileTablePath.string() + "'.\n";
+                return false;
+            } else {
                 for (int r = 0; r < rows; ++r) {
                     for (int c = 0; c < cols; ++c) {
                         size_t idx = static_cast<size_t>(r) * cols + c;
@@ -2375,7 +2395,38 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
         return true;
     };
 
+    // remember the tiles that fail, so the run's exit code can say so
+    auto tileTask = [&](const fusion::batch::TileInfo& tile, const fusion::batch::PipelineJobOptions& opts) -> bool {
+        bool isTileOk = computeTile(tile, opts);
+        if (!isTileOk) {
+            std::lock_guard<std::mutex> lock(failedTilesMutex);
+            failedTiles.push_back(tile.name);
+        }
+        return isTileOk;
+    };
     bool ok = pipeline.ExecutePipeline(tileTask);
+
+    // the mosaic over the tiles, and the merged raster made from it
+    bool isRasterExpected = !jobOpts.noRaster && !pipeline.GetGeneratedTileRasters().empty();
+    std::filesystem::path vrtPath = outDir / "project_gridmetrics.vrt";
+    if (isRasterExpected && !std::filesystem::exists(vrtPath)) {
+        std::cerr << "Error: could not write " << vrtPath.string() << ".\n";
+        ok = false;
+    } else if (isRasterExpected && isMergeWanted) {
+        std::filesystem::path mergedTif = outDir / "project_gridmetrics_merged.tif";
+        std::cout << "[GridMetrics] Merging the tiles into one GeoTIFF: " << mergedTif << "...\n";
+        std::string mergeError;
+        if (!fusion::raster::MergeRasterFile(vrtPath, mergedTif, isCog, mergeError)) {
+            std::cerr << "Error: " << mergeError << "\n";
+            ok = false;
+        }
+    }
+    if (!failedTiles.empty()) {
+        std::sort(failedTiles.begin(), failedTiles.end());
+        std::cerr << "Error: " << failedTiles.size() << " tile(s) failed:";
+        for (const std::string& tileName : failedTiles) std::cerr << " " << tileName;
+        std::cerr << "\n";
+    }
 
     // describe the height rounding beside the tile rasters
     std::filesystem::path metaPath = outDir / "gridmetrics_meta.json";
@@ -2383,13 +2434,28 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
         std::cerr << "Warning: could not write " << metaPath.string() << ".\n";
     }
 
-    if (ok) {
+    if (ok && failedTiles.empty()) {
         fusion::batch::StatusMessenger::Instance().SendStatus("gridmetrics batch/tiled processing completed successfully.");
     } else {
         fusion::batch::StatusMessenger::Instance().SendStatus("gridmetrics batch/tiled processing encountered errors.");
     }
 
-    return ok ? 0 : 1;
+    // exit code 2: the run finished, but tiles are missing from its output
+    size_t tileCount = fusion::batch::TileGridManager::GenerateTiles(gridSpec).size();
+    if (!ok || failedTiles.size() == tileCount) return 1;
+    return failedTiles.empty() ? 0 : 2;
+}
+
+// Ends a run over a folder of point files: lists the condition of every input
+// file in input_files.csv, in the layout of docs/run_folder_format.md, and
+// returns the exit code.
+static int FinishFolderRun(const std::filesystem::path& outDir, int exitCode) {
+    fusion::lidar::InputFileLog& inputLog = fusion::lidar::InputFileLog::Instance();
+    std::filesystem::path csvPath = outDir / "input_files.csv";
+    if (!inputLog.WriteCsv(csvPath)) {
+        std::cerr << "Warning: could not write " << csvPath.string() << ".\n";
+    }
+    return inputLog.FinishRun(exitCode);
 }
 
 int main(int argc, char* argv[]) {
@@ -2435,12 +2501,16 @@ int main(int argc, char* argv[]) {
     parser.AddOption("buffer", "Batch/tiled mode: tile buffer distance", "50");
     parser.AddOption("threads", "Number of worker threads. Batch/tiled mode: input files (or tiles) processed at once. A single raster input: threads sharing the raster's pixels (and GDAL's decompression, unless GDAL_NUM_THREADS is set); the output does not depend on the thread count", "4");
     parser.AddOption("maxmem", "Batch/tiled mode: maximum output-grid memory in GB for file-parallel mode before falling back to tiled mode (0 = unlimited)", "32");
+    parser.AddFlag("cog", "Write the GeoTIFF rasters (single, tile, and merged) as cloud-optimized GeoTIFFs, which add overviews for fast display and partial reading from cloud storage");
+    fusion::cli::InputCheckOptions::RegisterOptions(parser);
     parser.AddFlag("vrt", "Batch/tiled mode: generate a GDAL Virtual Raster (.vrt) across tile rasters (on by default)");
     parser.AddFlag("merge", "Batch/tiled mode: merge the VRT into a single global GeoTIFF file");
 
     if (!parser.Parse(argc, argv)) {
         return 0;
     }
+
+    fusion::cli::InputCheckOptions::Apply(parser);
 
     const auto& posArgs = parser.GetPositionalArgs();
     if (posArgs.empty()) {
@@ -2508,7 +2578,8 @@ int main(int argc, char* argv[]) {
     }
     if (std::filesystem::is_directory(inputPath)) {
         std::filesystem::create_directories(outDir);
-        return RunBatchTiledMode(parser, inputPath, outDir, pointFilter, groundPathStr, false, false, commandLine);
+        int folderExitCode = RunBatchTiledMode(parser, inputPath, outDir, pointFilter, groundPathStr, false, false, commandLine);
+        return FinishFolderRun(outDir, folderExitCode);
     }
 
     double cellSize = std::stod(parser.GetOption("cellsize").value_or("10.0"));
@@ -3461,8 +3532,6 @@ int main(int argc, char* argv[]) {
     }
     std::filesystem::path outRasterPath = outDir / (stem + "_gridmetrics.tif");
 
-    fusion::raster::GDALRaster outRaster;
-
     struct BandDef {
         std::string name;
         const std::vector<float>& data;
@@ -3539,26 +3608,23 @@ int main(int argc, char* argv[]) {
         ? gridProjectionWKT
         : (hasGround ? groundRaster.GetInfo().projectionWKT : "");
 
+    bool isOutputOk = true;
+    bool isCog = parser.HasFlag("cog");
     if (!noRaster) {
         if (outputMode == "singleband") {
             std::cout << "[GridMetrics] Writing Single-band GeoTIFF rasters to: " << outDir << "...\n";
             for (const auto& bdef : bandDefs) {
                 std::filesystem::path bpath = outDir / (stem + "_" + bdef.name + ".tif");
-                if (outRaster.Create(bpath, cols, rows, 1, "Float32", "GTiff", projWKT, geotransform, rasterNoData.value)) {
-                    outRaster.SetBandDescription(1, bdef.name);
-                    outRaster.WriteBandData(1, bdef.data);
-                    outRaster.Close();
+                std::vector<BandDef> oneBand = {bdef};
+                if (!WriteBandsToRaster(bpath, cols, rows, oneBand, projWKT, geotransform, rasterNoData.value, isCog)) {
+                    isOutputOk = false;
                 }
             }
         } else {
             std::cout << "[GridMetrics] Writing Multi-band GeoTIFF raster to: " << outRasterPath << " ("
                       << bandDefs.size() << " bands)...\n";
-            if (outRaster.Create(outRasterPath, cols, rows, static_cast<int>(bandDefs.size()), "Float32", "GTiff", projWKT, geotransform, rasterNoData.value)) {
-                for (size_t b = 0; b < bandDefs.size(); ++b) {
-                    outRaster.SetBandDescription(static_cast<int>(b + 1), bandDefs[b].name);
-                    outRaster.WriteBandData(static_cast<int>(b + 1), bandDefs[b].data);
-                }
-                outRaster.Close();
+            if (!WriteBandsToRaster(outRasterPath, cols, rows, bandDefs, projWKT, geotransform, rasterNoData.value, isCog)) {
+                isOutputOk = false;
             }
         }
     }
@@ -3623,6 +3689,7 @@ int main(int argc, char* argv[]) {
         fusion::table::RowTableWriter tableWriter;
         if (!tableWriter.Open(tablePath, columnNames)) {
             std::cerr << "Error: failed to open table output '" << tablePath.string() << "'.\n";
+            isOutputOk = false;
         } else {
             std::cout << "[GridMetrics] Exporting per-cell metrics table to: " << tablePath.string() << "...\n";
 
@@ -3780,7 +3847,11 @@ int main(int argc, char* argv[]) {
         std::cout << "================================================================================\n\n";
     }
 
+    if (!isOutputOk) {
+        std::cerr << "Error: not every output could be written.\n";
+        return fusion::lidar::InputFileLog::Instance().FinishRun(1);
+    }
     std::cout << "[GridMetrics] Grid metrics processing completed successfully.\n";
-    return 0;
+    return fusion::lidar::InputFileLog::Instance().FinishRun(0);
 }
 

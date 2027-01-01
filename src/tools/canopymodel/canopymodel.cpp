@@ -1,6 +1,7 @@
 // canopymodel.cpp : Modernized CanopyModel Executable for FUSION2
 //
 #include "fusion/cli/ArgumentParser.h"
+#include "fusion/cli/InputCheckOptions.h"
 #include "fusion/cli/ZTransform.h"
 #include "fusion/raster/GDALRaster.h"
 #include "fusion/raster/ChmSmoothing.h"
@@ -29,10 +30,12 @@ int main(int argc, char* argv[]) {
     fusion::cli::ZTransform::RegisterGroundOptions(parser);
     parser.AddOption("output-table", "Also write a one-band multicolumn table alongside the raster (path ending in .csv or .sqlite) -- omit to skip table output entirely");
     parser.AddFlag("noraster", "Skip writing the GeoTIFF raster -- only valid together with /output-table, since a run must produce at least one output");
+    fusion::cli::InputCheckOptions::RegisterOptions(parser);
 
     if (!parser.Parse(argc, argv)) {
         return 0;
     }
+    fusion::cli::InputCheckOptions::Apply(parser);
 
     const auto& posArgs = parser.GetPositionalArgs();
     if (posArgs.empty()) {
@@ -170,8 +173,14 @@ int main(int argc, char* argv[]) {
         if (chmRaster.Create(*optOutput, cols, rows, 1, "Float32", "GTiff", header.projectionWKT, geotransform, -9999.0)) {
             chmRaster.SetBandDescription(1, "canopy_height");
             chmRaster.WriteBandData(1, maxElevGrid);
-            chmRaster.Close();
+            if (!chmRaster.Close()) {
+                std::cerr << "Error: could not finish writing raster " << *optOutput << ".\n";
+                return fusion::lidar::InputFileLog::Instance().FinishRun(1);
+            }
             std::cout << "[CanopyModel] Successfully output CHM GeoTIFF: " << *optOutput << "\n";
+        } else {
+            std::cerr << "Error: could not create raster " << *optOutput << ".\n";
+            return fusion::lidar::InputFileLog::Instance().FinishRun(1);
         }
     }
 
@@ -183,5 +192,5 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    return 0;
+    return fusion::lidar::InputFileLog::Instance().FinishRun(0);
 }

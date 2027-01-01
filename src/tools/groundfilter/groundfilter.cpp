@@ -1,6 +1,7 @@
 // groundfilter.cpp : Modernized GroundFilter Executable for FUSION2
 //
 #include "fusion/cli/ArgumentParser.h"
+#include "fusion/cli/InputCheckOptions.h"
 #include "fusion/cli/ZTransform.h"
 #include "fusion/raster/GDALRaster.h"
 #include "fusion/lidar/InputResolver.h"
@@ -36,10 +37,12 @@ int main(int argc, char* argv[]) {
     fusion::cli::ZTransform::RegisterOptions(parser);
     parser.AddOption("output-table", "Also write a one-band multicolumn table alongside the ground DEM raster (path ending in .csv or .sqlite) -- omit to skip table output entirely");
     parser.AddFlag("noraster", "Skip writing the ground DEM GeoTIFF -- only valid together with /output-table, since a run must produce at least one output");
+    fusion::cli::InputCheckOptions::RegisterOptions(parser);
 
     if (!parser.Parse(argc, argv)) {
         return 0;
     }
+    fusion::cli::InputCheckOptions::Apply(parser);
 
     const auto& posArgs = parser.GetPositionalArgs();
     if (posArgs.empty()) {
@@ -182,8 +185,14 @@ int main(int argc, char* argv[]) {
             if (demRaster.Create(*outDem, cols, rows, 1, "Float32", "GTiff", header.projectionWKT, geotransform, -9999.0)) {
                 demRaster.SetBandDescription(1, "ground_elevation");
                 demRaster.WriteBandData(1, minElevGrid);
-                demRaster.Close();
+                if (!demRaster.Close()) {
+                    std::cerr << "Error: could not finish writing raster " << *outDem << ".\n";
+                    return fusion::lidar::InputFileLog::Instance().FinishRun(1);
+                }
                 std::cout << "[GroundFilter] Successfully output ground DEM GeoTIFF: " << *outDem << "\n";
+            } else {
+                std::cerr << "Error: could not create raster " << *outDem << ".\n";
+                return fusion::lidar::InputFileLog::Instance().FinishRun(1);
             }
         }
     }
@@ -196,5 +205,5 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    return 0;
+    return fusion::lidar::InputFileLog::Instance().FinishRun(0);
 }
