@@ -9,7 +9,7 @@
 - Every tool that reads spatial data can read inputs in different coordinate systems and write in a chosen one.
 - The interface runs the FUSION2 tools. Lazuli's own engine stays until FUSION2's outputs are shown to match, and serves as the reference for the comparison.
 
-**Publication.** This repository is public and the Lazuli repository is private. Branches that hold Lazuli code stay on the local computer until the owner decides to publish them.
+**Publication.** This work is developed in the public FUSION2 repository on `feature/unified-lazuli` and branches named `unified/...`. Lazuli's own repository stays as it is.
 
 ## 2. Outputs to add
 
@@ -46,7 +46,8 @@ Rasters are resampled at most once, before any derived value is computed. Slope,
 
 1. **Now:** U1 terrain and canopy summaries, U2 acquisition products and GeoPackage, U5 one build for both programs.
 2. **After the F1, F2, L1, and L2 branches merge:** U3 trees, U4 point-tool reprojection and masks. These edit files F2 is changing.
-3. **Last:** U6 connects every product to `pipeline` and the interface, adds the run report, and compares all outputs with Lazuli's.
+3. **Interface:** U7 to U10 expose every tool and `pipeline` through Lazuli (Section 6).
+4. **Last:** U6 adds the run report and settings files, and compares all outputs with Lazuli's.
 
 ## 5. Acceptance
 
@@ -54,3 +55,95 @@ Rasters are resampled at most once, before any derived value is computed. Slope,
 - Each tool gives the same result, within a stated tolerance, for a mixed-system folder and for the same data converted beforehand.
 - With no coordinate options and one input system, existing outputs do not change.
 - All unit tests in both programs pass, and both build from one script.
+
+## 6. Every FUSION2 tool through the Lazuli interface
+
+### What the user sees
+
+One **FUSION2 tools** area in Lazuli with three parts:
+
+| Part | Purpose |
+|---|---|
+| **Single tool** | Pick any tool from a grouped list, fill in a form, run it, see its messages, and open the result on the map |
+| **Pipeline** | Build an ordered chain of tools, preview tiles, start, stop, resume, retry failed tiles, and watch the progress map |
+| **Runs** | History of single-tool and pipeline runs, with settings, state, and outputs. Any run can be reopened, resumed, or used as the starting point for a new one |
+
+Tools are grouped by what the user wants to do:
+
+| Group | Tools |
+|---|---|
+| Inspect data | `catalog`, `qareport`*, `flightlines`* |
+| Prepare points | `clipdata`, `filterdata`, `thindata` |
+| Ground and terrain | `groundfilter`, `topometrics` |
+| Canopy surface | `canopymodel`, `canopystats`*, `gridsurfacestats` |
+| Metrics | `gridmetrics`, `cloudmetrics`, `densitymetrics`, `returndensity`, `intensityimage`* |
+| Trees | `canopymaxima`, `treeseg` |
+
+Tools marked * are being written in U1 and U2.
+
+### How forms stay correct
+
+**Each tool describes its own options, and Lazuli builds the form from that description.** Forms written by hand for 19 tools would fall out of step with the tools. Every tool gets a `/describe` option that prints JSON:
+
+| Field | Meaning |
+|---|---|
+| `describe_version`, `tool`, `version`, `summary`, `group` | What the tool is |
+| `inputs`, `outputs` | For each: name, kind (points, raster, vector, table), file or folder, required or not, file extensions |
+| `options` | For each: name, label, help text, type, default, units, limits, allowed values, basic or advanced, and section |
+| `rules` | Options that need or exclude each other, for example `/noraster` needs `/output-table` |
+| `pipeline_stage` | Whether `pipeline` can run it, and what it reads and writes |
+
+Option types are flag, whole number, number, text, choice, list of numbers, extent, file, folder, coordinate system, and field name. Units are horizontal, vertical, degrees, percent, or none, so the form can show feet or meters from the input.
+
+- The description comes from the same `ArgumentParser` registrations that read the command line and print `/?`, so the three cannot disagree. Today's parser stores only a name, help text, and default, so each registration needs its type and limits added.
+- `ArgumentParser` currently accepts unknown options silently. Tools will report them, so a misspelled option is an error and not an ignored setting. `/allowunknown` keeps old scripts working.
+- `pipeline` forwards a fixed list of options today. It will take its list from the stage descriptions, so every stage option is available in a chain, and a value can be set for one stage only (`/canopymodel.cellsize:1`).
+- Lazuli reads the descriptions at startup, keeps a copy for each tool version, and shows a tool it has never seen before without a new Lazuli build.
+
+### Running and tracking
+
+- **All runs are separate programs,** started by the process control written for the pipeline tab. A tool crash cannot close Lazuli.
+- **Single runs use the same run folder files as `pipeline`,** with one tile, so the Runs list and the map read one format. Tools report progress as lines of the form `PROGRESS <done> <total> <text>`, turned on with `/progress`.
+- **Exit codes** 0 to 3 mean the same for every tool (`run_folder_format.md`).
+- **The command line is always shown** and can be copied into a script. Settings save to a file that both Lazuli and the command line can load (`/settings:<file>`).
+- **Checks before a run:** missing inputs, mixed or missing coordinate systems, mixed vertical units, outputs that would be overwritten, and free disk space.
+- **Outputs open on the map.** Rasters are drawn from overviews and vectors by outline, so a large VRT does not have to fit in memory. Tables open in a preview of the first rows.
+
+### How existing Lazuli tabs fit
+
+The current tabs keep working with Lazuli's own engine. Each Lazuli product gains a **Run with FUSION2** choice once its FUSION2 version has been shown to match. Choosing it turns the tab's settings into a pipeline, shown in the Pipeline part where it can be changed. The default switches product by product, never all at once.
+
+### Work packages
+
+| Package | Work | Depends on |
+|---|---|---|
+| U7 Tool descriptions | Typed options in `ArgumentParser`, `/describe`, unknown-option errors, `/settings`, `/progress`, all tools | F1, F2, U1 to U4 merged |
+| U8 Form builder and single-tool runs | Read descriptions, draw forms, check input, run, show messages and results | U7 format; L2 process control |
+| U9 Full pipeline editor | Every stage and option, one-stage values, saved chains, ready-made chains | U7, L2 |
+| U10 Runs list, map layers, product presets | History, output display, **Run with FUSION2** | U8, U9, U6 comparisons |
+
+The `/describe` format is fixed first and written down in `docs/tool_description_format.md`, so U7 and U8 can proceed at the same time.
+
+Ready-made chains to ship with U9:
+
+1. Ground, canopy height, tree tops and crowns
+2. Gridded metrics with an existing ground model
+3. Terrain products from a ground model
+4. Acquisition check: catalog, quality report, flightlines
+5. All standard Lazuli products
+
+### Tests
+
+- Every tool: `/describe` is valid JSON, lists exactly the options the parser accepts, and its defaults equal the values used when the option is left out.
+- Every tool: a form filled with defaults gives the same output as the same command typed by hand.
+- Each rule is enforced by both the form and the tool.
+- A made-up tool with one option of every type draws correctly (checked from a screenshot) and runs.
+- Paths with spaces and non-English characters work from form to output.
+- A run started in Lazuli can be resumed from the command line, and the reverse.
+- Lazuli stays responsive with a 100,000-tile run open, and when a tool fails, hangs, or is missing.
+
+### Risks
+
+- **The largest change touches every tool** (U7), so it waits until the other tool branches have merged.
+- **Ignored options become errors.** Old scripts with misspelled options will stop. The changelog will say so.
+- **Tools such as `cloudmetrics` have many options.** Only the basic ones show at first; the rest sit under Advanced.
