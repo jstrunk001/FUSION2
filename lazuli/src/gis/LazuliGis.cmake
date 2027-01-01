@@ -19,17 +19,17 @@ option(LAZULIGIS_AUTO_INIT "Call lazuliGisInit before main" ON)
 
 set(LAZULIGIS_DIR ${CMAKE_CURRENT_LIST_DIR})
 
-file(GLOB LAZULIGIS_SOURCES
+file(GLOB LAZULIGIS_SOURCES CONFIGURE_DEPENDS
 	${LAZULIGIS_DIR}/src/*.hpp
 	${LAZULIGIS_DIR}/src/*.cpp)
 
 #not using add_subdirectory here because lazperf generates a very annoying number of targets
-file(GLOB_RECURSE LAZPERF_FILES 
+file(GLOB_RECURSE LAZPERF_FILES CONFIGURE_DEPENDS 
 	${LAZULIGIS_DIR}/src/lazperf/cpp/lazperf/*.cpp
 	${LAZULIGIS_DIR}/src/lazperf/cpp/lazperf/*.hpp
 )
 
-file(GLOB WHEREAMI_SOURCES
+file(GLOB WHEREAMI_SOURCES CONFIGURE_DEPENDS
 	${LAZULIGIS_DIR}/src/whereami/*.h
 	${LAZULIGIS_DIR}/src/whereami/*.c)
 

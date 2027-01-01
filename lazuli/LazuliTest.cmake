@@ -25,7 +25,7 @@ if(NOT RSCRIPT_EXECUTABLE)
 	)
 endif()
 
-file(GLOB LAZULI_TEST_SOURCES
+file(GLOB LAZULI_TEST_SOURCES CONFIGURE_DEPENDS
 	${LAZULI_DIR}/src/test/*.cpp
 	${LAZULI_DIR}/src/test/*.hpp)
 add_executable(Lazuli_test ${LAZULI_TEST_SOURCES})
@@ -54,7 +54,7 @@ set(R_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/src/test/testdata/RunAllTestScripts.R"
 set(TESTDATA_INPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/test/testdata")
 set(TESTDATA_OUTPUT_DIR "${CMAKE_BINARY_DIR}/testdata_output")
 
-file(GLOB TEST_INPUTS
+file(GLOB TEST_INPUTS CONFIGURE_DEPENDS
 	"${TESTDATA_INPUT_DIR}/*.tif"
 	"${TESTDATA_INPUT_DIR}/*.laz")
 add_custom_command(
@@ -73,8 +73,8 @@ target_compile_definitions(Lazuli_test PRIVATE
     TESTDATA_OUTPUT_DIR="${TESTDATA_OUTPUT_DIR}"
 )
 
-file(GLOB ALL_R_SCRIPTS "${CMAKE_CURRENT_SOURCE_DIR}/src/test/testdata/*.R")
-file(GLOB ALL_YAML "${CMAKE_CURRENT_SOURCE_DIR}/src/test/testdata/*.yaml")
+file(GLOB ALL_R_SCRIPTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/test/testdata/*.R")
+file(GLOB ALL_YAML CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/test/testdata/*.yaml")
 list(APPEND LAZULI_SCRIPTS
     ${CMAKE_CURRENT_LIST_FILE}
 	${ALL_R_SCRIPTS}

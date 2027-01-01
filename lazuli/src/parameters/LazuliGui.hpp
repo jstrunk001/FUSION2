@@ -7,7 +7,9 @@
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
 #endif
-#if __has_include("../build_stamp.hpp")
+#if defined(LAZULI_BUILD_STAMP_FILE)
+#include LAZULI_BUILD_STAMP_FILE
+#elif __has_include("../build_stamp.hpp")
 #include "../build_stamp.hpp"
 #endif
 #ifndef LAZULI_BUILD_ID
