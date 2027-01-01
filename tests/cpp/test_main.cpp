@@ -15,6 +15,8 @@ int RunPointDensityTests();
 int RunTileCellTests();
 int RunProjectExtentTests();
 int RunPipelineStateTests();
+int RunRunFolderTests();
+int RunStagePlanTests();
 int RunTilePointSourceTests();
 int RunHeightRoundingTests();
 int RunCrsTests();
@@ -38,6 +40,8 @@ int main() {
     failures += RunTileCellTests();
     failures += RunProjectExtentTests();
     failures += RunPipelineStateTests();
+    failures += RunRunFolderTests();
+    failures += RunStagePlanTests();
     failures += RunTilePointSourceTests();
     failures += RunHeightRoundingTests();
     failures += RunCrsTests();

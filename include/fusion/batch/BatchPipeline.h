@@ -24,6 +24,14 @@ struct TileGridSpec {
     double tileSizeY{1000.0};
     double bufferDistance{50.0};
     double resolution{1.0};
+
+    // Fixed tiles: every tile is a full tile of a grid that starts at
+    // (originX, originY), and its name holds its column and row in that grid,
+    // so neither changes when the project area does. Without fixed tiles the
+    // grid starts at (minX, minY) and tiles are numbered from 1.
+    bool hasFixedTiles{false};
+    double originX{0.0};
+    double originY{0.0};
 };
 
 // One input file a tile reads points from. splitPath is empty when the
@@ -61,7 +69,11 @@ struct TileInfo {
 
 class TileGridManager {
 public:
+    // With fixed tiles, call SnapToFixedTiles first.
     static std::vector<TileInfo> GenerateTiles(const TileGridSpec& spec);
+
+    // Widens spec's extent to whole tiles of its fixed grid.
+    static void SnapToFixedTiles(TileGridSpec& spec);
 };
 
 // Finds the grid cell (col, row) that a point falls in within one batch
@@ -194,8 +206,14 @@ public:
     // needsPoints, when given, says which tiles will read points at all
     // (pipeline skips tiles that are filtered out or already clipped);
     // other tiles are not given split files.
+    // shouldStop, when given, is asked before each block and each tile; once
+    // it returns true no further tile is started, and the running ones finish.
     bool ExecutePipeline(const std::function<bool(const TileInfo& tile, const PipelineJobOptions& opts)>& tileTask,
-                         const std::function<bool(const TileInfo& tile)>& needsPoints = {});
+                         const std::function<bool(const TileInfo& tile)>& needsPoints = {},
+                         const std::function<bool()>& shouldStop = {});
+
+    // Every tile of the run, in tile-ID order (tileID is the position plus 1).
+    const std::vector<TileInfo>& GetTiles() const { return m_tiles; }
 
     const std::vector<std::filesystem::path>& GetGeneratedTileRasters() const { return m_tileRasterPaths; }
     std::filesystem::path GetVRTPath() const { return m_vrtPath; }

@@ -15,7 +15,59 @@
 
 namespace fusion::batch {
 
+// The number of a fixed tile's column or row, written with at least four
+// digits ("0012", "-0003").
+static std::string FixedTileIndexText(long long index) {
+    std::ostringstream ss;
+    ss << std::internal << std::setfill('0') << std::setw(index < 0 ? 5 : 4) << index;
+    return ss.str();
+}
+
+// The first and one-past-last fixed tile that cover [low, high]. An edge
+// within a millionth of a tile of a tile boundary counts as on it, so rounding
+// in the last digits never adds an empty row of tiles.
+static std::pair<long long, long long> FixedTileRange(double low, double high, double origin, double tileSize) {
+    long long first = static_cast<long long>(std::floor((low - origin) / tileSize + 1e-6));
+    long long end = static_cast<long long>(std::ceil((high - origin) / tileSize - 1e-6));
+    return {first, (std::max)(end, first + 1)};
+}
+
+void TileGridManager::SnapToFixedTiles(TileGridSpec& spec) {
+    auto [firstCol, endCol] = FixedTileRange(spec.minX, spec.maxX, spec.originX, spec.tileSizeX);
+    auto [firstRow, endRow] = FixedTileRange(spec.minY, spec.maxY, spec.originY, spec.tileSizeY);
+    spec.minX = spec.originX + firstCol * spec.tileSizeX;
+    spec.maxX = spec.originX + endCol * spec.tileSizeX;
+    spec.minY = spec.originY + firstRow * spec.tileSizeY;
+    spec.maxY = spec.originY + endRow * spec.tileSizeY;
+}
+
+// Full tiles named by their column and row from the grid's origin.
+static std::vector<TileInfo> GenerateFixedTiles(const TileGridSpec& spec) {
+    std::vector<TileInfo> tiles;
+    auto [firstCol, endCol] = FixedTileRange(spec.minX, spec.maxX, spec.originX, spec.tileSizeX);
+    auto [firstRow, endRow] = FixedTileRange(spec.minY, spec.maxY, spec.originY, spec.tileSizeY);
+    for (long long col = firstCol; col < endCol; ++col) {
+        for (long long row = firstRow; row < endRow; ++row) {
+            TileInfo info;
+            info.tileID = static_cast<int>(tiles.size()) + 1;
+            info.name = "tile_c" + FixedTileIndexText(col) + "_r" + FixedTileIndexText(row);
+            info.minX = spec.originX + col * spec.tileSizeX;
+            info.maxX = spec.originX + (col + 1) * spec.tileSizeX;
+            info.minY = spec.originY + row * spec.tileSizeY;
+            info.maxY = spec.originY + (row + 1) * spec.tileSizeY;
+            info.bufferedMinX = info.minX - spec.bufferDistance;
+            info.bufferedMaxX = info.maxX + spec.bufferDistance;
+            info.bufferedMinY = info.minY - spec.bufferDistance;
+            info.bufferedMaxY = info.maxY + spec.bufferDistance;
+            tiles.push_back(info);
+        }
+    }
+    return tiles;
+}
+
 std::vector<TileInfo> TileGridManager::GenerateTiles(const TileGridSpec& spec) {
+    if (spec.hasFixedTiles) return GenerateFixedTiles(spec);
+
     std::vector<TileInfo> tiles;
     int tileID = 1;
 
@@ -177,7 +229,8 @@ BatchPipeline::BatchPipeline(TileGridSpec gridSpec, PipelineJobOptions jobOption
 }
 
 bool BatchPipeline::ExecutePipeline(const std::function<bool(const TileInfo& tile, const PipelineJobOptions& opts)>& tileTask,
-                                    const std::function<bool(const TileInfo& tile)>& needsPoints) {
+                                    const std::function<bool(const TileInfo& tile)>& needsPoints,
+                                    const std::function<bool()>& shouldStop) {
     std::cout << "[BatchPipeline] Starting batch processing for " << m_tiles.size()
               << " tiles with " << m_options.numThreads << " parallel workers...\n";
 
@@ -201,6 +254,7 @@ bool BatchPipeline::ExecutePipeline(const std::function<bool(const TileInfo& til
     }
 
     for (size_t b = 0; b < blocks.size(); ++b) {
+        if (shouldStop && shouldStop()) break;
         std::vector<TileInfo>& blockTiles = blocks[b];
 
         //2. read each shared input file once, into one split file per tile
@@ -208,8 +262,23 @@ bool BatchPipeline::ExecutePipeline(const std::function<bool(const TileInfo& til
         if (needsPoints) {
             for (size_t t = 0; t < blockTiles.size(); ++t) tileNeedsPoints[t] = needsPoints(blockTiles[t]);
         }
+        //  - only the files near the block are passed on, so a project of many
+        //    files and many tiles does not compare every file with every tile
+        std::vector<InputFileInfo> blockFiles;
+        {
+            TileInfo blockArea = blockTiles.front();
+            for (const auto& tile : blockTiles) {
+                blockArea.bufferedMinX = (std::min)(blockArea.bufferedMinX, tile.bufferedMinX);
+                blockArea.bufferedMinY = (std::min)(blockArea.bufferedMinY, tile.bufferedMinY);
+                blockArea.bufferedMaxX = (std::max)(blockArea.bufferedMaxX, tile.bufferedMaxX);
+                blockArea.bufferedMaxY = (std::max)(blockArea.bufferedMaxY, tile.bufferedMaxY);
+            }
+            for (const auto& file : inputFiles) {
+                if (InputOverlapsTile(file, blockArea)) blockFiles.push_back(file);
+            }
+        }
         std::string splitError;
-        if (!SplitInputsForTiles(blockTiles, inputFiles, tileNeedsPoints, splitDir, m_options.numThreads, splitError, m_options.reprojection)) {
+        if (!SplitInputsForTiles(blockTiles, blockFiles, tileNeedsPoints, splitDir, m_options.numThreads, splitError, m_options.reprojection)) {
             std::cerr << "Error: " << splitError << "\n";
         }
 
@@ -218,8 +287,8 @@ bool BatchPipeline::ExecutePipeline(const std::function<bool(const TileInfo& til
         size_t blockSize = blockTiles.size();
         std::vector<std::thread> workers;
         for (int w = 0; w < workerCount; ++w) {
-            workers.emplace_back([this, &tileTask, &blockTiles, &currentIdx, &completedTiles, blockSize, totalTiles, &tileTablesByID, &tableExt]() {
-                while (true) {
+            workers.emplace_back([this, &tileTask, &blockTiles, &currentIdx, &completedTiles, blockSize, totalTiles, &tileTablesByID, &tableExt, &shouldStop]() {
+                while (!(shouldStop && shouldStop())) {
                     size_t idx = currentIdx.fetch_add(1);
                     if (idx >= blockSize) break;
 

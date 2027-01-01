@@ -121,6 +121,8 @@ add_library(fusion_core STATIC
     src/libfusion_core/ProcessRunner.cpp
     src/libfusion_core/StageRegistry.cpp
     src/libfusion_core/PipelineState.cpp
+    src/libfusion_core/RunFolder.cpp
+    src/libfusion_core/StagePlan.cpp
     src/libfusion_core/PointFilter.cpp
     src/libfusion_core/TableWriter.cpp
     src/libfusion_core/ChmSmoothing.cpp
@@ -135,8 +137,8 @@ add_library(fusion_core STATIC
 )
 
 # The project version, recorded in the metadata files the tools write
-# (set on the one file that writes them)
-set_source_files_properties(src/libfusion_core/HeightRounding.cpp PROPERTIES
+# (set on the files that write them)
+set_source_files_properties(src/libfusion_core/HeightRounding.cpp src/libfusion_core/RunFolder.cpp PROPERTIES
     COMPILE_DEFINITIONS "FUSION2_VERSION=\"${PROJECT_VERSION}\""
 )
 
@@ -272,6 +274,8 @@ add_executable(fusion_tests
     tests/cpp/test_tile_cell.cpp
     tests/cpp/test_tile_point_source.cpp
     tests/cpp/test_pipeline_state.cpp
+    tests/cpp/test_run_folder.cpp
+    tests/cpp/test_stage_plan.cpp
     tests/cpp/test_height_rounding.cpp
     tests/cpp/test_crs.cpp
     tests/cpp/test_las_reprojection.cpp

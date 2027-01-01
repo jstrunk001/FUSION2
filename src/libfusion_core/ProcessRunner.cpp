@@ -36,6 +36,21 @@ static std::string QuoteArg(const std::string& arg) {
     return result;
 }
 
+// A Windows job that ends every child process when this program ends, however
+// it ends. Without it, stopping pipeline by force would leave its tools
+// running, still writing into tile folders that a new run is redoing.
+static HANDLE ChildJob() {
+    static HANDLE job = [] {
+        HANDLE created = CreateJobObjectA(nullptr, nullptr);
+        if (!created) return created;
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(created, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+        return created;
+    }();
+    return job;
+}
+
 static std::string BuildCommandLine(const std::filesystem::path& exePath, const std::vector<std::string>& args) {
     std::ostringstream cmd;
     cmd << QuoteArg(exePath.string());
@@ -101,7 +116,7 @@ ProcessResult RunProcess(
         nullptr,
         nullptr,
         /*bInheritHandles=*/TRUE,
-        creationFlags,
+        creationFlags | CREATE_SUSPENDED,
         nullptr,
         nullptr,
         &startupInfo,
@@ -116,6 +131,10 @@ ProcessResult RunProcess(
         result.exitCode = -1;
         return result;
     }
+
+    // the child joins the job before it runs its first instruction
+    if (ChildJob()) AssignProcessToJobObject(ChildJob(), processInfo.hProcess);
+    ResumeThread(processInfo.hThread);
 
     result.launched = true;
     WaitForSingleObject(processInfo.hProcess, INFINITE);
