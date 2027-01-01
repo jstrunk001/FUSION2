@@ -235,4 +235,127 @@ namespace lazuli {
 		EXPECT_FALSE(describePipelineExit(3, false).isProblem);
 		EXPECT_NE(describePipelineExit(1, true).text.find("force"), std::string::npos);
 	}
+
+	TEST(RealPipelineIntegrationTest, RealPipelinePlanStartStopAndResume) {
+		auto readEnv = [](const char* name) -> std::string {
+#ifdef _WIN32
+			char* buf = nullptr;
+			size_t len = 0;
+			if (_dupenv_s(&buf, &len, name) != 0 || !buf) {
+				return {};
+			}
+			std::string val(buf);
+			free(buf);
+			return val;
+#else
+			const char* val = std::getenv(name);
+			return val ? std::string(val) : std::string();
+#endif
+		};
+		const std::string toolsEnv = readEnv("FUSION2_REAL_TOOLS_DIR");
+		const std::string lidarEnv = readEnv("FUSION2_REAL_LIDAR_DIR");
+		if (toolsEnv.empty() || lidarEnv.empty()) {
+			GTEST_SKIP() << "Set FUSION2_REAL_TOOLS_DIR and FUSION2_REAL_LIDAR_DIR to run real pipeline.exe integration test";
+		}
+
+		const std::filesystem::path toolsDir(toolsEnv);
+		const std::filesystem::path lidarSource(lidarEnv);
+		ASSERT_EQ(findPipelineToolsFolder(toolsDir, {}), toolsDir);
+		ASSERT_TRUE(findPipelineProgram(toolsDir).found);
+		PipelineTools tools = inspectPipelineTools(toolsDir);
+		ASSERT_TRUE(tools.found);
+		EXPECT_TRUE(tools.missing.empty());
+
+		const std::filesystem::path work = std::filesystem::temp_directory_path() /
+			pathFromUtf8("fusion2_real_pipe_" + std::to_string(GetCurrentProcessId()));
+		std::filesystem::remove_all(work);
+
+		// Pick one point file if given a folder, so example clips from distant
+		// areas do not span a huge empty tile grid.
+		std::filesystem::path lidarInput = lidarSource;
+		if (std::filesystem::is_directory(lidarSource)) {
+			std::filesystem::create_directories(work / "in");
+			for (const auto& entry : std::filesystem::directory_iterator(lidarSource)) {
+				if (entry.is_regular_file() && entry.path().extension() == ".laz") {
+					lidarInput = work / "in" / entry.path().filename();
+					std::filesystem::copy_file(entry.path(), lidarInput);
+					break;
+				}
+			}
+			ASSERT_TRUE(std::filesystem::is_regular_file(lidarInput));
+		}
+
+		PipelineSettings real;
+		real.toolsFolder = pathToUtf8(toolsDir);
+		real.input = pathToUtf8(lidarInput);
+		real.output = pathToUtf8(work / "out");
+		real.stages = { "groundfilter", "canopymodel" };
+		real.tileWidth = "80";
+		real.tileHeight = "80";
+		real.buffer = "20";
+		real.threads = "1";
+		real.options["cellsize"] = "2";
+		const std::filesystem::path procDir = pathFromUtf8(pipelineProcessingFolder(real));
+
+		// 1. Plan
+		{
+			PipelineLaunch launch = pipelineLaunch(tools, real, PipelineAction::plan);
+			std::string error;
+			auto proc = PipelineProcess::start(launch.program, launch.arguments, procDir / "plan_out.txt", error);
+			ASSERT_NE(proc, nullptr) << error;
+			ASSERT_TRUE(proc->waitFor(60000));
+			EXPECT_EQ(proc->exitCode().value_or(UINT32_MAX), 0u);
+			auto snap = RunFolderReader(procDir).poll();
+			EXPECT_EQ(snap->info.state, RunState::planned);
+			EXPECT_TRUE(snap->tiles != nullptr);
+			EXPECT_GE(snap->tiles ? snap->tiles->size() : 0u, 4u);
+		}
+
+		// 2. Start and stop mid-run with stop.request (or verify clean finish if fast)
+		bool stoppedMidRun = false;
+		{
+			PipelineLaunch launch = pipelineLaunch(tools, real, PipelineAction::run);
+			std::string error;
+			auto proc = PipelineProcess::start(launch.program, launch.arguments, procDir / "run_out.txt", error);
+			ASSERT_NE(proc, nullptr) << error;
+			bool sentStop = false;
+			RunFolderReader reader(procDir);
+			for (int i = 0; i < 600 && proc->isRunning(); ++i) {
+				auto snap = reader.poll();
+				if (!sentStop && snap->counts.done >= 1) {
+					ASSERT_TRUE(requestPipelineStop(procDir));
+					sentStop = true;
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			}
+			ASSERT_TRUE(proc->waitFor(120000));
+			uint32_t exitCode = proc->exitCode().value_or(UINT32_MAX);
+			if (sentStop && exitCode == 3u) {
+				stoppedMidRun = true;
+				EXPECT_EQ(reader.poll()->info.state, RunState::stopped);
+			}
+			else {
+				EXPECT_EQ(exitCode, 0u);
+			}
+		}
+
+		// 3. Resume (if stopped) and verify final finished state and VRT output
+		if (stoppedMidRun) {
+			PipelineLaunch launch = pipelineLaunch(tools, real, PipelineAction::run);
+			std::string error;
+			auto proc = PipelineProcess::start(launch.program, launch.arguments, procDir / "resume_out.txt", error);
+			ASSERT_NE(proc, nullptr) << error;
+			ASSERT_TRUE(proc->waitFor(180000));
+			EXPECT_EQ(proc->exitCode().value_or(UINT32_MAX), 0u);
+		}
+
+		auto finalSnap = RunFolderReader(procDir).poll();
+		EXPECT_EQ(finalSnap->info.state, RunState::finished);
+		EXPECT_EQ(finalSnap->counts.failed, 0u);
+		EXPECT_GE(finalSnap->counts.done, 1u);
+		EXPECT_TRUE(std::filesystem::exists(work / "out" / "canopymodel.vrt"));
+
+		std::error_code ec;
+		std::filesystem::remove_all(work, ec);
+	}
 }
