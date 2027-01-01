@@ -85,6 +85,10 @@ _tiffWriteProc: No such file or directory.
 Raster writer tests
   full-disk stand-in: writes succeeded, close failed
   0 failure(s)
+GeoPackageWriter tests
+  all passed
+Acquisition product tests (quality report, flightlines, intensity image)
+  all passed
 
 All fusion_tests passed.
 ```

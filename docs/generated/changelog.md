@@ -84,6 +84,19 @@ README's "Distributing built tools" section.
 - With `/outcrs`, each file that declares no coordinate system is named (the
   first ten on the console, all in `input_files.csv`).
 - `gridmetrics /cog` writes cloud-optimized GeoTIFFs.
+- The bundled GDAL now includes the GeoPackage and SQLite drivers, so tools can
+  write vector layers to GeoPackage (`include/fusion/vector/GeoPackageWriter.h`).
+  Each `.exe` grows by about 1.3 MB. `build_gdal_minimal.ps1` rebuilds an older
+  install by itself, and `-Jobs` limits its compile jobs.
+- New tool `qareport`: pulse density, ground return, and flightline rasters with
+  a summary table measured against a target density.
+- New tool `flightlines`: the center line and extent of each flightline in a
+  GeoPackage.
+- New tool `intensityimage`: mean return intensity on a fine grid, with an
+  optional cutoff by height above ground.
+- These three tools take a file or a folder, convert coordinate systems as
+  `gridmetrics` does, accept cell sizes with a unit (`10m`, `30ft`, `30usft`),
+  and return exit code 2 when an input file was damaged or unreadable.
 
 ## [0.0.8] - 2026-12-25
 
