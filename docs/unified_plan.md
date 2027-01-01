@@ -176,7 +176,7 @@ Each of the 15 tools holds its own copy of the same libraries: about 27 MB each 
 
 - **Each job is still a separate process.** The interface starts `fusion2 pipeline`, which starts `fusion2 <tool>` for each tile. A crash in a tool does not close the interface or end the run.
 - **Each tool's `main` becomes a function** in a table of tool names. The dispatcher, `help`, `describe`, the pipeline, and the interface all read that table.
-- **One Windows compiler.** Lazuli needs Microsoft's compiler, so it becomes the standard for Windows. FUSION2 already builds with it, using the same kind of static libraries. Results and speed are compared with the MinGW build before the switch.
+- **One compiler family: GCC** (MinGW on Windows). It is open source, already FUSION2's standard on Windows, and the same family that builds the Linux version. Lazuli is moved to it in U13. Microsoft's compiler is the fallback if Lazuli turns out slower or unreliable with GCC.
 - **Linux stays supported, without the interface.** The interface is a build option, off on Linux, so cloud machines get the command-line tools alone. The same `fusion2 <tool>` commands work on both systems.
 - **Console and window.** `fusion2.exe` is built as a console program so that scripts wait for it and receive its messages and exit code. A double-click must not leave an empty console window open. Recent Windows 11 versions have a setting for this in the program's embedded settings; on earlier versions the console is closed at startup and may flash briefly.
 - **The interface loads only when asked for.** Tools do not start graphics code, so they work on servers with no display.
@@ -187,13 +187,15 @@ Each of the 15 tools holds its own copy of the same libraries: about 27 MB each 
 
 | Package | Work | Depends on |
 |---|---|---|
-| U11 One command-line program | Tool table and dispatcher, pipeline starts its own file, Microsoft compiler as the Windows standard, packaging, FUSION2-examples and manual updated | F1, F2, L1, L2, U1 to U5 merged; before U7 |
-| U12 Interface inside `fusion2.exe` | Lazuli built as a library, one set of GDAL, PROJ, and LAS libraries, no-argument start, console handling, one release | U7 to U10 |
+| U11 One command-line program | Tool table and dispatcher, pipeline starts its own file, packaging, FUSION2-examples and manual updated | F1, F2, L1, L2, U1 to U5 merged; before U7 |
+| U13 Build Lazuli with GCC | Libraries Lazuli needs, small source changes, replacement for the crash guard on damaged files, comparison with the Microsoft build | L1, L2, and U5 merged |
+| U12 Interface inside `fusion2.exe` | Lazuli built as a library, one set of GDAL, PROJ, and LAS libraries, no-argument start, console handling, one release | U7 to U10, and U13 |
 
 ### Tests
 
 - Every tool gives identical output from `fusion2 <tool>` and from its separate program, and takes the same time within measurement noise.
 - Start-up time is measured, because a national run starts a process for every tile and stage.
+- Lazuli built with GCC gives the same outputs as the Microsoft build, and its run time and peak memory are compared on a multi-file project using many threads.
 - No arguments opens the interface. A wrong tool name returns an error without opening it.
 - Exit codes and messages reach PowerShell, a batch file, and a program reading the output through a pipe.
 - Stopping a tool in the middle of a tile leaves the interface and the run intact, and the run resumes.
@@ -201,5 +203,6 @@ Each of the 15 tools holds its own copy of the same libraries: about 27 MB each 
 
 ### Risks
 
+- **Damaged files in Lazuli.** Lazuli uses a feature of Microsoft's compiler to survive a crash inside the file reader. GCC has no equivalent, so files are checked in a separate process instead.
 - **Two sets of libraries.** FUSION2 and Lazuli use different LAS readers, and Lazuli replaces the standard memory allocator. Each needs checking when both are in one program, for name clashes and for speed.
 - **Every command changes.** Scripts, FUSION2-examples, the manual, and the national project's commands are updated together in U11.
