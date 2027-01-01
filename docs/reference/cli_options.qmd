@@ -13,6 +13,24 @@ Horizontal distances and cell sizes are in the input's own units; vertical
 elevations/heights can be scaled or shifted on the fly with `/zmult`, `/zshift`,
 `/zmult_ground`, and `/zshift_ground` (@sec-conventions).
 
+### Damaged input files and exit codes {#sec-exit-codes}
+
+Every tool that reads point clouds (`gridmetrics`, `cloudmetrics`, `canopymodel`, `groundfilter`, `clipdata`, `filterdata`, `thindata`, `returndensity`, `densitymetrics`, and `catalog`) compares the number of points it could read from each file with the number the file's header states.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The run finished and every input file was read in full. |
+| 1 | The run could not start, no input file could be read, or an output could not be written. |
+| 2 | The run finished, but an input file was damaged or could not be read, or (`gridmetrics`, tiled mode) a tile failed. |
+
+- A file is **damaged** when it opens but fewer points can be read than its header states, as in a file whose download was cut short. Points that can be read are used.
+- A file is **unreadable** when it cannot be opened, or its coordinates cannot be converted to the output system. It is skipped, and the other files are still processed.
+- Either kind is named on the console with the points expected and read. The outputs are written, and are incomplete where those files lie.
+- Points left out because a filter dropped them or because their coordinates could not be converted are not damage. Neither is reading only the part of a COPC file that a run needs.
+- `/strictinput`: Accepted by all of these tools. Stop at once with exit code 1 at the first damaged or unreadable file. Outputs already written stay where they are.
+
+`catalog` reads only file headers, so it finds files that are too short for the points they state, and not files with altered bytes inside.
+
 ## `gridmetrics`
 Calculates statistical elevation, canopy cover, percentile, and experimental metrics across a 2D spatial grid, outputting single-band or multi-band GeoTIFF rasters. Has two modes, chosen by whether the positional input is a file or a directory.
 
@@ -38,6 +56,10 @@ A COPC (Cloud Optimized Point Cloud) file in the input directory is detected aut
 - `/vrt`: Batch mode only. Generate a GDAL Virtual Raster (`.vrt`) across tile rasters (on by default when `/tilesize` is used).
 - `/merge`: Batch mode only. Write `project_gridmetrics_merged.tif` covering the full project extent.
 
+For a folder of point files, the output folder also gets `input_files.csv`: one row per input file with its status (`ok`, `damaged`, or `unreadable`), the points expected and read, its extent in the output coordinate system, and a message. A COPC file read in part is `ok` with fewer points read than expected.
+
+Each raster is written as `<name>.partial` and renamed when it is complete, so a `.tif` left by a run that stopped early is always whole. A raster of more than 2 GB before compression is written as a BigTIFF, which has no 4 GB limit.
+
 The `ht_*` and `int_*` bands are the full statistic bundle (min, max, mean, standard deviation, variance, coefficient of variation, skewness, kurtosis, canopy relief ratio, mode, median, interquartile range, percentiles, mean and median absolute deviations, L-moments, quadratic and cubic means, plus `ht_profile_area`); @sec-metrics lists every column. Every run also writes `r1count` to `r9count` (counts by return number) and the cover variants `allcover`, `afcover`, `allabovemean`, `allabovemode`, `afabovemean`, and `afabovemode`, computed from the unfiltered returns. Single-file and batch mode compute the same metrics, including `/rgb`, `/strata`, `/intstrata`, `/rgbstrata`, `/surfstats`, and `/exp`. `/strataraster`'s height and intensity stratum bands are written in both modes. `/rgbstrata`'s raster bands are written in single-file mode only; batch mode reports those values in `/output-table`. In batch mode, `/strata` or `/intstrata` without `/strataraster` or `/output-table` writes no stratum values, and gridmetrics prints a warning saying so.
 
 ### Options & Flags (both modes, except where noted)
@@ -60,6 +82,8 @@ The `ht_*` and `int_*` bands are the full statistic bundle (min, max, mean, stan
 - `/rgbstrata`: With `/rgb` and `/strata` both set. Also reports a mean/stddev/min/max summary per selected spectral channel within each height-stratum bucket -- `<channel>_stratum_N_mean`/`stddev`/`min`/`max` (e.g. `red_stratum_00_mean`), as both CSV columns and (with `/strataraster`) raster bands. Count/proportion aren't repeated here since the elevation `/strata` columns/bands sharing the same bucket boundaries already report them. Ignored (with a warning) if `/rgb` or `/strata` is missing.
 - `/voxelsize:<val>`: Single-file mode only. 3D voxel resolution for voxel volume metrics (default: `20.0`).
 - `/exp`: Single-file mode only. Compute additional experimental metrics from RSForTools.
+- `/cog`: Write the GeoTIFF rasters (single, tile, and merged) as cloud-optimized GeoTIFFs, which hold overviews for fast display and can be read in part from cloud storage. Cell values are the same. Off by default.
+- `/strictinput`: Stop at the first damaged or unreadable input file (@sec-exit-codes).
 - `/outroot:<name>`: Single-file mode only. Base root name for output CSV summary metrics tables.
 - `/outdir:<path>`: Output directory for rasters and CSV reports (single-file mode) or for tile rasters and the mosaicked VRT (batch mode). Default: `.`.
 - `/output-mode:<mode>`: Single-file mode only. Output raster mode, `multiband` or `singleband` (default: `multiband`).
