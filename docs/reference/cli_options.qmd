@@ -302,17 +302,23 @@ pipeline /pipeline:<stage1,stage2,...> /input:<dir> /output:<dir> [other /option
 - `/tool:<name>`: Shorthand for a single-stage `/pipeline:<name>`.
 - `/input:<dir>`: Input directory containing LAS/LAZ files. **Required.**
 - `/output:<dir>`: Output directory for each stage's finalized (mosaicked/concatenated) result. **Required.**
-- `/extent:<LLX,LLY,URX,URY>`: Project extent (default: the combined extent of the input files, snapped outward to `/cellsize`, or to whole units without `/cellsize`). The run stops with an error if no input file overlaps the extent.
+- `/extent:<LLX,LLY,URX,URY>`: Project extent, in the output coordinate system (default: the combined extent of the input files, snapped outward to `/cellsize`, or to whole units without `/cellsize`). The run stops with an error if no input file overlaps the extent.
 - `/tilesize:<w,h>`: Tile width,height in project units (default: `1000,1000`).
+- `/tileorigin:<X,Y>`: Use fixed tiles: full tiles of a grid that starts at X,Y, named by column and row (`tile_c0012_r0034`), so names and edges stay the same when the project area changes. Needs `/cellsize`, and the tile size must be a whole multiple of it. See @sec-many-tiles.
+- `/outcrs:<crs>`, `/incrs:<crs>`, `/noautoz`: Coordinate system of the output, system to assume for the input files, and whether to leave heights unconverted, as for `gridmetrics`. Points are converted when each tile is cut out. Raster input is not converted.
+- `/dtmcrs:<crs>`: Coordinate system to assume for the `/ground` raster. A ground raster in another system than the points works with `gridmetrics` only; `canopymodel` and `densitymetrics` stop the run.
 - `/buffer:<val>`: Tile buffer distance (default: `50`).
 - `/threads:<N>`: Number of parallel worker threads -- each one runs one tile's stage chain at a time, so this is also how many child processes run concurrently (default: `4`).
-- `/processingdir:<path>`: Interim-product and state subfolder (default: `<output>/_processing`). Holds every stage's per-tile output plus `pipeline_state.csv`, the file recording each tile and stage's status.
-- `/rebuild`: Ignore recorded state and redo every tile and stage, instead of the default resume-from-state behavior.
+- `/processingdir:<path>`: Interim-product and state subfolder (default: `<output>/_processing`). Holds every stage's per-tile output plus the files that describe the run (@sec-many-tiles).
+- `/plan`: Write the tile list and run description to the processing folder, print how many tiles are left to do, and exit without processing.
+- `/rebuild`: Ignore recorded state and redo every tile and stage, instead of the default resume-from-state behavior. Needed after a setting is changed.
 - `/tiles:<name1,name2,...>`: Process only the named tiles instead of the whole extent.
 - `/retryfailed`: Process only tiles with a recorded failed stage in `pipeline_state.csv`.
 - `/toolsdir:<path>`: Directory containing the sibling tool `.exe` files (default: the directory `pipeline.exe` itself is running from).
-- `/cleanup`: Delete the processing subfolder after a fully successful run (skipped if any tile/stage failed, so `/retryfailed` still has something to resume from).
+- `/cleanup`: Delete the processing subfolder after a fully successful run (skipped if any tile/stage failed, so `/retryfailed` still has something to resume from). Raster stages also need `/merge`, because their `.vrt` files read the tiles in that folder; stages that write point files always keep it.
 - `/merge`: Also merge each raster stage's VRT into a single global GeoTIFF.
+
+Exit codes: `0` every tile is finished or has no data; `1` the run could not start or stopped on an error that affects all of it; `2` it finished, but a tile failed or an input file was damaged or unreadable; `3` it was stopped by a `stop.request` file.
 
 The following options are forwarded to whichever stage(s) in the chain accept them (see each stage's own section above for what it does):
 - `/cellsize`, `/minht`, `/heightcut`, `/outlier`, `/class`, `/strata`, `/intstrata`, `/ground`, `/window-a`, `/window-b`, `/smooth`, `/minz`, `/maxz`, `/return`, `/zmult`, `/zshift`, `/zmult_ground`, `/zshift_ground`

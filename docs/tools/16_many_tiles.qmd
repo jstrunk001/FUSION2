@@ -75,7 +75,10 @@ Every stage's per-tile output lives under `<output>/_processing/<tile_name>/`:
 
 ```
 _processing/
-  pipeline_state.csv          <- tile x stage status, read/written by every run
+  run_info.json               <- settings, tile grid, and whether the run is going or done
+  tiles.csv                   <- every tile and its extent
+  input_files.csv             <- every input file and its condition
+  pipeline_state.csv          <- tile x stage status, added to by every run
   pipeline.log
   tile_0001/
     clip.laz                  <- Stage 0: buffered spatial clip (always first)
@@ -88,34 +91,62 @@ _processing/
     ...
 ```
 
-`pipeline_state.csv` has one row per tile x stage that has actually run:
+`pipeline_state.csv` gets one line each time a tile's stage starts or ends. The last line for a tile and stage is the current one:
 
 ```
-tile,stage,status,output_path,exit_code,started_at,finished_at
-tile_0001,clip,done,_processing/tile_0001/clip.laz,0,2026-09-02T09:00:01,2026-09-02T09:00:04
-tile_0001,groundfilter,done,_processing/tile_0001/groundfilter.tif,0,2026-09-02T09:00:04,2026-09-02T09:00:07
-tile_0001,canopymodel,failed,_processing/tile_0001/canopymodel.tif,1,2026-09-02T09:00:07,2026-09-02T09:00:08
+tile,stage,status,output_path,exit_code,started_at,finished_at,settings_key,input_key,message
+tile_0001,canopymodel,running,D:\project\...\canopymodel.tif,,2026-09-02T09:00:07,,5d0c6a2f81b3e947,90aa17c3d2f4b658,
+tile_0001,canopymodel,failed,D:\project\...\canopymodel.tif,1,2026-09-02T09:00:07,2026-09-02T09:00:08,5d0c6a2f81b3e947,90aa17c3d2f4b658,canopymodel.exe ended with exit code 1; see ...
+tile_0002,clip,no_data,,0,2026-09-02T09:00:07,2026-09-02T09:00:07,c41b07de92a56f38,,no input file covers the tile
 ```
 
-This file is both the resume cache and the answer to "what actually happened."
+The status is `running`, `done`, `failed`, or `no_data`. A tile has no data when no point lies in its own area, even if its buffer reaches a neighbor's points. That is not a failure. `settings_key` identifies the settings that affect the stage, and `input_key` the input files that reach the tile. `docs/run_folder_format.md` describes all four files for programs that read them, such as Lazuli.
 
 Tiles finish in whatever order the worker threads reach them, but each table stage's joined table (`canopymaxima_all.csv`, `treeseg_table_all.csv`) lists the tiles in tile-number order. Two runs of the same job give identical tables, whatever `/threads` is set to.
 
 ## Resuming and retrying
 
-Re-running the exact same command is safe and cheap -- every tile/stage already marked `done` in `pipeline_state.csv`, with its output file still present, is skipped:
+Run the same command again to continue a run that was interrupted, including by a crash or a power failure. A tile's stage is skipped when it is `done` (or the tile has no data), it was made with the same settings from the same input files, and its output file is still there:
 
 ```bash
 pipeline /pipeline:groundfilter,canopymodel,canopymaxima /input:D:\project\las_tiles /output:D:\project\output
 ```
 
-To force everything to redo regardless of recorded state, add `/rebuild`. To process only the tiles that had a failure last time (say, `canopymodel` crashed on a couple of tiles because of a bad input file you've since fixed):
+To process only the tiles that failed last time, add `/retryfailed`. To process certain tiles, name them with `/tiles:tile_0004,tile_0017`.
 
-```bash
-pipeline /pipeline:groundfilter,canopymodel,canopymaxima /input:D:\project\las_tiles /output:D:\project\output /retryfailed
+**Changed settings.** If a setting that affects finished tiles is different, the run stops before it processes anything and names the setting:
+
+```
+Error: The results recorded in D:\project\output\_processing were made with other settings, so nothing was processed.
+  cellsize: was 50, now 25
+  Stages affected: canopymodel
+Use /rebuild to redo every tile with the new settings, or give another /output folder.
 ```
 
-Or name specific tiles directly with `/tiles:tile_0004,tile_0017`. `/cleanup` (delete `_processing/` once everything succeeds) refuses to run if any tile/stage is still recorded as failed, precisely so `/retryfailed` still has something to work from.
+Each stage is compared on the settings that reach it, directly or through the stages it reads. Adding `canopymaxima` after a finished `canopymodel` therefore runs only `canopymaxima`. The tile grid, the buffer, the coordinate system options, and the `/ground` raster (its path, size, and date) count as settings. `/threads` and `/merge` do not. `/rebuild` with `/tiles` is refused after a changed setting, because the other tiles would keep the old one. The program version is not a setting: a different version prints a warning and continues.
+
+**New or changed input files.** Only the tiles a file reaches, including through their buffers, are redone. Without `/extent`, the project area comes from the input files, so a new file at the edge can move the whole tile grid. The run then stops and prints the `/extent` that keeps the finished tiles.
+
+**Projects that grow.** With `/tileorigin:0,0` the tiles are fixed: each is a full tile of a grid that starts at that point, and its name holds its column and row (`tile_c0012_r0034`). Adding an area adds tiles and leaves the others as they are. The project area is widened to whole tiles. The stitched results cover the area of the latest command.
+
+A run folder that `pipeline` cannot read, such as one from version 0.0.8, is refused and left unchanged, even with `/rebuild`. Give another `/output` folder.
+
+## Planning, stopping, and following a run
+
+`/plan` writes `run_info.json`, `tiles.csv`, and `input_files.csv`, prints the number of tiles left to do, and exits.
+
+To stop a run cleanly, create an empty file named `stop.request` in the `_processing` folder. Tiles in progress are finished, no new ones start, and the program ends with exit code 3. The stitched results are not updated until the run is continued and completes.
+
+| Exit code | Meaning |
+|:----------|:--------|
+| 0 | every tile is finished or has no data |
+| 1 | the run could not start, or stopped on an error that affects all of it |
+| 2 | the run finished, but a tile failed or an input file was damaged or unreadable |
+| 3 | stopped by `stop.request` |
+
+One run at a time can use a processing folder. Stopping `pipeline` by force also ends the tools it started.
+
+`/cleanup` deletes `_processing/` once everything succeeds. It keeps the folder if anything failed, and also when the folder holds the only copy of a result: a `.vrt` reads the tiles there, so raster stages need `/merge` as well, and point files written by `filterdata` or `thindata` stay there.
 
 ## Valid chaining
 
