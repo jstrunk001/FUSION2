@@ -4,7 +4,8 @@
 
 ## 1. Goal
 
-- Lazuli's source sits in `lazuli/` in this repository, and `Lazuli.exe` is built into the same folder as the FUSION2 tools.
+- **The end point is one program, `fusion2.exe`,** holding every tool, the pipeline, and the Lazuli interface (Section 7). Started without arguments, it opens the interface.
+- Lazuli's source sits in `lazuli/` in this repository. Until the programs are joined, `Lazuli.exe` is built into the same folder as the FUSION2 tools.
 - FUSION2 command-line tools can produce every output Lazuli produces.
 - Every tool that reads spatial data can read inputs in different coordinate systems and write in a chosen one.
 - The interface runs the FUSION2 tools. Lazuli's own engine stays until FUSION2's outputs are shown to match, and serves as the reference for the comparison.
@@ -48,8 +49,10 @@ Rasters are resampled at most once, before any derived value is computed. Slope,
 
 1. **Now:** U1 terrain and canopy summaries, U2 acquisition products and GeoPackage, U5 one build for both programs.
 2. **After the F1, F2, L1, and L2 branches merge:** U3 trees, U4 point-tool reprojection and masks. These edit files F2 is changing.
-3. **Interface:** U7 to U10 expose every tool and `pipeline` through Lazuli (Section 6).
-4. **Last:** U6 adds the run report and settings files, and compares all outputs with Lazuli's.
+3. **One command-line program:** U11 joins the tools into `fusion2.exe` (Section 7). It comes before U7 because both change every tool.
+4. **Interface:** U7 to U10 expose every tool and `pipeline` through Lazuli (Section 6).
+5. **Comparison:** U6 adds the run report and settings files, and compares all outputs with Lazuli's.
+6. **Long term:** U12 moves the interface into `fusion2.exe`, and `Lazuli.exe` is no longer built.
 
 ## 5. Acceptance
 
@@ -119,7 +122,7 @@ The current tabs keep working with Lazuli's own engine. Each Lazuli product gain
 
 | Package | Work | Depends on |
 |---|---|---|
-| U7 Tool descriptions | Typed options in `ArgumentParser`, `/describe`, unknown-option errors, `/settings`, `/progress`, all tools | F1, F2, U1 to U4 merged |
+| U7 Tool descriptions | Typed options in `ArgumentParser`, `/describe`, unknown-option errors, `/settings`, `/progress`, all tools | F1, F2, U1 to U4, and U11 merged |
 | U8 Form builder and single-tool runs | Read descriptions, draw forms, check input, run, show messages and results | U7 format; L2 process control |
 | U9 Full pipeline editor | Every stage and option, one-stage values, saved chains, ready-made chains | U7, L2 |
 | U10 Runs list, map layers, product presets | History, output display, **Run with FUSION2** | U8, U9, U6 comparisons |
@@ -148,3 +151,55 @@ Ready-made chains to ship with U9:
 
 - **The largest change touches every tool** (U7), so it waits until the other tool branches have merged.
 - **Tools such as `cloudmetrics` have many options.** Only the basic ones show at first; the rest sit under Advanced.
+
+## 7. One program: fusion2.exe
+
+### How it is used
+
+| Command | Result |
+|---|---|
+| `fusion2` (or a double-click) | Opens the interface |
+| `fusion2 gui <settings or run folder>` | Opens the interface with that file or run loaded |
+| `fusion2 gridmetrics <options>` | Runs one tool; the same form for every tool |
+| `fusion2 pipeline <options>` | Runs a chain of tools over tiles |
+| `fusion2 lazuli <options>` | Runs Lazuli's own engine, until FUSION2's outputs are shown to match |
+| `fusion2 help`, `fusion2 <tool> /?` | Lists the tools, or one tool's options |
+| `fusion2 describe` | Prints the description of every tool, which the interface uses to build its forms |
+
+An unknown tool name prints the list of tools and returns an error. It never opens the interface, so a mistyped command in a script cannot leave a window waiting.
+
+### Why
+
+Each of the 15 tools holds its own copy of the same libraries: about 27 MB each and 400 MB together, in a 228 MB download. One program holds them once. It also cannot be a mixture of versions, and there is one file to copy to another computer. The expected size is 30 to 35 MB for the tools, and more with the interface; both are estimates until built.
+
+### Design
+
+- **Each job is still a separate process.** The interface starts `fusion2 pipeline`, which starts `fusion2 <tool>` for each tile. A crash in a tool does not close the interface or end the run.
+- **Each tool's `main` becomes a function** in a table of tool names. The dispatcher, `help`, `describe`, the pipeline, and the interface all read that table.
+- **One Windows compiler.** Lazuli needs Microsoft's compiler, so it becomes the standard for Windows. FUSION2 already builds with it, using the same kind of static libraries. Results and speed are compared with the MinGW build before the switch.
+- **Linux stays supported, without the interface.** The interface is a build option, off on Linux, so cloud machines get the command-line tools alone. The same `fusion2 <tool>` commands work on both systems.
+- **Console and window.** `fusion2.exe` is built as a console program so that scripts wait for it and receive its messages and exit code. A double-click must not leave an empty console window open. Recent Windows 11 versions have a setting for this in the program's embedded settings; on earlier versions the console is closed at startup and may flash briefly.
+- **The interface loads only when asked for.** Tools do not start graphics code, so they work on servers with no display.
+- **The coordinate system database** (`proj.db`) is built into the program if start-up time allows, so that one file is enough. Otherwise it stays beside the program.
+- **Long runs use a fixed copy.** Windows locks a running program, so each release keeps its own folder, and the run folder records the version used.
+
+### Work packages
+
+| Package | Work | Depends on |
+|---|---|---|
+| U11 One command-line program | Tool table and dispatcher, pipeline starts its own file, Microsoft compiler as the Windows standard, packaging, FUSION2-examples and manual updated | F1, F2, L1, L2, U1 to U5 merged; before U7 |
+| U12 Interface inside `fusion2.exe` | Lazuli built as a library, one set of GDAL, PROJ, and LAS libraries, no-argument start, console handling, one release | U7 to U10 |
+
+### Tests
+
+- Every tool gives identical output from `fusion2 <tool>` and from its separate program, and takes the same time within measurement noise.
+- Start-up time is measured, because a national run starts a process for every tile and stage.
+- No arguments opens the interface. A wrong tool name returns an error without opening it.
+- Exit codes and messages reach PowerShell, a batch file, and a program reading the output through a pipe.
+- Stopping a tool in the middle of a tile leaves the interface and the run intact, and the run resumes.
+- The tools run in a Windows session with no display, and on Linux.
+
+### Risks
+
+- **Two sets of libraries.** FUSION2 and Lazuli use different LAS readers, and Lazuli replaces the standard memory allocator. Each needs checking when both are in one program, for name clashes and for speed.
+- **Every command changes.** Scripts, FUSION2-examples, the manual, and the national project's commands are updated together in U11.
