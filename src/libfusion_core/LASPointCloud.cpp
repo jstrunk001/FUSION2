@@ -1,8 +1,10 @@
 #include "fusion/lidar/LASPointCloud.h"
 #include "fusion/lidar/COPCIndex.h"
+#include "fusion/lidar/InputFileLog.h"
 #include "fusion/crs/CoordTransform.h"
 #include "fusion/crs/LasCrs.h"
 
+#include <fstream>
 #include <iostream>
 #include <cstring>
 #include <cmath>
@@ -38,12 +40,48 @@ public:
     size_t blockNext{0};
     uint64_t reprojectionFailures{0};
 
+    // How the current pass over the points went (see LASReader::GetReadSummary).
+    std::filesystem::path filePath;
+    ReadSummary summary;
+    bool isPassEnded{false};   // the sequential pass has been reported
+    bool isReadFailed{false};  // the sequential pass cannot go on
+    std::string failMessage;
+
+    // Set when a conversion was asked for and the file declares no CRS.
+    std::string note;
+
+    // The reason LASzip gave for its last failure.
+    std::string LastError() const {
+        laszip_CHAR* err = nullptr;
+        if (handle) {
+            laszip_get_error(handle, &err);
+        }
+        return err ? std::string(err) : std::string("unknown");
+    }
+
+    // Starts a new pass at the first point.
+    void StartPass(uint64_t pointsExpected) {
+        summary = ReadSummary();
+        summary.pointsExpected = pointsExpected;
+        summary.isDamaged = !nativeHeader.projectionProblem.empty();
+        summary.message = nativeHeader.projectionProblem;
+        isPassEnded = false;
+        isReadFailed = false;
+        failMessage.clear();
+    }
+
+    void SetReadFailed() {
+        isReadFailed = true;
+        failMessage = LastError();
+    }
+
     ~Impl() {
         CloseHandle();
     }
 
     void ResetReprojection() {
         sourceCrs = fusion::crs::CoordRef();
+        note.clear();
         transform = nullptr;
         block.clear();
         blockNext = 0;
@@ -90,29 +128,157 @@ LASReader::~LASReader() = default;
 LASReader::LASReader(LASReader&&) noexcept = default;
 LASReader& LASReader::operator=(LASReader&&) noexcept = default;
 
+// Tells the run's input file log that this file could not be read at all.
+static void ReportUnreadable(const std::filesystem::path& filePath, const std::string& message) {
+    InputFileRecord record;
+    record.path = filePath;
+    record.status = InputFileStatus::Unreadable;
+    record.message = message;
+    InputFileLog::Instance().Report(record);
+}
+
+// Tells the run's input file log what is known about the open file: its
+// extent and point count, and, after a pass, how many points were read.
+void LASReader::ReportToLog() const {
+    const ReadSummary& summary = m_impl->summary;
+    InputFileRecord record;
+    record.path = m_impl->filePath;
+    record.status = summary.isDamaged ? InputFileStatus::Damaged : InputFileStatus::Ok;
+    record.pointsExpected = summary.pointsExpected;
+    record.pointsRead = summary.pointsRead;
+    record.isReadAttempted = summary.isFinished;
+    record.isPartialRead = summary.isPartial;
+    record.hasExtent = true;
+    record.isReprojected = m_header.isReprojected;
+    record.minX = m_header.minX;
+    record.minY = m_header.minY;
+    record.maxX = m_header.maxX;
+    record.maxY = m_header.maxY;
+    record.message = summary.message;
+    record.note = m_impl->note;
+    InputFileLog::Instance().Report(record);
+}
+
+// Adds what is wrong with the extended VLRs, if anything, to a finished pass.
+static void AddProjectionProblem(const LASHeaderInfo& header, LASReader::ReadSummary& summary) {
+    if (header.projectionProblem.empty()) {
+        return;
+    }
+    summary.isDamaged = true;
+    summary.message += (summary.message.empty() ? "" : "; ") + header.projectionProblem;
+}
+
+// Ends a sequential pass, at the last point or at a failed read. Kept out of
+// ReadNextPoint's per-point path: it runs once per pass.
+void LASReader::EndPass() {
+    if (m_impl->isPassEnded) {
+        return;
+    }
+    ReadSummary summary;
+    summary.pointsExpected = m_header.pointCount;
+    summary.pointsRead = m_impl->currentPointIndex;
+    summary.isFinished = true;
+    summary.isDamaged = m_impl->isReadFailed;
+    summary.message = m_impl->failMessage;
+    AddProjectionProblem(m_header, summary);
+    m_impl->summary = summary;
+    m_impl->isPassEnded = true;
+    ReportToLog();
+}
+
+LASReader::ReadSummary LASReader::GetReadSummary() const {
+    ReadSummary summary = m_impl->summary;
+    if (!summary.isFinished) {
+        summary.pointsRead = m_impl->currentPointIndex;
+    }
+    return summary;
+}
+
+// Looks for the coordinate system WKT ("LASF_Projection", record ID 2112) in
+// the extended VLRs, which LAS 1.4 stores after the points. Each has a 60-byte
+// header: 2 reserved bytes, a 16-byte user ID, a 2-byte record ID, an 8-byte
+// data length, and a 32-byte description. Every position is checked against
+// the file's size before it is used, and problem says what does not fit.
+static std::string ReadExtendedWkt(const std::filesystem::path& filePath, uint64_t firstRecord, uint32_t recordCount,
+                                   std::string& problem) {
+    constexpr uint64_t kRecordHeaderBytes = 60;
+    constexpr uint64_t kMaxWktBytes = 16u * 1024u * 1024u;
+
+    // 1. the records must start after the 375-byte LAS 1.4 header and inside the file
+    std::error_code sizeError;
+    uint64_t fileSize = std::filesystem::file_size(filePath, sizeError);
+    std::ifstream in(filePath, std::ios::binary);
+    if (sizeError || !in.is_open()) {
+        problem = "the extended records after the points could not be read";
+        return std::string();
+    }
+
+    // 2. step from record to record until the WKT is found
+    uint64_t position = firstRecord;
+    for (uint32_t record_i = 0; record_i < recordCount; ++record_i) {
+        std::string place = "extended record " + std::to_string(record_i + 1) + " of " + std::to_string(recordCount)
+                            + ", which may hold the coordinate system,";
+        if (position < 375 || position > fileSize || fileSize - position < kRecordHeaderBytes) {
+            problem = place + " lies outside the file (byte " + std::to_string(position) + " of "
+                      + std::to_string(fileSize) + ")";
+            return std::string();
+        }
+        char recordHeader[kRecordHeaderBytes];
+        in.seekg(static_cast<std::streamoff>(position));
+        in.read(recordHeader, sizeof(recordHeader));
+        if (!in.good()) {
+            problem = place + " could not be read";
+            return std::string();
+        }
+        uint16_t recordID = 0;
+        uint64_t dataLength = 0;
+        std::memcpy(&recordID, recordHeader + 18, sizeof(recordID));
+        std::memcpy(&dataLength, recordHeader + 20, sizeof(dataLength));
+        uint64_t dataStart = position + kRecordHeaderBytes;
+        if (dataLength > fileSize - dataStart) {
+            problem = place + " runs past the end of the file";
+            return std::string();
+        }
+        if (recordID == 2112 && std::strncmp(recordHeader + 2, "LASF_Projection", 16) == 0) {
+            if (dataLength > kMaxWktBytes) {
+                problem = place + " is too long to be a coordinate system";
+                return std::string();
+            }
+            std::string wkt(static_cast<size_t>(dataLength), '\0');
+            in.read(wkt.data(), static_cast<std::streamsize>(dataLength));
+            if (!in.good()) {
+                problem = place + " could not be read";
+                return std::string();
+            }
+            wkt.resize(strnlen(wkt.c_str(), wkt.size()));
+            return wkt;
+        }
+        position = dataStart + dataLength;
+    }
+    return std::string();
+}
+
 bool LASReader::Open(const std::filesystem::path& filePath) {
     Close();
     m_impl->ResetReprojection();
+    m_impl->filePath = filePath;
 
     if (laszip_create(&m_impl->handle) != 0) {
         m_impl->handle = nullptr;
+        ReportUnreadable(filePath, "the LASzip reader could not be created");
         return false;
     }
 
     laszip_BOOL isCompressed = 0;
     if (laszip_open_reader(m_impl->handle, filePath.string().c_str(), &isCompressed) != 0) {
-        laszip_CHAR* err = nullptr;
-        laszip_get_error(m_impl->handle, &err);
-        std::cerr << "LASReader::Open failed for " << filePath << ": " << (err ? err : "unknown") << "\n";
+        ReportUnreadable(filePath, m_impl->LastError());
         m_impl->CloseHandle();
         return false;
     }
 
     if (laszip_get_header_pointer(m_impl->handle, &m_impl->header) != 0 ||
         laszip_get_point_pointer(m_impl->handle, &m_impl->point) != 0) {
-        laszip_CHAR* err = nullptr;
-        laszip_get_error(m_impl->handle, &err);
-        std::cerr << "LASReader::Open get pointer failed: " << (err ? err : "unknown") << "\n";
+        ReportUnreadable(filePath, m_impl->LastError());
         m_impl->CloseHandle();
         return false;
     }
@@ -175,14 +341,27 @@ bool LASReader::Open(const std::filesystem::path& filePath) {
         }
     }
 
+    // LAS 1.4 also allows the WKT in an extended VLR after the points.
+    m_header.projectionProblem.clear();
+    if (m_header.projectionWKT.empty() && h.version_minor >= 4 && h.number_of_extended_variable_length_records > 0) {
+        m_header.projectionWKT = ReadExtendedWkt(filePath, h.start_of_first_extended_variable_length_record,
+                                                 h.number_of_extended_variable_length_records,
+                                                 m_header.projectionProblem);
+    }
+
     m_impl->currentPointIndex = 0;
     m_impl->nativeHeader = m_header;
 
     m_impl->isCOPC = COPCIndex::IsCOPCFile(filePath);
     if (m_impl->isCOPC) {
-        m_impl->isCOPC = m_impl->copcIndex.ReadIndex(filePath);
+        // An index that does not list every point (a cut-off file) would hide
+        // the missing ones, so such a file is read from start to end instead.
+        m_impl->isCOPC = m_impl->copcIndex.ReadIndex(filePath) &&
+                         m_impl->copcIndex.PointCount() == m_header.pointCount;
     }
 
+    m_impl->StartPass(m_header.pointCount);
+    ReportToLog();
     return true;
 }
 
@@ -192,6 +371,44 @@ void LASReader::Close() {
         m_impl->ResetReprojection();
     }
     m_header = {};
+}
+
+bool LASReader::IsFileLengthPlausible() const {
+    if (!IsOpen()) {
+        return false;
+    }
+    std::error_code sizeError;
+    uint64_t fileSize = std::filesystem::file_size(m_impl->filePath, sizeError);
+    if (sizeError) {
+        return false;
+    }
+
+    // 1. where the points start, read from the file itself (bytes 96 to 99 of
+    //    the header): LASzip's copy leaves out its own header record
+    std::ifstream in(m_impl->filePath, std::ios::binary);
+    uint32_t pointStart = 0;
+    in.seekg(96);
+    in.read(reinterpret_cast<char*>(&pointStart), sizeof(pointStart));
+    if (!in.good()) {
+        return false;
+    }
+    if (!m_header.isCompressed) {
+        return pointStart + m_header.pointCount * m_impl->header->point_data_record_length <= fileSize;
+    }
+
+    // 2. compressed: the first 8 bytes of the point data say where the table
+    //    that follows the last point starts (-1 when the writer could not go
+    //    back to fill it in, which says nothing about the length)
+    if (m_header.pointCount == 0) {
+        return true;
+    }
+    in.seekg(static_cast<std::streamoff>(pointStart));
+    int64_t tableStart = 0;
+    in.read(reinterpret_cast<char*>(&tableStart), sizeof(tableStart));
+    if (!in.good()) {
+        return false;
+    }
+    return tableStart == -1 || (tableStart > 0 && static_cast<uint64_t>(tableStart) < fileSize);
 }
 
 bool LASReader::IsOpen() const {
@@ -244,10 +461,13 @@ bool LASReader::ReadNextPoint(PointRecord& pt) {
 
     // 1. coordinates as stored: one point per call
     if (m_impl->transform == nullptr) {
-        if (m_impl->currentPointIndex >= m_header.pointCount) {
+        if (m_impl->currentPointIndex >= m_header.pointCount || m_impl->isReadFailed) {
+            EndPass();
             return false;
         }
         if (laszip_read_point(m_impl->handle) != 0) {
+            m_impl->SetReadFailed();
+            EndPass();
             return false;
         }
         DecodePointRecord(*m_impl->point, m_header, pt);
@@ -261,7 +481,8 @@ bool LASReader::ReadNextPoint(PointRecord& pt) {
     while (m_impl->blockNext >= m_impl->block.size()) {
         m_impl->block.clear();
         m_impl->blockNext = 0;
-        if (m_impl->currentPointIndex >= m_header.pointCount) {
+        if (m_impl->currentPointIndex >= m_header.pointCount || m_impl->isReadFailed) {
+            EndPass();
             return false;
         }
         uint64_t remaining = m_header.pointCount - m_impl->currentPointIndex;
@@ -269,7 +490,10 @@ bool LASReader::ReadNextPoint(PointRecord& pt) {
         m_impl->block.resize(wanted);
         size_t decoded = 0;
         for (size_t point_i = 0; point_i < wanted; ++point_i) {
+            //  - the points already in the block are still handed out
             if (laszip_read_point(m_impl->handle) != 0) {
+                m_impl->SetReadFailed();
+                EndPass();
                 break;
             }
             DecodePointRecord(*m_impl->point, m_header, m_impl->block[decoded]);
@@ -306,11 +530,20 @@ bool LASReader::SetReprojection(const Reprojection& spec, std::string& message) 
     if (source.IsEmpty()) {
         std::string problem;
         source = fusion::crs::CrsFromLasHeader(m_impl->nativeHeader, problem);
+        if (source.IsEmpty() && !m_impl->nativeHeader.projectionProblem.empty()) {
+            // the file may declare a CRS that the damage hides, so its
+            // coordinates cannot be taken as anything
+            message = "its coordinate system is unknown because " + m_impl->nativeHeader.projectionProblem
+                      + "; give /incrs to say what it is";
+            return false;
+        }
         if (source.IsEmpty()) {
             message = "declares no usable coordinate system, so its coordinates are taken as already in the output CRS";
             if (!problem.empty()) {
                 message += " (" + problem + ")";
             }
+            m_impl->note = message;
+            ReportToLog(); // names the file
             return true;
         }
     }
@@ -365,6 +598,7 @@ bool LASReader::SetReprojection(const Reprojection& spec, std::string& message) 
     }
 
     m_impl->transform = &transform;
+    ReportToLog(); // the extent is now in the output CRS
     return true;
 }
 
@@ -418,18 +652,25 @@ void LASReader::ReadPointsInExtent(double minX, double minY, double maxX, double
             auto chunks = m_impl->copcIndex.QueryChunks(chunkMinX, chunkMinY, chunkMaxX, chunkMaxY);
             std::vector<PointRecord> chunkPoints;
             PointRecord pt;
+            uint64_t pointsWanted = 0;
+            uint64_t pointsDecoded = 0;
+            std::string readError;
             for (const auto& chunk : chunks) {
+                pointsWanted += static_cast<uint64_t>((std::max)(chunk.pointCount, 0));
                 if (laszip_seek_point(m_impl->handle, static_cast<laszip_I64>(chunk.startingPointIndex)) != 0) {
+                    readError = m_impl->LastError();
                     continue;
                 }
                 chunkPoints.clear();
                 for (int32_t i = 0; i < chunk.pointCount; ++i) {
                     if (laszip_read_point(m_impl->handle) != 0) {
+                        readError = m_impl->LastError();
                         break;
                     }
                     DecodePointRecord(*m_impl->point, m_header, pt);
                     chunkPoints.push_back(pt);
                 }
+                pointsDecoded += chunkPoints.size();
                 if (m_impl->transform != nullptr) {
                     Impl::ConvertPoints(*m_impl->transform, chunkPoints, m_impl->reprojectionFailures);
                 }
@@ -439,9 +680,27 @@ void LASReader::ReadPointsInExtent(double minX, double minY, double maxX, double
                     }
                 }
             }
+
+            // Report the pass. Chunks that do not overlap the extent are
+            // skipped on purpose, so only a chunk that could not be read in
+            // full counts as damage.
+            ReadSummary summary;
+            summary.pointsExpected = m_header.pointCount;
+            summary.pointsRead = pointsDecoded;
+            summary.isFinished = true;
+            summary.isPartial = pointsWanted < m_header.pointCount;
+            summary.isDamaged = pointsDecoded < pointsWanted;
+            if (summary.isDamaged) {
+                summary.message = std::to_string(pointsDecoded) + " of the " + std::to_string(pointsWanted)
+                                  + " points needed could be read: " + readError;
+            }
+            AddProjectionProblem(m_header, summary);
+
             // Leave the reader positioned at a defined, reusable state for any
             // caller that follows with a plain ReadNextPoint() loop.
             Rewind();
+            m_impl->summary = summary;
+            ReportToLog();
             return;
         }
         // the extent could not be converted back: use the sequential read below
@@ -459,7 +718,10 @@ void LASReader::ReadPointsInExtent(double minX, double minY, double maxX, double
 
 void LASReader::Rewind() {
     if (IsOpen()) {
-        laszip_seek_point(m_impl->handle, 0);
+        m_impl->StartPass(m_header.pointCount);
+        if (laszip_seek_point(m_impl->handle, 0) != 0 && m_header.pointCount > 0) {
+            m_impl->SetReadFailed();
+        }
         m_impl->currentPointIndex = 0;
         m_impl->block.clear();
         m_impl->blockNext = 0;

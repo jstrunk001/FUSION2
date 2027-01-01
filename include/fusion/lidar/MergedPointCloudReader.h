@@ -15,6 +15,8 @@ namespace fusion::lidar {
 // type. Only one underlying file is open at a time (opened lazily as each
 // prior file is exhausted), matching LASReader's own streaming design --
 // point count/extent do not depend on holding every file open at once.
+// A file that cannot be opened is skipped and named by InputFileLog; Open
+// fails only when no file can be opened.
 class MergedPointCloudReader {
 public:
     MergedPointCloudReader();
@@ -50,6 +52,10 @@ public:
 
 private:
     bool OpenFileAtIndex(size_t index);
+
+    // Opens the file at m_currentFileIndex, or the next one after it that
+    // can be opened. Returns false when none is left.
+    bool OpenNextReadableFile();
 
     std::vector<std::filesystem::path> m_files;
     size_t m_currentFileIndex{0};

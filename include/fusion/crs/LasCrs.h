@@ -12,7 +12,7 @@ namespace fusion::crs {
 // The coordinate system a LAS/LAZ file declares in its header.
 //
 // Newer files (LAS 1.4, and many 1.2/1.3 files) carry it as OGC WKT in a
-// "LASF_Projection" record. Older files carry GeoTIFF keys instead; the
+// "LASF_Projection" record, before the points or (LAS 1.4) after them. Older files carry GeoTIFF keys instead; the
 // common case there, an EPSG code for the projected system (key 3072), for
 // the geographic system (key 2048), and for the vertical system (key 4096),
 // is read, together with the vertical unit (key 4099). Keys that define a

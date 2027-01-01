@@ -15,6 +15,8 @@ int RunPointDensityTests();
 int RunTileCellTests();
 int RunProjectExtentTests();
 int RunPipelineStateTests();
+int RunRunFolderTests();
+int RunStagePlanTests();
 int RunTilePointSourceTests();
 int RunHeightRoundingTests();
 int RunCrsTests();
@@ -23,6 +25,8 @@ int RunCrsOptionsTests();
 int RunSurfaceReaderTests();
 int RunTerrainMetricsTests();
 int RunCanopySurfaceMetricsTests();
+int RunInputFileLogTests();
+int RunRasterWriterTests();
 
 int main() {
     int failures = 0;
@@ -41,6 +45,8 @@ int main() {
     failures += RunTileCellTests();
     failures += RunProjectExtentTests();
     failures += RunPipelineStateTests();
+    failures += RunRunFolderTests();
+    failures += RunStagePlanTests();
     failures += RunTilePointSourceTests();
     failures += RunHeightRoundingTests();
     failures += RunCrsTests();
@@ -49,6 +55,8 @@ int main() {
     failures += RunSurfaceReaderTests();
     failures += RunTerrainMetricsTests();
     failures += RunCanopySurfaceMetricsTests();
+    failures += RunInputFileLogTests();
+    failures += RunRasterWriterTests();
 
     if (failures == 0) {
         std::cout << "\nAll fusion_tests passed.\n";

@@ -13,8 +13,11 @@ A `groundfilter` stage's ground surface is passed automatically to every
 later stage that needs one, so a chain such as
 `groundfilter,canopymodel,canopymaxima` goes from raw points to tree tops
 in one command. `pipeline` records each tile's progress, so an
-interrupted run resumes where it stopped. @sec-many-tiles covers
-large-area runs in more depth.
+interrupted run resumes where it stopped, and a run with changed
+settings stops instead of mixing old and new tiles. Input files in
+different coordinate systems are converted to one as each tile is cut
+out (`/outcrs`, `/incrs`, `/dtmcrs`, `/noautoz`, as in `gridmetrics`).
+@sec-many-tiles covers large-area runs in more depth.
 
 ## Example commands
 
@@ -59,7 +62,9 @@ lists every forwarded option.
 - **Per table stage**: one combined table (`canopymaxima_all.csv`).
 - **`_processing/`**: each tile's intermediate files and log, plus
   `pipeline_state.csv`, which records the status, exit code, and times of
-  every tile and stage. This is what lets a run resume.
+  every tile and stage. This is what lets a run resume. `run_info.json`,
+  `tiles.csv`, and `input_files.csv` beside it describe the settings, the
+  tile grid, and the input files.
 
 ## Results
 

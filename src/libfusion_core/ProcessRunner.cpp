@@ -2,6 +2,13 @@
 
 #include <windows.h>
 #include <sstream>
+#include <vector>
+
+// Windows 10's "start this process inside a job" attribute, which older
+// MinGW headers leave out
+#ifndef PROC_THREAD_ATTRIBUTE_JOB_LIST
+#define PROC_THREAD_ATTRIBUTE_JOB_LIST 0x0002000D
+#endif
 
 namespace fusion::batch {
 
@@ -34,6 +41,21 @@ static std::string QuoteArg(const std::string& arg) {
     }
     result.push_back('"');
     return result;
+}
+
+// A Windows job that ends every child process when this program ends, however
+// it ends. Without it, stopping pipeline by force would leave its tools
+// running, still writing into tile folders that a new run is redoing.
+static HANDLE ChildJob() {
+    static HANDLE job = [] {
+        HANDLE created = CreateJobObjectA(nullptr, nullptr);
+        if (!created) return created;
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(created, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+        return created;
+    }();
+    return job;
 }
 
 static std::string BuildCommandLine(const std::filesystem::path& exePath, const std::vector<std::string>& args) {
@@ -78,7 +100,8 @@ ProcessResult RunProcess(
     // new console window for every child -- one per tile and stage, each
     // taking keyboard and mouse focus. Without a log file the child keeps
     // sharing the parent's console, so its output still appears there.
-    STARTUPINFOA startupInfo{};
+    STARTUPINFOEXA startupInfoEx{};
+    STARTUPINFOA& startupInfo = startupInfoEx.StartupInfo;
     startupInfo.cb = sizeof(STARTUPINFOA);
     DWORD creationFlags = 0;
     if (logHandle && logHandle != INVALID_HANDLE_VALUE) {
@@ -95,6 +118,27 @@ ProcessResult RunProcess(
     std::vector<char> cmdBuffer(commandLine.begin(), commandLine.end());
     cmdBuffer.push_back('\0');
 
+    // Windows places the child in the job as it creates it. Adding it
+    // afterwards would leave a moment in which stopping this program by force
+    // strands the child.
+    HANDLE job = ChildJob();
+    std::vector<unsigned char> attributeBuffer;
+    LPPROC_THREAD_ATTRIBUTE_LIST attributes = nullptr;
+    if (job) {
+        SIZE_T attributeBytes = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeBytes);
+        attributeBuffer.resize(attributeBytes);
+        auto list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeBuffer.data());
+        if (InitializeProcThreadAttributeList(list, 1, 0, &attributeBytes)) {
+            attributes = list;
+            if (UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof(job), nullptr, nullptr)) {
+                startupInfoEx.lpAttributeList = attributes;
+                startupInfo.cb = sizeof(STARTUPINFOEXA);
+                creationFlags |= EXTENDED_STARTUPINFO_PRESENT;
+            }
+        }
+    }
+
     BOOL ok = CreateProcessA(
         exePath.string().c_str(),
         cmdBuffer.data(),
@@ -106,6 +150,7 @@ ProcessResult RunProcess(
         nullptr,
         &startupInfo,
         &processInfo);
+    if (attributes) DeleteProcThreadAttributeList(attributes);
 
     if (logHandle && logHandle != INVALID_HANDLE_VALUE) {
         CloseHandle(logHandle);

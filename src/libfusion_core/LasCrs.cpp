@@ -156,6 +156,8 @@ CoordRef CrsFromLasHeader(const fusion::lidar::LASHeaderInfo& header, std::strin
         problem = wktProblem;
     } else if (!keyProblem.empty()) {
         problem = keyProblem;
+    } else {
+        problem = header.projectionProblem;
     }
     return CoordRef();
 }
