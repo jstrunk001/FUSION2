@@ -11,6 +11,8 @@
 
 **Publication.** This work is developed in the public FUSION2 repository on `feature/unified-lazuli` and branches named `unified/...`. Lazuli's own repository stays as it is.
 
+**No support for earlier versions.** Options, settings files, and run folders may change without a conversion step or a second name for the old form. A program that finds a run folder or settings file it cannot read says so, changes nothing in it, and stops. The FUSION2-examples scripts are updated whenever an option changes.
+
 ## 2. Outputs to add
 
 | Lazuli output | FUSION2 today | Work |
@@ -87,7 +89,7 @@ Tools marked * are being written in U1 and U2.
 
 | Field | Meaning |
 |---|---|
-| `describe_version`, `tool`, `version`, `summary`, `group` | What the tool is |
+| `tool`, `version`, `summary`, `group` | What the tool is |
 | `inputs`, `outputs` | For each: name, kind (points, raster, vector, table), file or folder, required or not, file extensions |
 | `options` | For each: name, label, help text, type, default, units, limits, allowed values, basic or advanced, and section |
 | `rules` | Options that need or exclude each other, for example `/noraster` needs `/output-table` |
@@ -96,9 +98,9 @@ Tools marked * are being written in U1 and U2.
 Option types are flag, whole number, number, text, choice, list of numbers, extent, file, folder, coordinate system, and field name. Units are horizontal, vertical, degrees, percent, or none, so the form can show feet or meters from the input.
 
 - The description comes from the same `ArgumentParser` registrations that read the command line and print `/?`, so the three cannot disagree. Today's parser stores only a name, help text, and default, so each registration needs its type and limits added.
-- `ArgumentParser` currently accepts unknown options silently. Tools will report them, so a misspelled option is an error and not an ignored setting. `/allowunknown` keeps old scripts working.
+- `ArgumentParser` currently accepts unknown options silently. Tools will report them, so a misspelled option is an error and not an ignored setting.
 - `pipeline` forwards a fixed list of options today. It will take its list from the stage descriptions, so every stage option is available in a chain, and a value can be set for one stage only (`/canopymodel.cellsize:1`).
-- Lazuli reads the descriptions at startup, keeps a copy for each tool version, and shows a tool it has never seen before without a new Lazuli build.
+- Lazuli reads the descriptions at startup from the tools built with it, and shows a tool it has never seen before without a new Lazuli build.
 
 ### Running and tracking
 
@@ -145,5 +147,4 @@ Ready-made chains to ship with U9:
 ### Risks
 
 - **The largest change touches every tool** (U7), so it waits until the other tool branches have merged.
-- **Ignored options become errors.** Old scripts with misspelled options will stop. The changelog will say so.
 - **Tools such as `cloudmetrics` have many options.** Only the basic ones show at first; the rest sit under Advanced.
