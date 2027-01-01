@@ -106,6 +106,8 @@ add_library(fusion_core STATIC
     src/libfusion_core/RasterPointReader.cpp
     src/libfusion_core/LASPointCloud.cpp
     src/libfusion_core/InputResolver.cpp
+    src/libfusion_core/InputFileLog.cpp
+    src/libfusion_core/RasterFileWriter.cpp
     src/libfusion_core/MergedPointCloudReader.cpp
     src/libfusion_core/SpatialMask.cpp
     src/libfusion_core/PolygonFeatureSet.cpp
@@ -276,6 +278,8 @@ add_executable(fusion_tests
     tests/cpp/test_crs.cpp
     tests/cpp/test_las_reprojection.cpp
     tests/cpp/test_crs_options.cpp
+    tests/cpp/test_input_file_log.cpp
+    tests/cpp/test_raster_writer.cpp
 )
 target_link_libraries(fusion_tests PRIVATE fusion_core)
 add_test(NAME fusion_tests COMMAND fusion_tests)

@@ -3,6 +3,7 @@
 
 #include <gdal_priv.h>
 #include <cpl_conv.h>
+#include <cpl_error.h>
 #include <cpl_vsi.h>
 #include <gdal_utils.h>
 #include <ogr_spatialref.h>
@@ -90,9 +91,20 @@ static std::vector<std::filesystem::path> FindRasterTiles(const std::filesystem:
     return tiles;
 }
 
+// Closes a dataset that was written to. Pixels GDAL still holds in memory,
+// and the file's directory, are written at this point, so a full disk may
+// show up only here. Returns false when GDAL reports a failure.
+static bool CloseWritten(GDALDatasetH dataset) {
+    CPLErrorReset();
+    bool isClosed = (GDALClose(dataset) == CE_None);
+    return isClosed && CPLGetLastErrorType() < CE_Failure;
+}
+
 class GDALRaster::Impl {
 public:
     GDALDataset* dataset{nullptr};
+    bool isWritten{false};      // created here, or opened for writing
+    bool hasWriteError{false};  // a write to the open dataset failed
     std::vector<double> geotransform{0.0, 1.0, 0.0, 0.0, 0.0, -1.0};
     std::vector<double> invGeotransform{0.0, 1.0, 0.0, 0.0, 0.0, -1.0};
     bool isReadWrite{false};
@@ -167,6 +179,7 @@ bool GDALRaster::Open(const std::filesystem::path& filePath, bool readWrite) {
     }
 
     m_impl->isReadWrite = readWrite;
+    m_impl->isWritten = readWrite;
     m_info.width = m_impl->dataset->GetRasterXSize();
     m_info.height = m_impl->dataset->GetRasterYSize();
     m_info.numBands = m_impl->dataset->GetRasterCount();
@@ -231,6 +244,10 @@ bool GDALRaster::Create(const std::filesystem::path& filePath,
     if (driverName == "GTiff") {
         options = CSLSetNameValue(options, "COMPRESS", "LZW");
         options = CSLSetNameValue(options, "TILED", "YES");
+        // A classic TIFF cannot pass 4 GB, and the size of a compressed file
+        // is not known in advance, so a raster over 2 GB before compression
+        // is made a BigTIFF. Smaller files are the same as before.
+        options = CSLSetNameValue(options, "BIGTIFF", "IF_SAFER");
     } else if (driverName == "COG") {
         options = CSLSetNameValue(options, "COMPRESS", "DEFLATE");
     }
@@ -241,6 +258,7 @@ bool GDALRaster::Create(const std::filesystem::path& filePath,
     if (!m_impl->dataset) {
         return false;
     }
+    m_impl->isWritten = true;
 
     m_info.width = width;
     m_info.height = height;
@@ -280,17 +298,25 @@ bool GDALRaster::Create(const std::filesystem::path& filePath,
     return true;
 }
 
-void GDALRaster::Close() {
+bool GDALRaster::Close() {
+    bool isOk = true;
     if (m_impl) {
         if (m_impl->dataset) {
-            GDALClose(m_impl->dataset);
+            if (m_impl->isWritten) {
+                isOk = CloseWritten(m_impl->dataset) && !m_impl->hasWriteError;
+            } else {
+                GDALClose(m_impl->dataset);
+            }
             m_impl->dataset = nullptr;
         }
+        m_impl->isWritten = false;
+        m_impl->hasWriteError = false;
         m_impl->bandCache.clear();
         m_impl->cacheWidth = -1;
         m_impl->cacheHeight = -1;
     }
     m_info = {};
+    return isOk;
 }
 
 bool GDALRaster::IsOpen() const {
@@ -723,6 +749,7 @@ bool GDALRaster::SetCellValue(int col, int row, double value, int bandIdx) {
     GDALRasterBand* band = m_impl->dataset->GetRasterBand(bandIdx);
     float val = static_cast<float>(value);
     if (band->RasterIO(GF_Write, col, row, 1, 1, &val, 1, 1, GDT_Float32, 0, 0) != CE_None) {
+        m_impl->hasWriteError = true;
         return false;
     }
 
@@ -800,6 +827,8 @@ bool GDALRaster::WriteBandData(int bandIdx, const std::vector<float>& buffer) {
     // it in sync -- it will be lazily repopulated from disk on next read.
     if (ok) {
         m_impl->bandCache[static_cast<size_t>(bandIdx - 1)].clear();
+    } else {
+        m_impl->hasWriteError = true;
     }
 
     return ok;
@@ -870,7 +899,8 @@ bool GDALRaster::MergeVRTToGeoTIFF(const std::filesystem::path& vrtPath,
     char* argCompress = const_cast<char*>("-co");
     std::string compStr = "COMPRESS=" + compressOption;
     char* argCompVal = const_cast<char*>(compStr.c_str());
-    char* argv[] = { argCompress, argCompVal, nullptr };
+    char* argBigTiff = const_cast<char*>("BIGTIFF=IF_SAFER"); // see Create()
+    char* argv[] = { argCompress, argCompVal, argCompress, argBigTiff, nullptr };
 
     GDALTranslateOptions* options = GDALTranslateOptionsNew(argv, nullptr);
     int error = 0;
@@ -882,8 +912,8 @@ bool GDALRaster::MergeVRTToGeoTIFF(const std::filesystem::path& vrtPath,
     GDALClose(vrtDS);
 
     if (outDS) {
-        GDALClose(outDS);
-        return true;
+        bool isClosed = CloseWritten(outDS);
+        return isClosed && error == 0;
     }
     return false;
 }
@@ -895,10 +925,24 @@ bool GDALRaster::ConvertToCOG(const std::filesystem::path& inputRasterPath,
     GDALDataset* inDS = static_cast<GDALDataset*>(GDALOpen(inputRasterPath.string().c_str(), GA_ReadOnly));
     if (!inDS) return false;
 
+    // The first use of the COG driver lists its options, which looks for tiling
+    // scheme files this build does not ship and warns about them. Do that once
+    // here with warnings off; nothing in the conversion needs those files.
+    static std::once_flag optionsListedOnce;
+    std::call_once(optionsListedOnce, []() {
+        CPLPushErrorHandler(CPLQuietErrorHandler);
+        GDALDriver* cogDriver = GetGDALDriverManager()->GetDriverByName("COG");
+        if (cogDriver) {
+            cogDriver->GetMetadataItem(GDAL_DMD_CREATIONOPTIONLIST);
+        }
+        CPLPopErrorHandler();
+    });
+
     std::string compStr = "COMPRESS=" + (compressOption.empty() ? std::string("DEFLATE") : compressOption);
     char* argv[] = {
         const_cast<char*>("-of"), const_cast<char*>("COG"),
         const_cast<char*>("-co"), const_cast<char*>(compStr.c_str()),
+        const_cast<char*>("-co"), const_cast<char*>("BIGTIFF=IF_SAFER"),
         nullptr
     };
 
@@ -912,8 +956,8 @@ bool GDALRaster::ConvertToCOG(const std::filesystem::path& inputRasterPath,
     GDALClose(inDS);
 
     if (outDS) {
-        GDALClose(outDS);
-        return true;
+        bool isClosed = CloseWritten(outDS);
+        return isClosed && error == 0;
     }
     return false;
 }
@@ -948,8 +992,8 @@ bool GDALRaster::CropToExtent(const std::filesystem::path& inputRasterPath,
     GDALClose(inDS);
 
     if (outDS) {
-        GDALClose(outDS);
-        return true;
+        bool isClosed = CloseWritten(outDS);
+        return isClosed && error == 0;
     }
     return false;
 }

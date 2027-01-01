@@ -39,6 +39,10 @@ public:
     bool ReadIndex(const std::filesystem::path& filePath);
     bool IsValid() const { return m_valid; }
 
+    // Points in all the chunks the index lists. Less than the header's point
+    // count when the index, stored at the end of the file, was cut off.
+    uint64_t PointCount() const;
+
     // Every data chunk (pointCount > 0) whose bounds overlap [minX,maxX] x
     // [minY,maxY], appended to result. Z is not considered -- every tool
     // this serves queries by a 2D tile/cell extent.

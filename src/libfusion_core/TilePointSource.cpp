@@ -1,4 +1,5 @@
 #include "fusion/batch/TilePointSource.h"
+#include "fusion/lidar/InputFileLog.h"
 #include "fusion/lidar/InputResolver.h"
 
 #include <algorithm>
@@ -144,6 +145,13 @@ bool OpenInputFile(fusion::lidar::LASReader& reader, const std::filesystem::path
     if (!reader.Open(path)) return false;
     if (!reprojection.IsActive()) return true;
     if (!reader.SetReprojection(reprojection, message)) {
+        // the file's points cannot be used, so the run must name it
+        fusion::lidar::InputFileRecord record;
+        record.path = path;
+        record.status = fusion::lidar::InputFileStatus::Unreadable;
+        record.pointsExpected = reader.GetPointCount();
+        record.message = "its coordinates could not be converted: " + message;
+        fusion::lidar::InputFileLog::Instance().Report(record);
         reader.Close();
         return false;
     }

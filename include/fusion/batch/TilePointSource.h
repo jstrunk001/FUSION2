@@ -25,6 +25,9 @@ struct InputFileInfo {
 // one file), in the sorted order ResolveInputFiles gives. Files that cannot
 // be opened are left out, as the tile loops have always skipped them.
 //
+// Every function here that opens or reads an input file leaves its status,
+// points expected, and points read in fusion::lidar::InputFileLog.
+//
 // With an active reprojection, each file's extent is the converted extent
 // (in the reprojection's target CRS), the same coordinates its points are
 // read in by SplitInputsForTiles and ForEachTilePoint.

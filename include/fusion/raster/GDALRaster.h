@@ -87,7 +87,10 @@ public:
                 const double* geotransform = nullptr,
                 double noDataValue = -9999.0);
 
-    void Close();
+    // Returns false when something written to this raster did not reach the
+    // file: a failed WriteBandData() or SetCellValue(), or an error GDAL
+    // reports only when it writes its remaining pixels at closing time.
+    bool Close();
     bool IsOpen() const;
 
     const RasterInfo& GetInfo() const { return m_info; }

@@ -128,8 +128,30 @@ public:
     const LASHeaderInfo& GetHeader() const { return m_header; }
     uint64_t GetPointCount() const { return m_header.pointCount; }
 
+    // Returns false at the end of the file and also when a point cannot be
+    // read (a damaged or cut-off file). GetReadSummary() tells the two apart,
+    // and the file is then listed as damaged in InputFileLog.
     bool ReadNextPoint(PointRecord& pt);
     void Rewind();
+
+    // How the last pass over the file's points went. A point left out
+    // because its coordinates could not be converted counts as read (see
+    // ReprojectionFailures), and a pass over part of a COPC file is complete
+    // when every chunk it needed was read, so neither is damage.
+    struct ReadSummary {
+        uint64_t pointsExpected{0}; // the header's point count
+        uint64_t pointsRead{0};     // points decoded from the file
+        bool isFinished{false};     // the pass reached the end, or a point that could not be read
+        bool isPartial{false};      // only the chunks covering an extent were asked for
+        bool isDamaged{false};      // a point that should be there could not be read
+        std::string message;        // the reason, when isDamaged
+    };
+    ReadSummary GetReadSummary() const;
+
+    // False when the file is too short to hold the points its header states.
+    // Looks only at the file's size and header, so a tool that does not read
+    // the points can find cut-off files.
+    bool IsFileLengthPlausible() const;
 
     // Makes this reader return coordinates in spec.target. Call after Open()
     // and before reading. The file's own CRS is spec.sourceOverride when
@@ -171,6 +193,10 @@ public:
 
 private:
     class Impl;
+
+    void EndPass();
+    void ReportToLog() const;
+
     std::unique_ptr<Impl> m_impl;
     LASHeaderInfo m_header;
 };

@@ -46,11 +46,15 @@ bool MergedPointCloudReader::Open(const std::vector<std::filesystem::path>& file
     bool anyCompressed = false;
     bool first = true;
 
+    // A file that cannot be opened is left out, and InputFileLog names it;
+    // the set opens as long as one file can be read.
+    std::vector<std::filesystem::path> readableFiles;
     for (const auto& file : files) {
         LASReader peek;
         if (!peek.Open(file)) {
-            return false;
+            continue;
         }
+        readableFiles.push_back(file);
         std::string fileMessage;
         if (!peek.SetReprojection(spec, fileMessage)) {
             message = file.string() + ": " + fileMessage;
@@ -109,6 +113,10 @@ bool MergedPointCloudReader::Open(const std::vector<std::filesystem::path>& file
         }
     }
 
+    if (readableFiles.empty()) {
+        return false;
+    }
+
     // With a target CRS the merged header is in that CRS, whichever files
     // needed converting, so every output carries one consistent CRS.
     if (spec.IsActive()) {
@@ -126,11 +134,11 @@ bool MergedPointCloudReader::Open(const std::vector<std::filesystem::path>& file
 
     merged.isCompressed = anyCompressed;
     m_header = merged;
-    m_files = files;
+    m_files = readableFiles;
     m_currentFileIndex = 0;
     m_failuresInClosedFiles = 0;
 
-    if (!OpenFileAtIndex(0)) {
+    if (!OpenNextReadableFile()) {
         Close();
         return false;
     }
@@ -152,6 +160,16 @@ bool MergedPointCloudReader::OpenFileAtIndex(size_t index) {
     return m_currentReader.SetReprojection(m_reprojection, ignoredMessage);
 }
 
+bool MergedPointCloudReader::OpenNextReadableFile() {
+    while (m_currentFileIndex < m_files.size()) {
+        if (OpenFileAtIndex(m_currentFileIndex)) {
+            return true;
+        }
+        m_currentFileIndex++; // InputFileLog has the file that failed
+    }
+    return false;
+}
+
 void MergedPointCloudReader::Close() {
     m_currentReader.Close();
     m_files.clear();
@@ -171,7 +189,7 @@ bool MergedPointCloudReader::ReadNextPoint(PointRecord& pt) {
 
     while (!m_currentReader.ReadNextPoint(pt)) {
         m_currentFileIndex++;
-        if (!OpenFileAtIndex(m_currentFileIndex)) {
+        if (!OpenNextReadableFile()) {
             return false;
         }
     }
@@ -190,7 +208,7 @@ void MergedPointCloudReader::Rewind() {
     m_currentReader.Close(); // starts the failure count of the next pass at zero
     m_failuresInClosedFiles = 0;
     m_currentFileIndex = 0;
-    OpenFileAtIndex(0);
+    OpenNextReadableFile();
 }
 
 } // namespace fusion::lidar
