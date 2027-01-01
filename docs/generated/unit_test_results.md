@@ -89,6 +89,8 @@ GeoPackageWriter tests
   all passed
 Acquisition product tests (quality report, flightlines, intensity image)
   all passed
+GridOriginOptions tests
+  all passed
 
 All fusion_tests passed.
 ```

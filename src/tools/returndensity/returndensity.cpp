@@ -1,6 +1,7 @@
 // returndensity.cpp : Modernized ReturnDensity Executable for FUSION2
 //
 #include "fusion/cli/ArgumentParser.h"
+#include "fusion/cli/GridOriginOptions.h"
 #include "fusion/cli/InputCheckOptions.h"
 #include "fusion/raster/GDALRaster.h"
 #include "fusion/lidar/InputResolver.h"
@@ -19,6 +20,7 @@ int main(int argc, char* argv[]) {
     parser.SetPositionalArgsUsage("<input.las/laz or directory>");
     parser.AddOption("output", "Output multi-band GeoTIFF raster path", "density_metrics.tif");
     parser.AddOption("cellsize", "Output grid cell size", "5.0");
+    fusion::cli::GridOriginOptions::RegisterOptions(parser);
     fusion::lidar::PointFilter::RegisterOptions(parser);
     parser.AddOption("output-table", "Also write a multicolumn table alongside the raster (path ending in .csv or .sqlite) -- omit to skip table output entirely");
     parser.AddFlag("noraster", "Skip writing the GeoTIFF raster -- only valid together with /output-table, since a run must produce at least one output");
@@ -51,6 +53,16 @@ int main(int argc, char* argv[]) {
 
     std::string outputPath = parser.GetOption("output").value_or("density_metrics.tif");
     double cellSize = std::stod(parser.GetOption("cellsize").value_or("5.0"));
+    if (!(cellSize > 0.0) || !std::isfinite(cellSize)) {
+        std::cerr << "Error: /cellsize must be a number greater than 0.\n";
+        return 1;
+    }
+    fusion::cli::GridOriginOptions gridOrigin;
+    std::string gridOriginError;
+    if (!fusion::cli::GridOriginOptions::FromParser(parser, gridOrigin, gridOriginError)) {
+        std::cerr << "Error: " << gridOriginError << "\n";
+        return 1;
+    }
 
     fusion::lidar::MergedPointCloudReader reader;
     if (!reader.Open(inputFiles)) {
@@ -59,10 +71,9 @@ int main(int argc, char* argv[]) {
     }
 
     const auto header = reader.GetHeader();
-    int cols = static_cast<int>(std::ceil((header.maxX - header.minX) / cellSize));
-    int rows = static_cast<int>(std::ceil((header.maxY - header.minY) / cellSize));
-    if (cols <= 0) cols = 1;
-    if (rows <= 0) rows = 1;
+    const fusion::cli::GridBounds grid = gridOrigin.ComputeGrid(header.minX, header.minY, header.maxX, header.maxY, cellSize);
+    int cols = grid.cols;
+    int rows = grid.rows;
 
     std::cout << "[ReturnDensity] Grid dimensions: " << cols << "x" << rows << " | Cell size: " << cellSize << "\n";
 
@@ -76,12 +87,9 @@ int main(int argc, char* argv[]) {
     while (reader.ReadNextPoint(pt)) {
         if (!pointFilter.Keep(pt)) continue;
         ptsRead++;
-        int col = static_cast<int>((pt.x - header.minX) / cellSize);
-        int row = static_cast<int>((header.maxY - pt.y) / cellSize);
-        if (col == cols && pt.x == header.maxX) col = cols - 1;
-        if (row == rows && pt.y == header.minY) row = rows - 1;
-
-        if (col >= 0 && col < cols && row >= 0 && row < rows) {
+        int col = 0;
+        int row = 0;
+        if (fusion::cli::PointToGridCell(pt.x, pt.y, grid, cellSize, col, row)) {
             size_t idx = row * cols + col;
             totalCount[idx]++;
             if (pt.returnNumber == 1) {
@@ -102,7 +110,7 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    double geotransform[6] = { header.minX, cellSize, 0.0, header.maxY, 0.0, -cellSize };
+    double geotransform[6] = { grid.minX, cellSize, 0.0, grid.maxY, 0.0, -cellSize };
 
     if (!noRaster) {
         fusion::raster::GDALRaster outRaster;

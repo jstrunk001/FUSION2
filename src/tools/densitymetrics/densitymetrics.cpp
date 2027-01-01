@@ -1,6 +1,7 @@
 // densitymetrics.cpp : Vertical Height-Slice Return Density Raster Stack for FUSION2
 //
 #include "fusion/cli/ArgumentParser.h"
+#include "fusion/cli/GridOriginOptions.h"
 #include "fusion/cli/InputCheckOptions.h"
 #include "fusion/cli/ParseUtil.h"
 #include "fusion/cli/ZTransform.h"
@@ -109,6 +110,7 @@ int main(int argc, char* argv[]) {
     parser.SetPositionalArgsUsage("<input.las/laz or directory> [optional raster ground path]");
     parser.AddOption("strata", "Comma-separated height strata thresholds (e.g. 0.5,2.0,5.0,10.0,20.0) -- same syntax as gridmetrics' /strata", "0.5,2.0,5.0,10.0,20.0");
     parser.AddOption("cellsize", "Output grid cell size in project units", "10.0");
+    fusion::cli::GridOriginOptions::RegisterOptions(parser);
     parser.AddOption("ground", "Path to ground surface DEM raster (GeoTIFF, ENVI, IMG), or a directory of DTM tiles to mosaic on the fly");
     fusion::lidar::PointFilter::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterOptions(parser);
@@ -140,6 +142,16 @@ int main(int argc, char* argv[]) {
     }
 
     double cellSize = std::stod(parser.GetOption("cellsize").value_or("10.0"));
+    if (!(cellSize > 0.0) || !std::isfinite(cellSize)) {
+        std::cerr << "Error: /cellsize must be a number greater than 0.\n";
+        return 1;
+    }
+    fusion::cli::GridOriginOptions gridOrigin;
+    std::string gridOriginError;
+    if (!fusion::cli::GridOriginOptions::FromParser(parser, gridOrigin, gridOriginError)) {
+        std::cerr << "Error: " << gridOriginError << "\n";
+        return 1;
+    }
     std::vector<double> strata = ParseFloatList(parser.GetOption("strata").value_or("0.5,2.0,5.0,10.0,20.0"));
     std::filesystem::path outDir = parser.GetOption("outdir").value_or(".");
     std::filesystem::create_directories(outDir);
@@ -179,10 +191,9 @@ int main(int argc, char* argv[]) {
               << (inputFiles.size() == 1 ? inputFiles[0].filename().string() : ("merged " + std::to_string(inputFiles.size()) + " files"))
               << " (" << header.pointCount << " points) across " << (strata.size() + 1) << " height stratum bucket(s)\n";
 
-    int cols = static_cast<int>(std::ceil((header.maxX - header.minX) / cellSize));
-    int rows = static_cast<int>(std::ceil((header.maxY - header.minY) / cellSize));
-    if (cols <= 0) cols = 1;
-    if (rows <= 0) rows = 1;
+    const fusion::cli::GridBounds gridBounds = gridOrigin.ComputeGrid(header.minX, header.minY, header.maxX, header.maxY, cellSize);
+    int cols = gridBounds.cols;
+    int rows = gridBounds.rows;
 
     std::vector<DensityCellAccumulator> grid(cols * rows);
     for (auto& cell : grid) {
@@ -198,12 +209,9 @@ int main(int argc, char* argv[]) {
             continue;
         }
 
-        int col = static_cast<int>((pt.x - header.minX) / cellSize);
-        int row = static_cast<int>((header.maxY - pt.y) / cellSize);
-        if (col == cols && pt.x == header.maxX) col = cols - 1;
-        if (row == rows && pt.y == header.minY) row = rows - 1;
-
-        if (col >= 0 && col < cols && row >= 0 && row < rows) {
+        int col = 0;
+        int row = 0;
+        if (fusion::cli::PointToGridCell(pt.x, pt.y, gridBounds, cellSize, col, row)) {
             double elevation = pt.z;
             if (hasGround) {
                 auto gz = groundRaster.GetElevation(pt.x, pt.y);
@@ -262,7 +270,7 @@ int main(int argc, char* argv[]) {
         bandDefs.push_back({nameStream.str(), strataBands[s]});
     }
 
-    double geotransform[6] = { header.minX, cellSize, 0.0, header.maxY, 0.0, -cellSize };
+    double geotransform[6] = { gridBounds.minX, cellSize, 0.0, gridBounds.maxY, 0.0, -cellSize };
 
     std::string projWKT = !header.projectionWKT.empty()
         ? header.projectionWKT
@@ -296,7 +304,7 @@ int main(int argc, char* argv[]) {
 
         if (ext == ".sqlite" || ext == ".db" || ext == ".sqlite3") {
             std::cout << "[DensityMetrics] Exporting SQLite per-cell stratum counts to: " << tablePath << "...\n";
-            if (!WriteDensityMetricsSQLite(tablePath, cols, rows, header.minX, header.maxY, cellSize, grid, numStrataBuckets)) {
+            if (!WriteDensityMetricsSQLite(tablePath, cols, rows, gridBounds.minX, gridBounds.maxY, cellSize, grid, numStrataBuckets)) {
                 std::cerr << "Error: failed to write SQLite table '" << tablePath.string() << "'.\n";
             }
         } else {
@@ -313,8 +321,8 @@ int main(int argc, char* argv[]) {
                     for (int c = 0; c < cols; ++c) {
                         size_t idx = static_cast<size_t>(r) * cols + c;
                         const auto& cell = grid[idx];
-                        double x = header.minX + (c + 0.5) * cellSize;
-                        double y = header.maxY - (r + 0.5) * cellSize;
+                        double x = gridBounds.minX + (c + 0.5) * cellSize;
+                        double y = gridBounds.maxY - (r + 0.5) * cellSize;
 
                         bool cellEmpty = (cell.totalReturns == 0);
                         csv << c << "," << r << "," << x << "," << y << ",";

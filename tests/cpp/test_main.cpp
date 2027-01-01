@@ -29,6 +29,7 @@ int RunInputFileLogTests();
 int RunRasterWriterTests();
 int RunGeoPackageWriterTests();
 int RunAcquisitionTests();
+int RunGridOriginTests();
 
 int main() {
     int failures = 0;
@@ -61,6 +62,7 @@ int main() {
     failures += RunRasterWriterTests();
     failures += RunGeoPackageWriterTests();
     failures += RunAcquisitionTests();
+    failures += RunGridOriginTests();
 
     if (failures == 0) {
         std::cout << "\nAll fusion_tests passed.\n";

@@ -14,6 +14,8 @@
 #include <filesystem>
 #include <mutex>
 #include <limits>
+#include <iomanip>
+#include <sstream>
 
 namespace fusion::raster {
 
@@ -973,10 +975,15 @@ bool GDALRaster::CropToExtent(const std::filesystem::path& inputRasterPath,
     if (!inDS) return false;
 
     // -projwin takes the upper-left and lower-right corners: (minX, maxY) and (maxX, minY).
-    std::string ulx = std::to_string(minX);
-    std::string uly = std::to_string(maxY);
-    std::string lrx = std::to_string(maxX);
-    std::string lry = std::to_string(minY);
+    auto formatCoord = [](double value) {
+        std::ostringstream ss;
+        ss << std::setprecision(17) << value;
+        return ss.str();
+    };
+    std::string ulx = formatCoord(minX);
+    std::string uly = formatCoord(maxY);
+    std::string lrx = formatCoord(maxX);
+    std::string lry = formatCoord(minY);
 
     char* argv[] = {
         const_cast<char*>("-projwin"),

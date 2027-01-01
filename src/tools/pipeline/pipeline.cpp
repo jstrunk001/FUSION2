@@ -825,6 +825,13 @@ static int RunPipeline(int argc, char* argv[]) {
     clipSettings["output_crs"] = DescribeCrs(crsPlan.outputCrs);
     if (!crsOptions.inCrs.IsEmpty()) clipSettings["incrs"] = DescribeCrs(crsOptions.inCrs);
     if (!crsOptions.convertHeights) clipSettings["noautoz"] = "true";
+    // Anchor all point-to-raster stages on one shared grid lattice so
+    // neighboring tiles share exact cell edges after cropping.
+    if (!isRasterInput) {
+        double gridOriginX = gridSpec.hasFixedTiles ? gridSpec.originX : gridSpec.minX;
+        double gridOriginY = gridSpec.hasFixedTiles ? gridSpec.originY : gridSpec.maxY;
+        forwardedOptions["gridorigin"] = joinNumbers({gridOriginX, gridOriginY});
+    }
     fusion::batch::RunPlan plan = fusion::batch::PlanStages(stageNames, forwardedOptions, clipSettings, groundDescription);
 
     // 6b. a ground raster in another coordinate system than the points

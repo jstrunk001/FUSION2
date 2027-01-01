@@ -147,6 +147,7 @@ add_library(fusion_core STATIC
     src/libfusion_core/QualityReport.cpp
     src/libfusion_core/IntensityImage.cpp
     src/libfusion_core/Flightlines.cpp
+    src/libfusion_core/GridOriginOptions.cpp
     deps/sqlite3_amalgamation/sqlite3.c
 )
 
@@ -320,6 +321,7 @@ add_executable(fusion_tests
     tests/cpp/test_raster_writer.cpp
     tests/cpp/test_geopackage_writer.cpp
     tests/cpp/test_acquisition.cpp
+    tests/cpp/test_grid_origin.cpp
 )
 target_link_libraries(fusion_tests PRIVATE fusion_core)
 add_test(NAME fusion_tests COMMAND fusion_tests)

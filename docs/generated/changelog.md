@@ -7,6 +7,14 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+- Added `/gridorigin:X,Y` and `/extent:LLX,LLY,URX,URY` to `canopymodel`,
+  `groundfilter`, `densitymetrics`, `returndensity`, and `gridmetrics`
+  (single-file mode, which already accepted `/extent` in folder mode).
+  `pipeline` now passes `/gridorigin` to all five point-to-raster stages so
+  neighboring tiles share exact cell edges with zero sub-cell offset, and
+  `GDALRaster::CropToExtent` formats bounds at full double precision.
+  Cell lookup in these tools now uses `std::floor` so out-of-extent points
+  are never truncated into cell 0.
 - `topometrics` computes every terrain product Lazuli does. `/metrics` picks
   them: mean elevation, slope, aspect, curvature, profile and plan curvature,
   solar radiation index, ruggedness, and topographic position at the radii

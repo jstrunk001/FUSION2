@@ -1,6 +1,7 @@
 // groundfilter.cpp : Modernized GroundFilter Executable for FUSION2
 //
 #include "fusion/cli/ArgumentParser.h"
+#include "fusion/cli/GridOriginOptions.h"
 #include "fusion/cli/InputCheckOptions.h"
 #include "fusion/cli/ZTransform.h"
 #include "fusion/raster/GDALRaster.h"
@@ -22,6 +23,7 @@ int main(int argc, char* argv[]) {
     fusion::cli::ArgumentParser parser("groundfilter", "Classifies ground points with the Kraus & Pfeifer iterative filter and generates a GeoTIFF ground DEM");
     parser.SetPositionalArgsUsage("<input.las/laz or directory>");
     parser.AddOption("cellsize", "Output DEM cell size", "1.0");
+    fusion::cli::GridOriginOptions::RegisterOptions(parser);
     parser.AddOption("filtercell", "Cell size of the filter's intermediate surfaces (horizontal units); each surface cell averages its 3 x 3 neighbourhood", "10.0");
     parser.AddOption("gparam", "Kraus & Pfeifer g: residual at or below which a point gets full weight (output vertical units, after /zmult)", "-2.0");
     parser.AddOption("wparam", "Kraus & Pfeifer w: width above g over which a point's weight falls to 0 (output vertical units, after /zmult)", "2.5");
@@ -65,6 +67,16 @@ int main(int argc, char* argv[]) {
     }
 
     double cellSize = std::stod(parser.GetOption("cellsize").value_or("1.0"));
+    if (!(cellSize > 0.0) || !std::isfinite(cellSize)) {
+        std::cerr << "Error: /cellsize must be a number greater than 0.\n";
+        return 1;
+    }
+    fusion::cli::GridOriginOptions gridOrigin;
+    std::string gridOriginError;
+    if (!fusion::cli::GridOriginOptions::FromParser(parser, gridOrigin, gridOriginError)) {
+        std::cerr << "Error: " << gridOriginError << "\n";
+        return 1;
+    }
 
     fusion::lidar::MergedPointCloudReader reader;
     if (!reader.Open(inputFiles)) {
@@ -90,10 +102,9 @@ int main(int argc, char* argv[]) {
     }
 
     const auto header = reader.GetHeader();
-    int cols = static_cast<int>(std::ceil((header.maxX - header.minX) / cellSize));
-    int rows = static_cast<int>(std::ceil((header.maxY - header.minY) / cellSize));
-    if (cols <= 0) cols = 1;
-    if (rows <= 0) rows = 1;
+    const fusion::cli::GridBounds grid = gridOrigin.ComputeGrid(header.minX, header.minY, header.maxX, header.maxY, cellSize);
+    int cols = grid.cols;
+    int rows = grid.rows;
 
     //2. load the coordinates of every point that passes /class and /return
     //  - noise classes 7/18 and withheld points are already excluded by
@@ -130,10 +141,9 @@ int main(int argc, char* argv[]) {
     std::vector<int> countZ(static_cast<size_t>(cols) * rows, 0);
     for (size_t i = 0; i < zs.size(); ++i) {
         if (!isGround[i]) continue;
-        int col = static_cast<int>((xs[i] - header.minX) / cellSize);
-        int row = static_cast<int>((header.maxY - ys[i]) / cellSize);
-        col = std::clamp(col, 0, cols - 1);
-        row = std::clamp(row, 0, rows - 1);
+        int col = 0;
+        int row = 0;
+        if (!fusion::cli::PointToGridCell(xs[i], ys[i], grid, cellSize, col, row)) continue;
         size_t idx = static_cast<size_t>(row) * cols + col;
         sumZ[idx] += zs[i];
         countZ[idx]++;
@@ -178,7 +188,7 @@ int main(int argc, char* argv[]) {
     }
     reader.Close();
 
-    double geotransform[6] = { header.minX, cellSize, 0.0, header.maxY, 0.0, -cellSize };
+    double geotransform[6] = { grid.minX, cellSize, 0.0, grid.maxY, 0.0, -cellSize };
     if (!noRaster) {
         if (auto outDem = parser.GetOption("output-raster")) {
             fusion::raster::GDALRaster demRaster;

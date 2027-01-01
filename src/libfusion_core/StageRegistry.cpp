@@ -107,6 +107,7 @@ const std::vector<StageSpec>& GetStageRegistry() {
                     ForwardFlag(args, forwardedOptions, "noautoz");
                 }
                 ForwardOption(args, forwardedOptions, "cellsize");
+                ForwardOption(args, forwardedOptions, "gridorigin");
                 ForwardOption(args, forwardedOptions, "minht");
                 ForwardOption(args, forwardedOptions, "heightcut");
                 ForwardOption(args, forwardedOptions, "outlier");
@@ -148,6 +149,7 @@ const std::vector<StageSpec>& GetStageRegistry() {
                 if (groundDemPath) args.push_back("/ground:" + groundDemPath->string());
                 else ForwardOption(args, forwardedOptions, "ground");
                 ForwardOption(args, forwardedOptions, "cellsize");
+                ForwardOption(args, forwardedOptions, "gridorigin");
                 ForwardOption(args, forwardedOptions, "strata");
                 ForwardOption(args, forwardedOptions, "class");
                 ForwardOption(args, forwardedOptions, "return");
@@ -180,6 +182,7 @@ const std::vector<StageSpec>& GetStageRegistry() {
                 if (groundDemPath) args.push_back("/ground:" + groundDemPath->string());
                 else ForwardOption(args, forwardedOptions, "ground");
                 ForwardOption(args, forwardedOptions, "cellsize");
+                ForwardOption(args, forwardedOptions, "gridorigin");
                 ForwardFlag(args, forwardedOptions, "slope");
                 ForwardOption(args, forwardedOptions, "smooth");
                 ForwardOption(args, forwardedOptions, "class");
@@ -208,6 +211,7 @@ const std::vector<StageSpec>& GetStageRegistry() {
                 args.push_back(primaryInput.string());
                 args.push_back("/output-raster:" + outputPath.string());
                 ForwardOption(args, forwardedOptions, "cellsize");
+                ForwardOption(args, forwardedOptions, "gridorigin");
                 ForwardOption(args, forwardedOptions, "class");
                 ForwardOption(args, forwardedOptions, "return");
                 ForwardOption(args, forwardedOptions, "zmult");
@@ -234,6 +238,7 @@ const std::vector<StageSpec>& GetStageRegistry() {
                 args.push_back(primaryInput.string());
                 args.push_back("/output:" + outputPath.string());
                 ForwardOption(args, forwardedOptions, "cellsize");
+                ForwardOption(args, forwardedOptions, "gridorigin");
                 return args;
             };
             s.resolveOutputPath = IdentityOutputPath;

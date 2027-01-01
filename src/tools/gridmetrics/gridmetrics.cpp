@@ -1,6 +1,7 @@
 // gridmetrics.cpp : Comprehensive GridMetrics Executable for FUSION2
 //
 #include "fusion/cli/ArgumentParser.h"
+#include "fusion/cli/GridOriginOptions.h"
 #include "fusion/cli/InputCheckOptions.h"
 #include "fusion/cli/ParseUtil.h"
 #include "fusion/cli/ZTransform.h"
@@ -2494,9 +2495,10 @@ int main(int argc, char* argv[]) {
     parser.AddFlag("zexact", "Keep heights unrounded for the ht_* metrics. By default each height is set to the middle of its 2 cm (meters) or 1/16 ft (feet) step first, which moves no height by more than 1 cm, leaves ht_mode unchanged, and makes the metrics faster to compute");
     parser.AddOption("zunits", "Units of the output heights for rounding: m or ft. Default: the linear unit of the input's CRS. Needed when heights are not in that unit (for example NAIP-CHM centimeters converted with /zmult:0.01 are meters)");
 
-    // Batch/tiled mode options (used only when the positional input is a directory --
-    // see RunBatchTiledMode above). Ignored in single-file mode.
-    parser.AddOption("extent", "Batch/tiled mode: project extent LLX,LLY,URX,URY, in the coordinate system the inputs are read in (the /outcrs system, or the one most input files declare) (default: the extent of the input files, snapped to the cell size)");
+    // Batch/tiled mode options (used when the positional input is a directory;
+    // /extent and /gridorigin also apply in single-file mode).
+    parser.AddOption("extent", "Project extent LLX,LLY,URX,URY, in the coordinate system the inputs are read in (the /outcrs system, or the one most input files declare). Batch/tiled mode default: the extent of the input files, snapped to the cell size; single-file mode fixes the output grid origin at (LLX, URY)");
+    fusion::cli::GridOriginOptions::RegisterOptions(parser, false);
     parser.AddOption("tilesize", "Batch/tiled mode: tile width,height in project units", "1000,1000");
     parser.AddOption("buffer", "Batch/tiled mode: tile buffer distance", "50");
     parser.AddOption("threads", "Number of worker threads. Batch/tiled mode: input files (or tiles) processed at once. A single raster input: threads sharing the raster's pixels (and GDAL's decompression, unless GDAL_NUM_THREADS is set); the output does not depend on the thread count", "4");
@@ -2583,6 +2585,16 @@ int main(int argc, char* argv[]) {
     }
 
     double cellSize = std::stod(parser.GetOption("cellsize").value_or("10.0"));
+    if (!(cellSize > 0.0) || !std::isfinite(cellSize)) {
+        std::cerr << "Error: /cellsize must be a number greater than 0.\n";
+        return 1;
+    }
+    fusion::cli::GridOriginOptions gridOrigin;
+    std::string gridOriginError;
+    if (!fusion::cli::GridOriginOptions::FromParser(parser, gridOrigin, gridOriginError)) {
+        std::cerr << "Error: " << gridOriginError << "\n";
+        return 1;
+    }
     double minHt = std::stod(parser.GetOption("minht").value_or("2.0"));
     double heightCut = parser.GetOption("heightcut") ? std::stod(*parser.GetOption("heightcut")) : minHt;
     double voxelSize = std::stod(parser.GetOption("voxelsize").value_or("20.0"));
@@ -2720,6 +2732,14 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    const fusion::cli::GridBounds alignedGrid = gridOrigin.ComputeGrid(gridMinX, gridMinY, gridMaxX, gridMaxY, cellSize);
+    gridMinX = alignedGrid.minX;
+    gridMinY = alignedGrid.minY;
+    gridMaxX = alignedGrid.maxX;
+    gridMaxY = alignedGrid.maxY;
+    int cols = alignedGrid.cols;
+    int rows = alignedGrid.rows;
+
     // Read only the part of the ground raster under the input (its extent
     // plus one cell size, and two ground cells, on every side) instead of
     // the whole file: a large ground model or a VRT of many ground tiles is
@@ -2826,11 +2846,6 @@ int main(int argc, char* argv[]) {
         std::cerr << "Warning: /rgbstrata requires both /strata and /rgb to be set -- ignored.\n";
         enableRgbStrata = false;
     }
-
-    int cols = static_cast<int>(std::ceil((gridMaxX - gridMinX) / cellSize));
-    int rows = static_cast<int>(std::ceil((gridMaxY - gridMinY) / cellSize));
-    if (cols <= 0) cols = 1;
-    if (rows <= 0) rows = 1;
 
     size_t numStrataBuckets = strata.empty() ? 0 : strata.size() + 1;
     size_t numIntStrataBuckets = (intStrata.empty() || noIntensity) ? 0 : intStrata.size() + 1;
@@ -3046,8 +3061,10 @@ int main(int argc, char* argv[]) {
         std::vector<int> cellColOfDsmCol(static_cast<size_t>(dsmInfo.width), -1);
         for (int dsmCol = 0; dsmCol < dsmInfo.width; ++dsmCol) {
             double x = fusion::raster::PixelCentreX(dsmInfo, dsmCol);
-            int col = static_cast<int>((x - gridMinX) / cellSize);
-            if (col == cols && x == gridMaxX) col = cols - 1;
+            int col = static_cast<int>(std::floor((x - gridMinX) / cellSize));
+            const double eps = 1e-9 * cellSize;
+            if (col == -1 && x >= gridMinX - eps) col = 0;
+            if (col == cols && x <= gridMaxX + eps) col = cols - 1;
             dsmColX[dsmCol] = x;
             if (col >= 0 && col < cols) cellColOfDsmCol[dsmCol] = col;
         }
@@ -3055,8 +3072,10 @@ int main(int argc, char* argv[]) {
         std::vector<int> cellRowOfDsmRow(static_cast<size_t>(dsmInfo.height), -1);
         for (int dsmRow = 0; dsmRow < dsmInfo.height; ++dsmRow) {
             double y = fusion::raster::PixelCentreY(dsmInfo, dsmRow);
-            int row = static_cast<int>((gridMaxY - y) / cellSize);
-            if (row == rows && y == gridMinY) row = rows - 1;
+            int row = static_cast<int>(std::floor((gridMaxY - y) / cellSize));
+            const double eps = 1e-9 * cellSize;
+            if (row == -1 && y <= gridMaxY + eps) row = 0;
+            if (row == rows && y >= gridMinY - eps) row = rows - 1;
             dsmRowY[dsmRow] = y;
             if (row >= 0 && row < rows) cellRowOfDsmRow[dsmRow] = row;
         }
@@ -3286,12 +3305,9 @@ int main(int argc, char* argv[]) {
                     if (!pointFilter.Keep(p)) continue;
                     if (firstOnly && p.returnNumber != 1) continue;
 
-                    int col = static_cast<int>((p.x - gridMinX) / cellSize);
-                    int row = static_cast<int>((gridMaxY - p.y) / cellSize);
-                    if (col == cols && p.x == gridMaxX) col = cols - 1;
-                    if (row == rows && p.y == gridMinY) row = rows - 1;
-
-                    if (col >= 0 && col < cols && row >= 0 && row < rows) {
+                    int col = 0;
+                    int row = 0;
+                    if (fusion::cli::PointToGridCell(p.x, p.y, alignedGrid, cellSize, col, row)) {
                         double elevation = p.z;
                         if (hasGround) {
                             auto gz = groundSampler.Sample(p.x, p.y);
@@ -3359,12 +3375,9 @@ int main(int argc, char* argv[]) {
                     continue;
                 }
 
-                int col = static_cast<int>((pt.x - gridMinX) / cellSize);
-                int row = static_cast<int>((gridMaxY - pt.y) / cellSize);
-                if (col == cols && pt.x == gridMaxX) col = cols - 1;
-                if (row == rows && pt.y == gridMinY) row = rows - 1;
-
-                if (col >= 0 && col < cols && row >= 0 && row < rows) {
+                int col = 0;
+                int row = 0;
+                if (fusion::cli::PointToGridCell(pt.x, pt.y, alignedGrid, cellSize, col, row)) {
                     double elevation = pt.z;
                     if (hasGround) {
                         auto gz = groundSampler.Sample(pt.x, pt.y);

@@ -1,6 +1,7 @@
 // canopymodel.cpp : Modernized CanopyModel Executable for FUSION2
 //
 #include "fusion/cli/ArgumentParser.h"
+#include "fusion/cli/GridOriginOptions.h"
 #include "fusion/cli/InputCheckOptions.h"
 #include "fusion/cli/ZTransform.h"
 #include "fusion/raster/GDALRaster.h"
@@ -21,6 +22,7 @@ int main(int argc, char* argv[]) {
     fusion::cli::ArgumentParser parser("canopymodel", "Generates Canopy Height Model (CHM) GeoTIFF from point cloud");
     parser.SetPositionalArgsUsage("<input.las/laz or directory>");
     parser.AddOption("cellsize", "Output CHM cell size", "1.0");
+    fusion::cli::GridOriginOptions::RegisterOptions(parser);
     parser.AddOption("ground", "Path to ground DEM raster for height normalization, or a directory of DTM tiles to mosaic on the fly");
     parser.AddOption("output", "Output GeoTIFF CHM file path");
     parser.AddFlag("slope", "Normalize heights perpendicular to local terrain slope plane");
@@ -64,6 +66,16 @@ int main(int argc, char* argv[]) {
     }
 
     double cellSize = std::stod(parser.GetOption("cellsize").value_or("1.0"));
+    if (!(cellSize > 0.0) || !std::isfinite(cellSize)) {
+        std::cerr << "Error: /cellsize must be a number greater than 0.\n";
+        return 1;
+    }
+    fusion::cli::GridOriginOptions gridOrigin;
+    std::string gridOriginError;
+    if (!fusion::cli::GridOriginOptions::FromParser(parser, gridOrigin, gridOriginError)) {
+        std::cerr << "Error: " << gridOriginError << "\n";
+        return 1;
+    }
     bool useSlope = parser.HasFlag("slope");
     
     int smoothWidth = 0;
@@ -93,10 +105,9 @@ int main(int argc, char* argv[]) {
     }
 
     const auto header = reader.GetHeader();
-    int cols = static_cast<int>(std::ceil((header.maxX - header.minX) / cellSize));
-    int rows = static_cast<int>(std::ceil((header.maxY - header.minY) / cellSize));
-    if (cols <= 0) cols = 1;
-    if (rows <= 0) rows = 1;
+    const fusion::cli::GridBounds grid = gridOrigin.ComputeGrid(header.minX, header.minY, header.maxX, header.maxY, cellSize);
+    int cols = grid.cols;
+    int rows = grid.rows;
 
     std::vector<float> maxElevGrid(cols * rows, -9999.0f);
     double groundPixelSize = hasGround ? groundRaster.GetInfo().pixelWidth : 1.0;
@@ -110,11 +121,9 @@ int main(int argc, char* argv[]) {
     // point, /slope, /zmult, /zshift). Returns false when the point falls
     // outside the grid or has no ground value under it.
     auto computePointCell = [&](const fusion::lidar::PointRecord& pt, size_t& cellIdx, float& cellHeight) -> bool {
-        int col = static_cast<int>((pt.x - header.minX) / cellSize);
-        int row = static_cast<int>((header.maxY - pt.y) / cellSize);
-        if (col == cols && pt.x == header.maxX) col = cols - 1;
-        if (row == rows && pt.y == header.minY) row = rows - 1;
-        if (col < 0 || col >= cols || row < 0 || row >= rows) {
+        int col = 0;
+        int row = 0;
+        if (!fusion::cli::PointToGridCell(pt.x, pt.y, grid, cellSize, col, row)) {
             return false;
         }
 
@@ -167,7 +176,7 @@ int main(int argc, char* argv[]) {
         maxElevGrid = fusion::raster::SmoothNodataAwareBox(maxElevGrid, cols, rows, smoothWidth, kChmNodata);
     }
 
-    double geotransform[6] = { header.minX, cellSize, 0.0, header.maxY, 0.0, -cellSize };
+    double geotransform[6] = { grid.minX, cellSize, 0.0, grid.maxY, 0.0, -cellSize };
     if (!noRaster) {
         fusion::raster::GDALRaster chmRaster;
         if (chmRaster.Create(*optOutput, cols, rows, 1, "Float32", "GTiff", header.projectionWKT, geotransform, -9999.0)) {

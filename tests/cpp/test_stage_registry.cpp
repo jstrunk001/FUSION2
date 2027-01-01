@@ -178,6 +178,30 @@ int RunStageRegistryTests() {
         }
     }
 
+    //9. /gridorigin forwarding: all 5 point-to-raster stages forward it;
+    //   point-to-point and raster-input stages do not
+    {
+        std::unordered_map<std::string, std::string> originOpts = {
+            {"gridorigin", "12.5,37.25"}
+        };
+        for (const char* name : {"gridmetrics", "densitymetrics", "canopymodel", "groundfilter", "returndensity"}) {
+            const auto* spec = fusion::batch::FindStage(name);
+            CHECK(spec != nullptr, failures);
+            if (spec) {
+                auto argsWithOrigin = spec->buildArgs(input, std::nullopt, outputPath, originOpts);
+                CHECK(HasArg(argsWithOrigin, "/gridorigin:12.5,37.25"), failures);
+            }
+        }
+        for (const char* name : {"filterdata", "thindata", "canopymaxima", "topometrics", "treeseg"}) {
+            const auto* spec = fusion::batch::FindStage(name);
+            CHECK(spec != nullptr, failures);
+            if (spec) {
+                auto argsWithOrigin = spec->buildArgs(input, std::nullopt, outputPath, originOpts);
+                CHECK(!HasArgStartingWith(argsWithOrigin, "/gridorigin"), failures);
+            }
+        }
+    }
+
     if (failures == 0) std::cout << "  all passed\n";
     return failures;
 }
