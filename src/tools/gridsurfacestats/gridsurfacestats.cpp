@@ -3,22 +3,27 @@
 #include "fusion/cli/ArgumentParser.h"
 #include "fusion/cli/ZTransform.h"
 #include "fusion/raster/GDALRaster.h"
+#include "fusion/raster/SurfaceReader.h"
 #include "fusion/metrics/SurfaceStats.h"
 #include "fusion/table/TableWriter.h"
 
 #include <iostream>
 #include <vector>
 #include <filesystem>
+#include <algorithm>
 #include <cmath>
+#include <string>
 
 int main(int argc, char* argv[]) {
     fusion::cli::ArgumentParser parser("gridsurfacestats", "Computes surface area ratio, roughness, and (with /reference) cut/fill volume from a DEM/CHM GeoTIFF");
     parser.SetPositionalArgsUsage("<input_surface.tif>");
     parser.AddOption("output", "Output multi-band GeoTIFF raster path", "surface_stats.tif");
-    parser.AddOption("reference", "Second surface GeoTIFF (same cols x rows) to diff against for cut/fill volume_diff");
+    parser.AddOption("reference", "Second surface raster to subtract for the volume_diff band; it must be on the same grid as the input unless the two are in different coordinate systems or height units, and is then sampled at each output cell center");
     parser.AddOption("output-table", "Also write a multicolumn table alongside the raster (path ending in .csv or .sqlite) -- omit to skip table output entirely");
     parser.AddFlag("noraster", "Skip writing the GeoTIFF raster -- only valid together with /output-table, since a run must produce at least one output");
+    parser.AddOption("threads", "Number of threads used to convert a raster to another coordinate system", "4");
     fusion::cli::ZTransform::RegisterOptions(parser);
+    fusion::raster::RegisterRasterCrsOptions(parser, "reference");
 
     if (!parser.Parse(argc, argv)) {
         return 0;
@@ -41,48 +46,82 @@ int main(int argc, char* argv[]) {
     std::filesystem::path surfacePath = posArgs[0];
     std::string outputPath = parser.GetOption("output").value_or("surface_stats.tif");
 
-    fusion::raster::GDALRaster surfaceRaster;
-    if (!surfaceRaster.Open(surfacePath)) {
-        std::cerr << "Error: Failed to open surface raster: " << surfacePath << "\n";
+    // 1. open the surface in the coordinate system asked for; NaN pixels come
+    //    back as the finite missing value, so the == tests in the surface
+    //    statistics work
+    fusion::raster::SurfaceReader::Options readOptions;
+    std::string error;
+    if (!fusion::raster::ReadRasterCrsOptions(parser, readOptions, error)) {
+        std::cerr << "Error: " << error << "\n";
         return 1;
     }
+    try {
+        readOptions.numThreads = std::max(1, std::stoi(parser.GetOption("threads").value_or("4")));
+        readOptions.zTransform = fusion::cli::ZTransform::FromParser(parser);
+    } catch (const std::exception&) {
+        std::cerr << "Error: /threads, /zmult and /zshift must be numbers.\n";
+        return 1;
+    }
+    fusion::raster::SurfaceReader surface;
+    if (!surface.Open(surfacePath, readOptions, error)) {
+        std::cerr << "Error: " << error << "\n";
+        return 1;
+    }
+    surface.PrintMessages("[GridSurfaceStats]");
 
-    const auto& info = surfaceRaster.GetInfo();
+    const fusion::raster::RasterInfo& info = surface.GetInfo();
     int cols = info.width;
     int rows = info.height;
     double cellSize = std::abs(info.pixelWidth);
-    float noData = static_cast<float>(info.noDataValue);
-
+    float noData = surface.NoData();
     std::vector<float> elevation;
-    if (!surfaceRaster.ReadBandData(1, elevation)) {
+    if (!surface.ReadAll(elevation)) {
         std::cerr << "Error: Failed to read surface raster band data.\n";
         return 1;
     }
-    // NaN pixels become the finite missing value so the == tests in the surface statistics work
-    noData = static_cast<float>(fusion::raster::NormalizeNoData(elevation, noData));
-    fusion::cli::ZTransform zTransform = fusion::cli::ZTransform::FromParser(parser);
-    zTransform.ApplyToRaster(elevation, noData);
 
+    // 2. bring the reference surface to the same coordinate system, height
+    //    unit, and grid
     std::vector<float> reference;
     bool hasReference = false;
     if (auto refPath = parser.GetOption("reference")) {
-        fusion::raster::GDALRaster refRaster;
-        if (!refRaster.Open(*refPath)) {
-            std::cerr << "Error: Failed to open reference raster: " << *refPath << "\n";
+        fusion::raster::SurfaceReader::Options referenceOptions = readOptions;
+        referenceOptions.crs.outCrs = surface.GetCrs();
+        referenceOptions.crs.inCrs = readOptions.crs.dtmCrs;
+        referenceOptions.outCellSize = 0.0;
+        fusion::raster::SurfaceReader referenceReader;
+        bool is_open = referenceReader.Open(*refPath, referenceOptions, error);
+
+        // a raster that is converted, or compared with a converted surface,
+        // is sampled at the centers of the surface's cells when the two grids
+        // differ; otherwise the two must already match
+        bool is_converted = is_open && (surface.IsConverted() || referenceReader.IsConverted());
+        if (is_converted && !fusion::raster::IsSameGrid(info, referenceReader.GetInfo())) {
+            referenceOptions.hasTargetGrid = true;
+            referenceOptions.targetGrid = info;
+            is_open = referenceReader.Open(*refPath, referenceOptions, error);
+        }
+        if (!is_open) {
+            std::cerr << "Error: /reference: " << error << "\n";
             return 1;
         }
-        const auto& refInfo = refRaster.GetInfo();
+        referenceReader.PrintMessages("[GridSurfaceStats]");
+        const fusion::raster::RasterInfo& refInfo = referenceReader.GetInfo();
         if (refInfo.width != cols || refInfo.height != rows) {
             std::cerr << "Error: /reference raster must be the same cols x rows as the input surface ("
                       << cols << "x" << rows << "), got " << refInfo.width << "x" << refInfo.height << ".\n";
             return 1;
         }
-        if (!refRaster.ReadBandData(1, reference)) {
+        if (!referenceReader.ReadAll(reference)) {
             std::cerr << "Error: Failed to read reference raster band data.\n";
             return 1;
         }
-        double referenceNoData = fusion::raster::NormalizeNoData(reference, refInfo.noDataValue);
-        zTransform.ApplyToRaster(reference, referenceNoData);
+        // one missing value for both surfaces
+        for (float& value : reference) {
+            if (value == referenceReader.NoData()) {
+                value = noData;
+            }
+        }
         hasReference = true;
     }
 
@@ -111,6 +150,9 @@ int main(int argc, char* argv[]) {
 
             outRaster.Close();
             std::cout << "[GridSurfaceStats] Output multi-band GeoTIFF: " << outputPath << "\n";
+        }else {
+            std::cerr << "Error: could not create " << outputPath << "\n";
+            return 1;
         }
     }
 
@@ -125,6 +167,8 @@ int main(int argc, char* argv[]) {
         std::filesystem::path tablePath = *parser.GetOption("output-table");
         if (fusion::table::WriteGridTable(tablePath, cols, rows, geotransform, bandDefs, noData)) {
             std::cout << "[GridSurfaceStats] Successfully output table: " << tablePath.string() << "\n";
+        }else {
+            return 1;
         }
     }
 

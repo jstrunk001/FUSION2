@@ -38,8 +38,9 @@ legacy FUSION programs FUSION2 does not include.
 | Map returns by height layer | `densitymetrics` | @sec-densitymetrics |
 | Compute gridded height, cover, and intensity metrics | `gridmetrics` | @sec-gridmetrics |
 | Compute the same metrics for a whole file or for each plot | `cloudmetrics` | @sec-cloudmetrics |
-| Compute slope and aspect from a ground surface | `topometrics` | @sec-topometrics |
+| Compute slope, aspect, curvature, solar radiation, ruggedness, and topographic position from a ground surface | `topometrics` | @sec-topometrics |
 | Measure surface roughness and volume between two surfaces | `gridsurfacestats` | @sec-gridsurfacestats |
+| Summarize a canopy surface in larger cells | `canopystats` | @sec-canopystats |
 | Find individual tree tops | `canopymaxima` | @sec-canopymaxima |
 | Outline individual tree crowns | `treeseg` | @sec-treeseg |
 | Run several tools tile by tile over a large area | `pipeline` | @sec-pipeline, @sec-many-tiles |

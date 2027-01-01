@@ -46,6 +46,15 @@ One GeoTIFF on the input's grid with the bands `surface_area_ratio`,
 `roughness`, and (with `/reference`) `volume_diff`, in cubic units of the
 input (cubic feet here). Cells that are empty in the input stay empty.
 
+## Rasters in different coordinate systems
+
+With `/outcrs`, the input surface is resampled once to that system before
+anything is computed. A `/reference` raster in another system or height
+unit than the surface is sampled at the center of each of the surface's
+cells, in the surface's height unit, so the two no longer need the same
+number of cells. `/dtmcrs` names the reference's system when the file does
+not declare it.
+
 ## Results
 
 In @fig-gridsurfacestats-maps, the surface area ratio is 1 or more

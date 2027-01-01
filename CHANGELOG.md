@@ -8,6 +8,26 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+- `topometrics` computes every terrain product Lazuli does. `/metrics` picks
+  them: mean elevation, slope, aspect, curvature, profile and plan curvature,
+  solar radiation index, ruggedness, and topographic position at the radii
+  in `/tpiradius`. `/angle:radians` changes the unit of slope and aspect.
+  `/cellsize`, `/extent`, or `/align` averages the ground raster to larger
+  cells first. On a shared test grid, every product equals Lazuli's to within
+  rounding.
+- Aspect is now empty on exactly level ground, where it used to be 270.
+  Other default `topometrics` and `gridsurfacestats` values are the same as in
+  0.0.8.
+- New tool `canopystats`: maximum, mean, standard deviation, and rumple of a
+  canopy surface raster in larger cells.
+- `topometrics`, `canopystats`, and `gridsurfacestats` read a raster in another
+  coordinate system or height unit: `/outcrs`, `/incrs`, `/noautoz`, and
+  `/outcellsize`. The raster is resampled once, before anything is computed.
+  A `gridsurfacestats /reference` raster may be in another system than the
+  surface; `/dtmcrs` names it when the file does not.
+- `topometrics` and `gridsurfacestats` return an error code when an output
+  cannot be written.
+
 ## [0.0.8] - 2026-12-25
 
 - `gridmetrics` and `cloudmetrics` read inputs in different coordinate systems (CRS):

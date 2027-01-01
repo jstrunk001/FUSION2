@@ -263,7 +263,7 @@ returndensity <input.las/laz or directory> [other /options]
 ---
 
 ## `topometrics`
-Computes topographic terrain slope and aspect from an input DEM GeoTIFF, saved as a multi-band GeoTIFF.
+Computes terrain products from a ground elevation raster, one band each: slope, aspect, curvatures, solar radiation index, ruggedness, topographic position, and mean elevation. See @sec-topometrics for what each one means.
 
 ```bash
 topometrics <input_dem.tif> [other /options]
@@ -271,6 +271,18 @@ topometrics <input_dem.tif> [other /options]
 
 ### Options & Flags
 - `/output:<path>`: Output multi-band GeoTIFF raster path (default: `topo_metrics.tif`).
+- `/output-table:<path>`: Also write a table (`.csv` or `.sqlite`); `/noraster` then skips the raster.
+- `/metrics:<list>`: Products to write, in this order: any of `elevation`, `slope`, `aspect`, `curvature`, `profile`, `plan`, `sri`, `tri`, `tpi`, or `all` (default: `slope,aspect`).
+- `/angle:<degrees|radians>`: Unit of slope and aspect (default: `degrees`).
+- `/tpiradius:<r1,r2,...>`: Radii of the topographic position index, in the horizontal units of the output, one band each (default: `500,1000,2000` in meters, `1320,2640,5280` in feet).
+- `/cellsize:<val>`: Output cell size. The ground raster is averaged to these cells before any product is computed (default: the raster's own cells).
+- `/extent:<minX,minY,maxX,maxY>`: Area to cover, in the output coordinate system; cells start at its upper left corner. Left out, the whole raster is covered and cells start at multiples of `/cellsize`.
+- `/align:<raster>`: Use the exact cells of an existing raster, such as a `gridmetrics` output, in place of `/cellsize` and `/extent`.
+- `/threads:<N>`: Threads used to convert the raster and compute the products (default: `4`).
+- `/outcrs:<crs>`: Coordinate system of the output: an EPSG code (`EPSG:32610`), WKT, a `.prj` file, or a raster or LAS file whose system to use. An input raster in another system is resampled to it once, with bilinear interpolation, before anything is computed. Heights are converted to the height unit of `/outcrs`.
+- `/incrs:<crs>`: Coordinate system to assume for the input raster instead of the one it declares.
+- `/noautoz`: Keep heights in the unit they are stored in.
+- `/outcellsize:<val>`: Cell size of a converted raster, in the horizontal units of `/outcrs` (default: keeps the raster's resolution).
 - `/zmult:<val>` / `/zshift:<val>`: Scale and offset applied to DEM elevation values before slope/aspect calculation (defaults: `1.0`, `0.0`). Use `/zmult:0.3048` or `/zmult:3.28084` when vertical and horizontal DEM units differ.
 
 ---
@@ -326,6 +338,29 @@ A stage that reads a raster uses the most recent raster produced earlier in the 
 
 ---
 
+## `canopystats`
+Summarizes a canopy surface or canopy height raster in larger cells, with the bands `csm_max`, `csm_mean`, `csm_stddev`, and `csm_rumple`. See @sec-canopystats.
+
+```bash
+canopystats <canopy_surface.tif> [other /options]
+```
+
+### Options & Flags
+- `/output:<path>`: Output multi-band GeoTIFF raster path (default: `canopy_stats.tif`).
+- `/output-table:<path>`: Also write a table (`.csv` or `.sqlite`); `/noraster` then skips the raster.
+- `/cellsize:<val>`: Output cell size in the horizontal units of the output (default: `10.0`).
+- `/extent:<minX,minY,maxX,maxY>`: Area to cover, in the output coordinate system; cells start at its upper left corner. Left out, the whole raster is covered and cells start at multiples of `/cellsize`.
+- `/align:<raster>`: Use the exact cells of an existing raster, such as a `gridmetrics` output, in place of `/cellsize` and `/extent`.
+- `/nodata:<val>`: Value of output cells that hold no canopy surface pixel: `NA` or a number (default: `-9999`).
+- `/zmult:<val>` / `/zshift:<val>`: Scale and offset applied to the heights first (defaults: `1.0`, `0.0`).
+- `/threads:<N>`: Threads used to convert the raster (default: `4`).
+- `/outcrs:<crs>`: Coordinate system of the output: an EPSG code (`EPSG:32610`), WKT, a `.prj` file, or a raster or LAS file whose system to use. An input raster in another system is resampled to it once, with bilinear interpolation, before anything is computed. Heights are converted to the height unit of `/outcrs`.
+- `/incrs:<crs>`: Coordinate system to assume for the input raster instead of the one it declares.
+- `/noautoz`: Keep heights in the unit they are stored in.
+- `/outcellsize:<val>`: Cell size of a converted raster, in the horizontal units of `/outcrs` (default: keeps the raster's resolution).
+
+---
+
 ## `gridsurfacestats`
 Computes surface area ratio and roughness from a DEM/CHM GeoTIFF (a standalone raster-in/raster-out tool -- the same math is also available inline from `gridmetrics`/`cloudmetrics` via `/surfstats`, see above). With `/reference`, also computes per-cell cut/fill volume against a second, independently produced surface.
 
@@ -335,7 +370,13 @@ gridsurfacestats <input_surface.tif> [other /options]
 
 ### Options & Flags
 - `/output:<path>`: Output multi-band GeoTIFF raster path (default: `surface_stats.tif`).
-- `/reference:<path>`: A second surface GeoTIFF, the same cols x rows as the input, to diff against for cut/fill `volume_diff`. Omit to skip cut/fill entirely (2-band output instead of 3).
+- `/reference:<path>`: A second surface to subtract for cut/fill `volume_diff`. It must have the same cols x rows as the input unless the two are in different coordinate systems or height units; it is then sampled (bilinear) at the center of each output cell, in the output's height unit. Omit to skip cut/fill entirely (2-band output instead of 3).
+- `/dtmcrs:<crs>`: Coordinate system to assume for the `/reference` raster instead of the one it declares.
+- `/outcrs:<crs>`: Coordinate system of the output: an EPSG code (`EPSG:32610`), WKT, a `.prj` file, or a raster or LAS file whose system to use. An input raster in another system is resampled to it once, with bilinear interpolation, before anything is computed. Heights are converted to the height unit of `/outcrs`.
+- `/incrs:<crs>`: Coordinate system to assume for the input raster instead of the one it declares.
+- `/noautoz`: Keep heights in the unit they are stored in.
+- `/outcellsize:<val>`: Cell size of a converted raster, in the horizontal units of `/outcrs` (default: keeps the raster's resolution).
+- `/threads:<N>`: Threads used to convert a raster (default: `4`).
 - `/zmult:<val>` / `/zshift:<val>`: Scale and offset applied to surface (and `/reference`) elevation values (defaults: `1.0`, `0.0`).
 
 The output raster inherits its NoData value directly from the input surface's own registered NoData -- there is no separate `/nodata` option, since a cell already flagged NoData in the source DEM/CHM has no basis for a surface-stats value either.

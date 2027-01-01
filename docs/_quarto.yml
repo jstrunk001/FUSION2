@@ -31,6 +31,7 @@ book:
         - tools/10_cloudmetrics.qmd
         - tools/11_topometrics.qmd
         - tools/12_gridsurfacestats.qmd
+        - tools/17_canopystats.qmd
         - tools/13_canopymaxima.qmd
         - tools/14_treeseg.qmd
         - tools/15_pipeline.qmd

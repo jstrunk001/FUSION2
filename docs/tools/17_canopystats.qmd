@@ -1,0 +1,62 @@
+# `canopystats`: canopy surface summaries in larger cells {#sec-canopystats}
+
+## What it does
+
+`canopystats` summarizes a fine canopy surface, such as a 1 m canopy height
+model from `canopymodel`, in the larger cells used for forest models. Each
+output cell describes the canopy surface pixels whose centers fall in it:
+
+- **Maximum** (`csm_max`): the highest pixel.
+- **Mean** (`csm_mean`).
+- **Standard deviation** (`csm_stddev`): the sum of squares is divided by
+  the number of pixels.
+- **Rumple** (`csm_rumple`): the area of the canopy surface divided by the
+  flat area under it. A level canopy gives 1, and a more uneven canopy gives
+  more. Heights and distances must be in the same unit.
+
+Missing pixels are left out. A cell with no valid pixel is empty.
+
+## Example command
+
+```bash
+canopystats out/chm.tif /cellsize:30 /output:out/canopy_stats.tif
+```
+
+To put the summaries on the same cells as a `gridmetrics` output:
+
+```bash
+canopystats out/chm.tif /align:out/gridmetrics.tif /output:out/canopy_stats.tif
+```
+
+A canopy model in another coordinate system or height unit is converted once,
+before the summaries, with `/outcrs`:
+
+```bash
+canopystats chm_feet.tif /outcrs:EPSG:32610 /cellsize:30 /output:out/canopy_stats_utm.tif
+```
+
+@sec-cli-options lists every option.
+
+## Outputs
+
+One GeoTIFF with the four bands above, and optionally a table with one row per
+cell. Cells start at multiples of `/cellsize` unless `/extent` or `/align` is
+given.
+
+## How rumple is computed
+
+The surface between each block of 2 x 2 pixel centers is four triangles that
+meet at the mean height of the block. Rumple is the mean, over the triangles
+in the cell, of sloping area divided by flat area. Only pixels of the cell
+itself are used.
+
+Maximum, mean, and standard deviation equal Lazuli's `MaxCSM`, `MeanCSM`, and
+`StdDevCSM` to within rounding. `RumpleCSM` from Lazuli v1.0.20261231 is
+larger: its formula uses a constant of 0.5 where the area of a triangle
+requires a quarter of the squared pixel size, so a level 1 m canopy gives
+1.414 there and 1 here. The two cannot be mixed in one model.
+
+## Memory
+
+One row of output cells is read at a time. A 12,000 x 12,000 raster took
+about 0.7 GB, most of it GDAL's file cache.

@@ -40,7 +40,7 @@ Built bundles are published as **GitHub Release assets**:
    - Automatically mosaics directories of ground DTM raster tiles into in-memory virtual rasters (`.vrt`) on the fly across tools accepting ground DEM inputs (`cloudmetrics`, `canopymodel`, `gridmetrics`, `clipdata`, `pipeline`).
    - Outputs single-band or multi-band GeoTIFF rasters with GDAL band descriptions (e.g. `ht_mean`, `ht_p95`, `canopy_cover`, `point_density`).
    - Supports on-the-fly vertical unit scaling and datum shifting (`/zmult`, `/zshift`) and independent ground DEM scaling/shifting (`/zmult_ground`, `/zshift_ground`) without rewriting source files.
-   - Every raster-producing tool (`gridmetrics`, `densitymetrics`, `canopymodel`, `groundfilter`, `returndensity`, `topometrics`, `gridsurfacestats`) can also write its per-cell values as a CSV or SQLite table via `/output-table:<path.csv|.sqlite>`; `/noraster` skips the GeoTIFF entirely and must be paired with `/output-table`, since a run needs at least one output.
+   - Every raster-producing tool (`gridmetrics`, `densitymetrics`, `canopymodel`, `groundfilter`, `returndensity`, `topometrics`, `canopystats`, `gridsurfacestats`) can also write its per-cell values as a CSV or SQLite table via `/output-table:<path.csv|.sqlite>`; `/noraster` skips the GeoTIFF entirely and must be paired with `/output-table`, since a run needs at least one output.
 2. **Direct `.las` and `.laz` Point Cloud I/O with Directory Streaming**:
    - Built-in reading and writing of standard `.las` (versions 1.0 - 1.4) and compressed `.laz` point cloud formats using static `LASzip`.
    - All point cloud tools (`cloudmetrics`, `canopymodel`, `gridmetrics`, `clipdata`, `groundfilter`, `returndensity`, `thindata`, `filterdata`, `catalog`, `pipeline`) accept individual `.las`/`.laz` files OR directories of point clouds with seamless multi-file streaming.
@@ -59,7 +59,9 @@ Built bundles are published as **GitHub Release assets**:
    - `filterdata.exe` filters point clouds by elevation ranges, return numbers (e.g. first returns), classification, scan angles, or specific point attributes.
    - `thindata.exe` thins and decimates point cloud data by spatially sub-sampling points within a user-defined grid cell size.
    - `returndensity.exe` calculates point density (points per unit area) and return type ratio rasters (e.g., proportion of ground or first returns) saved as GeoTIFFs.
-   - `topometrics.exe` calculates topographic terrain derivatives (slope and aspect rasters) directly from input DEM GeoTIFFs.
+   - `topometrics.exe` computes terrain products from ground elevation rasters: slope, aspect, curvatures, solar radiation index, ruggedness, topographic position, and mean elevation, at the raster's own resolution or averaged to larger cells.
+   - `canopystats.exe` summarizes a canopy surface raster in larger cells: maximum, mean, standard deviation, and rumple.
+   - `topometrics`, `canopystats`, and `gridsurfacestats` convert a raster in another coordinate system or height unit with `/outcrs`.
    - `catalog.exe` scans point cloud directories to produce summary reports of point counts, acquisition extents, and spatial density rasters.
    - `pipeline.exe` chains any combination of the tools above per tile (e.g. ground filter -> canopy model -> tree tops) across a tiled, buffered, multithreaded batch run -- see below and the manual's "Processing many tiles" chapter.
 5. **Multi-Tool Batch Pipeline (`pipeline.exe`)**:
@@ -87,7 +89,7 @@ FUSION2/
 │           └── StatusMessenger.h
 ├── src/
 │   ├── libfusion_core/         # Core engine implementation
-│   └── tools/                  # Complete CLI executable suite (15 tools)
+│   └── tools/                  # Complete CLI executable suite (16 tools)
 │       ├── gridmetrics/        # Gridded canopy metrics calculator (single-file + batch/tiled modes)
 │       ├── clipdata/           # Point cloud subsetting & spatial clipper
 │       ├── groundfilter/       # Ground point filter & DEM creator
@@ -96,7 +98,8 @@ FUSION2/
 │       ├── canopymaxima/       # Variable Window Local Maxima (VLM) tree top detector
 │       ├── treeseg/            # Watershed crown segmentation & tree clipper
 │       ├── cloudmetrics/       # Plot & clip point cloud metrics calculator
-│       ├── topometrics/        # Topographic terrain derivatives (slope, aspect)
+│       ├── topometrics/        # Terrain products (slope, aspect, curvature, solar index, position)
+│       ├── canopystats/        # Canopy surface summaries in larger cells
 │       ├── filterdata/         # Point cloud elevation & attribute filter
 │       ├── thindata/           # Spatial point cloud decimation & thinning
 │       ├── returndensity/      # Point pulse density & return ratio mapper
