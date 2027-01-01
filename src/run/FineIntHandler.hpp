@@ -14,6 +14,7 @@ namespace lazuli {
 		void prepareForRun() override;
 		void handlePoints(const std::span<LasPoint>& points, const Extent& e, size_t index) override;
 		void finishLasFile(const Extent& e, size_t index) override;
+		void skipLasFile(const Extent& e, size_t index) override;
 		void handleDem(const Raster<coord_t>& dem, size_t index) override;
 		void handleCsmTile(const Raster<csm_t>& bufferedCsm, cell_t tile) override;
 		void cleanup() override;
@@ -39,7 +40,10 @@ namespace lazuli {
 			Raster<intensity_t> num;
 			Raster<intensity_t> denom;
 		};
+		// One per file being read. The mutex guards the map itself; each entry is used only
+		// by the thread reading its file (entries do not move when the map grows).
 		std::unordered_map<size_t, NumDenom> _tiles;
+		std::unique_ptr<std::mutex> _tilesMutex = std::make_unique<std::mutex>();
 	};
 }
 

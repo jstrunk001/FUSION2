@@ -73,6 +73,16 @@ target_compile_definitions(Lazuli_test PRIVATE
     TESTDATA_OUTPUT_DIR="${TESTDATA_OUTPUT_DIR}"
 )
 
+# A small program that stands in for FUSION2's pipeline.exe in the tests of the FUSION2 Pipeline tab.
+# It is named pipeline.exe like the real one, so it goes in its own folder.
+add_executable(pipeline_stand_in ${LAZULI_DIR}/src/test/pipeline_stand_in/pipeline_stand_in.cpp)
+set_target_properties(pipeline_stand_in PROPERTIES
+	OUTPUT_NAME pipeline
+	RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pipeline_stand_in/$<CONFIG>"
+)
+add_dependencies(Lazuli_test pipeline_stand_in)
+target_compile_definitions(Lazuli_test PRIVATE PIPELINE_STAND_IN_DIR="${CMAKE_BINARY_DIR}/pipeline_stand_in/$<CONFIG>")
+
 file(GLOB ALL_R_SCRIPTS "${CMAKE_CURRENT_SOURCE_DIR}/src/test/testdata/*.R")
 file(GLOB ALL_YAML "${CMAKE_CURRENT_SOURCE_DIR}/src/test/testdata/*.yaml")
 list(APPEND LAZULI_SCRIPTS

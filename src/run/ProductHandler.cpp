@@ -67,7 +67,7 @@ namespace lazuli {
 			(int)align.ncol(), (int)align.nrow(), 1, GDT_Float32,
 			const_cast<char**>(opts));
 		if (!_ds) {
-			LazuliLogger::getLogger().logWarning("Failed to create tiled raster: " + path.string());
+			LazuliLogger::getLogger().countOutputFailure("Failed to create tiled raster: " + path.string());
 			return;
 		}
 
@@ -143,8 +143,11 @@ namespace lazuli {
 					break;
 				}
 			}
-			_band->RasterIO(GF_Write, col, row, (int)run.size(), 1,
+			CPLErr err = _band->RasterIO(GF_Write, col, row, (int)run.size(), 1,
 				run.data(), (int)run.size(), 1, GDT_Float32, 0, 0);
+			if (err != CE_None) {
+				LazuliLogger::getLogger().countOutputFailure("Write failed for " + _path.string());
+			}
 			i = j;
 		}
 	}
@@ -153,8 +156,11 @@ namespace lazuli {
 	{
 		if (!_band || xsize <= 0 || ysize <= 0) { return; }
 		std::lock_guard<std::mutex> lock(*_writeMutex);
-		_band->RasterIO(GF_Write, xoff, yoff, xsize, ysize,
+		CPLErr err = _band->RasterIO(GF_Write, xoff, yoff, xsize, ysize,
 			const_cast<float*>(data), xsize, ysize, GDT_Float32, 0, 0);
+		if (err != CE_None) {
+			LazuliLogger::getLogger().countOutputFailure("Write failed for " + _path.string());
+		}
 	}
 
 	void TiledMetricRaster::close()
@@ -192,7 +198,9 @@ namespace lazuli {
 			CPLPopErrorHandler();
 		}
 
-		GDALFlushCache(_ds);
+		if (GDALFlushCache(_ds) != CE_None) {
+			LazuliLogger::getLogger().countOutputFailure("Write failed for " + _path.string());
+		}
 
 		GDALDriver* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
 		GDALDataset* compressed = nullptr;
@@ -215,7 +223,7 @@ namespace lazuli {
 
 		if (!compressed) {
 			if (!srcPath.empty()) {
-				LazuliLogger::getLogger().logWarning(
+				LazuliLogger::getLogger().countOutputFailure(
 					"Compressed-final rewrite failed for " + srcPath.string()
 					+ "; uncompressed intermediate left in place "
 					+ "(run gdal_translate -co COMPRESS=DEFLATE -co PREDICTOR=3 manually to reclaim space)");
@@ -236,7 +244,7 @@ namespace lazuli {
 		}
 		fs::rename(tmpPath, srcPath, ec);
 		if (ec) {
-			LazuliLogger::getLogger().logWarning(
+			LazuliLogger::getLogger().countOutputFailure(
 				"Could not rename compressed " + tmpPath.string()
 				+ " back to " + srcPath.string() + " (" + ec.message() + ")");
 		}
@@ -253,7 +261,7 @@ namespace lazuli {
 
 		GDALDriver* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
 		if (!driver || bandNames.empty()) {
-			LazuliLogger::getLogger().logWarning("Cannot create multiband raster: " + path.string());
+			LazuliLogger::getLogger().countOutputFailure("Cannot create multiband raster: " + path.string());
 			return;
 		}
 		const char* opts[] = {
@@ -265,7 +273,7 @@ namespace lazuli {
 			(int)align.ncol(), (int)align.nrow(), (int)bandNames.size(), GDT_Float32,
 			const_cast<char**>(opts));
 		if (!_ds) {
-			LazuliLogger::getLogger().logWarning("Failed to create multiband raster: " + path.string());
+			LazuliLogger::getLogger().countOutputFailure("Failed to create multiband raster: " + path.string());
 			return;
 		}
 
@@ -359,7 +367,7 @@ namespace lazuli {
 				runBuffer.data(), (int)runLength, 1, GDT_Float32,
 				(int)_nBands, nullptr, 0, 0, 0);
 			if (err != CE_None) {
-				LazuliLogger::getLogger().logWarning("Write failed for " + _path.string());
+				LazuliLogger::getLogger().countOutputFailure("Write failed for " + _path.string());
 			}
 			i += runLength;
 		}
@@ -383,7 +391,9 @@ namespace lazuli {
 			_ds->GetRasterBand((int)b + 1)->ComputeStatistics(TRUE, &bMin, &bMax, &bMean, &bStd, nullptr, nullptr);
 			CPLPopErrorHandler();
 		}
-		GDALFlushCache(_ds);
+		if (GDALFlushCache(_ds) != CE_None) {
+			LazuliLogger::getLogger().countOutputFailure("Write failed for " + _path.string());
+		}
 
 		// 2. write a compressed copy next to the file
 		fs::path tmpPath = _path;
@@ -405,7 +415,7 @@ namespace lazuli {
 		_ds = nullptr;
 
 		if (!compressed) {
-			LazuliLogger::getLogger().logWarning("Compressed rewrite failed for " + _path.string()
+			LazuliLogger::getLogger().countOutputFailure("Compressed rewrite failed for " + _path.string()
 				+ "; the uncompressed file was left in place");
 			return;
 		}
@@ -421,7 +431,7 @@ namespace lazuli {
 		}
 		fs::rename(tmpPath, _path, ec);
 		if (ec) {
-			LazuliLogger::getLogger().logWarning("Could not rename " + tmpPath.string()
+			LazuliLogger::getLogger().countOutputFailure("Could not rename " + tmpPath.string()
 				+ " to " + _path.string() + " (" + ec.message() + ")");
 		}
 	}

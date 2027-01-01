@@ -12,11 +12,11 @@ int APIENTRY WinMain(
 	_In_ LPSTR lpCmdLine,
 	_In_ int nShowCmd
 ) {
-	lazuli::lazuliWinMain(hInstance, hPrevInstance, lpCmdLine, nShowCmd);
+	return lazuli::lazuliWinMain(hInstance, hPrevInstance, lpCmdLine, nShowCmd);
 }
 #endif
 
 int main(int argc, char* argv[])
 {
-	lazuli::lazuliMain(argc, argv);
+	return lazuli::lazuliMain(argc, argv);
 }

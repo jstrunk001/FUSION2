@@ -3,10 +3,23 @@
 #define LP_LASFILEPARAMETER_H
 
 #include"Parameter.hpp"
+#include<set>
 
 namespace lazuli {
 
 	class PointSource;
+
+	// An input file that was refused when its header was read
+	struct RejectedInputFile {
+		std::string path;
+		std::string reason;
+		// Filled when the header itself could be read, in which case the file is
+		// damaged rather than unreadable. The extent is in the file's own CRS until
+		// LasFileParameter::prepareForRun() converts it to the output CRS.
+		bool isHeaderRead = false;
+		uint64_t pointsExpected = 0;
+		Extent extent;
+	};
 
 	class LasFileParameter : public Parameter {
 		class LasOpenerAbstract;
@@ -36,6 +49,12 @@ namespace lazuli {
 		const Extent& getFullExtent();
 		const std::vector<Extent>& sortedLasExtents();
 		const std::vector<std::string>& lasFileNames();
+
+		// Files that matched the input specifiers but could not be used
+		const std::vector<RejectedInputFile>& rejectedFiles();
+
+		// The vertical unit file n declares (or was given by the user)
+		LinearUnit nativeZUnit(size_t n);
 
 		LasReader getLas(size_t n);
 
@@ -93,6 +112,7 @@ namespace lazuli {
 		std::vector<std::string> _lasFileNames;
 		std::vector<Extent> _lasExtents;
 		std::vector<LinearUnit> _nativeZUnits;
+		std::vector<RejectedInputFile> _rejectedFiles;
 		std::vector<Alignment> _rasterAligns;
 		Extent _fullExtent;
 		std::shared_ptr<VectorDataset<Polygon>> _lasLayout;
@@ -117,6 +137,8 @@ namespace lazuli {
 		public:
 			virtual ~LasOpenerAbstract() = default;
             virtual LasFileExtent operator()(const std::filesystem::path& f) const = 0;
+			// The files refused since the last call
+			virtual std::vector<RejectedInputFile> takeRejected() const { return {}; }
 		};
 		class LasOpener : public LasOpenerAbstract {
 		public:
@@ -124,6 +146,14 @@ namespace lazuli {
 			LasOpener();
 
 			LasFileExtent operator()(const std::filesystem::path& f) const override;
+			std::vector<RejectedInputFile> takeRejected() const override;
+
+		private:
+			// Headers are read by several threads at once. A file stays in _opening if
+			// reading it crashed (the caller catches the crash and moves on).
+			mutable std::mutex _mut;
+			mutable std::set<std::string> _opening;
+			mutable std::vector<RejectedInputFile> _rejected;
 		};
 		friend bool operator<(const LasFileParameter::LasFileExtent& a, const LasFileParameter::LasFileExtent& b);
 

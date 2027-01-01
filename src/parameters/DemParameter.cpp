@@ -1,6 +1,7 @@
 #include"param_pch.hpp"
 #include"DemParameter.hpp"
 #include"ParameterGetter.hpp"
+#include"VertUnitsParameter.hpp"
 
 namespace lazuli {
 
@@ -179,7 +180,8 @@ namespace lazuli {
 			if (_demUnitsCache == linearUnitPresets::unknownLinear) {
 				lasUnits = pm.lasZUnits();
 				if (!lasUnits.has_value()) {
-					log.logError("Not all las files have the same units. \"Same as Las Files\" is an invalid option for dem units.");
+					log.logError("The las files use different vertical units, so the unit of the DEM files cannot be taken from them. "
+						"Give the unit of the DEM files with --dem-units (or under 'DEM Files' in the window).");
 					return false;
 				}
 				_demUnitsCache = lasUnits.value();
@@ -264,7 +266,10 @@ namespace lazuli {
 					return (a.align.xres() * a.align.yres()) < (tmp.xres() * tmp.yres());
 				}
 			};
-			std::sort(_demFileAligns.begin(), _demFileAligns.end(), demSort);
+			// Files are found by several threads, in no fixed order. Put them in order of their
+			// names first, so that rasters with the same cell size always end up in the same order.
+			std::sort(_demFileAligns.begin(), _demFileAligns.end());
+			std::stable_sort(_demFileAligns.begin(), _demFileAligns.end(), demSort);
 		}
 
 		_runPrepared = true;
@@ -363,23 +368,40 @@ namespace lazuli {
 		}
 		return _demLayout;
 	}
-	Raster<coord_t> DemParameter::bufferElevation(const Raster<coord_t>& unbuffered, const Extent& desired)
+	Raster<coord_t> DemParameter::bufferElevation(const Raster<coord_t>& elev, const GridWindow& elevWindow, const Extent& desired)
 	{
-		if (!desired.overlaps(unbuffered)) {
-			throw OutsideExtentException("Outisde extent in bufferElevation");
+		ParameterManager& pm = parameterManager();
+		const Alignment& fullAlign = *pm.metricAlign();
+
+		// 1. The metric grid extended to the desired extent. All coordinates come from it, so that a
+		//    block computes the same elevation for a cell as a run of the whole project.
+		Alignment extended = extendAlignment(fullAlign, desired, SnapType::out);
+		extended = cropAlignment(extended, desired, SnapType::out);
+		const rowcol_t rowShift = (rowcol_t)std::round((extended.ymax() - fullAlign.ymax()) / fullAlign.yres());
+		const rowcol_t colShift = (rowcol_t)std::round((fullAlign.xmin() - extended.xmin()) / fullAlign.xres());
+
+		// 2. the part of it that is kept: all of it, or the surroundings of the block
+		GridWindow kept = GridWindow::whole(extended);
+		if (!elevWindow.isWhole) {
+			const GridWindow& block = pm.metricWindow();
+			const rowcol_t reach = pm.topoReach();
+			kept = GridWindow::part(extended, block.firstRow + rowShift - reach, block.firstCol + colShift - reach,
+				block.align.nrow() + 2 * reach, block.align.ncol() + 2 * reach);
 		}
 
-		Alignment a = unbuffered;
-		a = extendAlignment(a, desired, SnapType::out);
-		a = cropAlignment(a, desired, SnapType::out);
-
-		Raster<coord_t> out{ a };
-		
-		CropView<coord_t> view{ &out, unbuffered, SnapType::near };
-		for (cell_t cell = 0; cell < unbuffered.ncell(); ++cell) {
-			if (unbuffered[cell].has_value()) {
-				view[cell].has_value() = true;
-				view[cell].value() = unbuffered[cell].value();
+		// 3. copy the elevations that are known
+		Raster<coord_t> out{ kept.align };
+		for (rowcol_t row = 0; row < elev.nrow(); ++row) {
+			for (rowcol_t col = 0; col < elev.ncol(); ++col) {
+				auto known = elev.atRCUnsafe(row, col);
+				if (!known.has_value()) {
+					continue;
+				}
+				const cell_t cell = kept.cellFromFullRowCol(row + elevWindow.firstRow + rowShift, col + elevWindow.firstCol + colShift);
+				if (cell >= 0) {
+					out[cell].has_value() = true;
+					out[cell].value() = known.value();
+				}
 			}
 		}
 
@@ -387,12 +409,21 @@ namespace lazuli {
 			return out;
 		}
 
-        ParameterManager& pm = parameterManager();
 		Alignment layout = *pm.layout();
+		layout = extendAlignment(layout, extended, SnapType::out);
 
-		layout = extendAlignment(layout, a, SnapType::out);
+		// The known elevations are in the output vertical unit; the DEM files may not be
+		const VertUnitsParameter& vertUnitsParam = pm.getParam<VertUnitsParameter>();
+		const LinearUnit demToUnit = vertUnitsParam.isCustomMode() ? out.crs().getZUnits() : pm.vertUnits();
+		coord_t demScale = 1;
+		if (!_demUnitsCache.isUnknown() && !demToUnit.isUnknown() && !_demUnitsCache.isConsistent(demToUnit)) {
+			demScale = LinearUnitConverter(_demUnitsCache, demToUnit).convertOne(1);
+		}
+		if (vertUnitsParam.isCustomMode()) {
+			demScale *= pm.vertScaleFactor();
+		}
 
-
+		// 4. fill the other cells from the DEM files, one processing tile at a time
 		for (size_t i = 0; i < _demFileAligns.size(); ++i) {
 
 			std::optional<const CoordTransform*> tr;
@@ -402,25 +433,35 @@ namespace lazuli {
 			}
 
 			Extent e = QuadExtent(_demFileAligns[i].align,layout.crs()).outerExtent();
+			if (!e.overlapsUnsafe(kept.extent)) {
+				continue;
+			}
+			// a tile's piece of the DEM can reach a few DEM cells beyond the tile
+			const Extent search = bufferExtent(kept.extent,
+				4 * std::max((e.xmax() - e.xmin()) / _demFileAligns[i].align.ncol(), (e.ymax() - e.ymin()) / _demFileAligns[i].align.nrow()));
 			for (cell_t tile = 0; tile < layout.ncell(); ++tile) {
-				if (!e.overlapsUnsafe(layout.extentFromCell(tile))) {
+				const Extent tileExtent = layout.extentFromCell(tile);
+				if (!e.overlapsUnsafe(tileExtent) || !search.overlapsUnsafe(tileExtent)) {
 					continue;
 				}
 				std::optional<Raster<coord_t>> demopt;
 
-				for (cell_t cell : CellIterator(out, e, SnapType::out)) {
-					if (out[cell].has_value()) {
+				for (cell_t extendedCell : CellIterator(extended, kept.isWhole ? e : cropExtent(e, kept.extent), SnapType::out)) {
+					const rowcol_t row = extended.rowFromCellUnsafe(extendedCell);
+					const rowcol_t col = extended.colFromCellUnsafe(extendedCell);
+					const cell_t cell = kept.cellFromFullRowCol(row, col);
+					if (cell < 0 || out[cell].has_value()) {
 						continue;
 					}
 
 					if (!demopt.has_value()) {
-						demopt = getDem(i, layout.extentFromCell(tile));
+						demopt = getDem(i, tileExtent);
 						if (!demopt.has_value()) {
 							break;
 						}
 					}
 
-					CoordXY xy{ out.xFromCellUnsafe(cell),out.yFromCellUnsafe(cell) };
+					CoordXY xy{ extended.xFromColUnsafe(col), extended.yFromRowUnsafe(row) };
 					if (tr) {
 						xy = tr.value()->transformSingleXY(xy.x, xy.y);
 					}
@@ -428,7 +469,7 @@ namespace lazuli {
 					auto v = demopt.value().extract(xy.x,xy.y, ExtractMethod::bilinear);
 					if (v.has_value()) {
 						out[cell].has_value() = true;
-						out[cell].value() = v.value();
+						out[cell].value() = v.value() * demScale;
 					}
 				}
 			}

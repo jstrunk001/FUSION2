@@ -4,8 +4,13 @@ Upgrades and changes to lazuli, newest first. Small bug fixes are left out.
 
 The project forked from Jonathan Kane's Lapis (https://github.com/jontkane/Lapis) at upstream commit `2611b7f`. Version 0.8 was the last upstream release.
 
+## Unreleased
+
+- **Earlier RumpleCSM values are wrong, in every version up to 1.0.** The formula used a constant that did not depend on the cell size, so a level canopy gave 1.41 divided by the cell size (0.47 at 3 ft cells) instead of 1. A level canopy now gives exactly 1, and a tilted plane gives 1 / cos(slope), at every cell size. The error also depends on the heights, so old values cannot be corrected by a factor; compute RumpleCSM again.
+
 ## Version 1.0 (December 2026)
 
+- A FUSION2 Pipeline tab sets up, starts, watches, stops, and resumes FUSION2 `pipeline.exe` runs, with a progress map and lists of failed tiles and damaged input files. See `docs/fusion2_pipelines.md`.
 - Canopy heights are held in per-file batches instead of one growing list per cell. Output is unchanged, peak memory on a 31-file, 205 GB block fell from 63.7 to 58.8 GB, and full speed no longer depends on the mimalloc memory manager.
 - Cells are no longer left as NoData when one of the files covering them has no usable points or cannot be read. Earlier versions, including all 0.9 builds, skipped every cell such a file had in common with its neighbors, in the point metrics and the spectral band metrics. Runs whose `processingLog.txt` says "No points passed filters" may have such gaps.
 - The tool is renamed from Lapis to Lazuli, and version numbering starts again at 1.0. Build IDs now read `1.0.<date>_<time>`. The 0.x numbers belong to the Lapis fork history below.

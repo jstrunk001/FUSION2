@@ -57,7 +57,18 @@ namespace lazuli {
 			"The curvature of the terrain in the direction of the slope. Ranges from 0 (flat) to 100 (extremely curved)");
 		_topoMetrics.emplace_back("PlanCurvature", viewPlanCurvature<metric_t, coord_t>, oul::Unitless,
 			"The curvature of the terrain perpindicular to the direction of the slope. Ranges from 0 (flat) to 100 (extremely curved).");
-		_topoMetrics.emplace_back("SolarRadiationIndex", viewSRI<metric_t, coord_t>, oul::Unitless,
+		// Coordinates come from the full metric grid, so that they are the same in every block
+		auto latitudes = std::make_shared<LatitudeFinder>(*_getter->metricAlign());
+		std::shared_ptr<Alignment> fullAlign = _getter->metricAlign();
+		TopoFunc sri = [latitudes, fullAlign](const CropView<coord_t>& in) -> xtl::xoptional<metric_t> {
+			if (in.ncell() < 9) {
+				return xtl::missing<metric_t>();
+			}
+			const coord_t x = fullAlign->xFromColUnsafe(fullAlign->colFromXUnsafe(in.xFromCell(4)));
+			const coord_t y = fullAlign->yFromRowUnsafe(fullAlign->rowFromYUnsafe(in.yFromCell(4)));
+			return viewSRI<metric_t, coord_t>(in, latitudes->latitudeRadians(x, y));
+		};
+		_topoMetrics.emplace_back("SolarRadiationIndex", sri, oul::Unitless,
 			"An index of how much sunlight each pixel receives, based on its slope, aspect, and latitude. Ranges from 0 (very little) to 2 (a lot).");
 
 		std::stringstream triss;
@@ -92,12 +103,34 @@ namespace lazuli {
 	void TopoHandler::handleCsmTile(const Raster<csm_t>& bufferedCsm, cell_t tile)
 	{
 	}
+	template<class T>
+	Raster<T> TopoHandler::_keepWindow(Raster<T>&& r) const
+	{
+		const GridWindow& window = _getter->metricWindow();
+		if (window.isWhole) {
+			return std::move(r);
+		}
+		const GridWindow computed = _getter->topoWindow();
+		Raster<T> out{ window.align };
+		for (rowcol_t row = 0; row < out.nrow(); ++row) {
+			for (rowcol_t col = 0; col < out.ncol(); ++col) {
+				auto from = r.atRCUnsafe(row + window.firstRow - computed.firstRow, col + window.firstCol - computed.firstCol);
+				auto to = out.atRCUnsafe(row, col);
+				to.has_value() = from.has_value();
+				to.value() = from.value();
+			}
+		}
+		return out;
+	}
 	void TopoHandler::cleanup()
 	{
 		Raster<coord_t> elev = merger->meanElev();
 
 		std::string metricsWritten = "MeanElevation";
-		writeRasterLogErrors(getFullFilename(topoDir(), "MeanElevation", OutputUnitLabel::Default), elev);
+		{
+			Raster<coord_t> written = _keepWindow(Raster<coord_t>(elev));
+			writeRasterLogErrors(getFullFilename(topoDir(), "MeanElevation", OutputUnitLabel::Default), written);
+		}
 
 		LazuliLogger& log = LazuliLogger::getLogger();
 
@@ -122,7 +155,7 @@ namespace lazuli {
 		auto runTask = [&](const TopoTask& t) {
 			if (!t.isRadius) {
 				TopoMetric& metric = _topoMetrics[t.metricIdx];
-				Raster<metric_t> r = focal<metric_t, coord_t>(elev, 3, metric.fun);
+				Raster<metric_t> r = _keepWindow(focal<metric_t, coord_t>(elev, 3, metric.fun));
 				writeRasterLogErrors(getFullFilename(topoDir(), metric.name, metric.unit), r);
 			}
 			else {
@@ -135,23 +168,40 @@ namespace lazuli {
 					r = extendRaster(r, elev, SnapType::near);
 				}
 				r.mask(elev);
+				r = _keepWindow(std::move(r));
 				std::string fullName = metric.name + "_" + radiusNames[t.radiusIdx];
 				writeRasterLogErrors(getFullFilename(topoDir(), fullName, metric.unit), r);
 			}
 		};
 
 		std::atomic<size_t> nextTask{ 0 };
+		std::atomic_bool isOutOfMemory{ false };
 		int nThreads = (std::max)(1, _getter->nThread());
 		std::vector<std::thread> topoThreads;
 		for (int t = 0; t < nThreads; ++t) {
 			topoThreads.emplace_back([&]() {
 				for (size_t idx = nextTask.fetch_add(1); idx < tasks.size(); idx = nextTask.fetch_add(1)) {
-					runTask(tasks[idx]);
+					// an error that leaves a thread would end the whole program
+					try {
+						runTask(tasks[idx]);
+					}
+					catch (const std::bad_alloc&) {
+						isOutOfMemory = true;
+						return;
+					}
+					catch (const std::exception& e) {
+						const TopoTask& task = tasks[idx];
+						const std::string metricName = task.isRadius ? _topoRadiusMetrics[task.metricIdx].name : _topoMetrics[task.metricIdx].name;
+						LazuliLogger::getLogger().countOutputFailure("Topography metric " + metricName + " failed: " + e.what());
+					}
 					LazuliLogger::getLogger().incrementTask();
 				}
 			});
 		}
 		for (std::thread& th : topoThreads) th.join();
+		if (isOutOfMemory) {
+			throw std::bad_alloc();
+		}
 
 		// Output names recorded deterministically (parallel compute order is nondeterministic).
 		for (const TopoMetric& metric : _topoMetrics) metricsWritten += "," + metric.name;
@@ -295,14 +345,19 @@ namespace lazuli {
 		finishedMean.value() = numerator / denominator;
 		return finishedMean;
 	}
-	TopoHandler::ElevMerger::ElevMerger(TopoHandler::ParamGetter* p) : cells(*p->metricAlign()), getter(p)
+	TopoHandler::ElevMerger::ElevMerger(TopoHandler::ParamGetter* p) : window(p->topoWindow()), cells(window.align), getter(p)
 	{
 	}
 	void TopoHandler::ElevMerger::addRaster(const Raster<coord_t>& dtm)
 	{
-		for (cell_t cell : CellIterator(cells, dtm, SnapType::out)) {
+		const Alignment& fullAlign = *getter->metricAlign();
+		for (cell_t fullCell : CellIterator(fullAlign, dtm, SnapType::out)) {
+			const cell_t cell = window.cellFromFullRowCol(fullAlign.rowFromCellUnsafe(fullCell), fullAlign.colFromCellUnsafe(fullCell));
+			if (cell < 0) {
+				continue;
+			}
 			std::scoped_lock<std::mutex> lock{ getter->cellMutex(cell) };
-			cells[cell].value().addRaster(dtm, cells.extentFromCell(cell));
+			cells[cell].value().addRaster(dtm, fullAlign.extentFromCell(fullCell));
 		}
 	}
 	Raster<coord_t> TopoHandler::ElevMerger::meanElev()

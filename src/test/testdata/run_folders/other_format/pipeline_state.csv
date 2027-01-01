@@ -1,0 +1,14 @@
+tile,stage,status,output_path,exit_code,started_at,finished_at
+tile_0001,clip,done,D:\out\_processing\tile_0001\clip.tif,0,2026-12-30T10:00:01,2026-12-30T10:00:02
+tile_0001,groundfilter,done,D:\out\_processing\tile_0001\groundfilter.tif,0,2026-12-30T10:00:01,2026-12-30T10:00:02
+tile_0001,canopymodel,done,D:\out\_processing\tile_0001\canopymodel.tif,0,2026-12-30T10:00:01,2026-12-30T10:00:02
+tile_0001,canopymaxima,done,D:\out\_processing\tile_0001\canopymaxima.tif,0,2026-12-30T10:00:01,2026-12-30T10:00:02
+tile_0002,clip,done,D:\out\_processing\tile_0002\clip.tif,0,2026-12-30T10:00:01,2026-12-30T10:00:02
+tile_0002,groundfilter,done,D:\out\_processing\tile_0002\groundfilter.tif,0,2026-12-30T10:00:01,2026-12-30T10:00:02
+tile_0002,canopymodel,done,D:\out\_processing\tile_0002\canopymodel.tif,0,2026-12-30T10:00:01,2026-12-30T10:00:02
+tile_0002,canopymaxima,done,D:\out\_processing\tile_0002\canopymaxima.tif,0,2026-12-30T10:00:01,2026-12-30T10:00:02
+tile_0003,clip,done,D:\out\_processing\tile_0003\clip.tif,0,2026-12-30T10:00:01,2026-12-30T10:00:02
+tile_0003,groundfilter,done,D:\out\_processing\tile_0003\groundfilter.tif,0,2026-12-30T10:00:01,2026-12-30T10:00:02
+tile_0003,canopymodel,done,D:\out\_processing\tile_0003\canopymodel.tif,0,2026-12-30T10:00:01,2026-12-30T10:00:02
+tile_0003,canopymaxima,done,D:\out\_processing\tile_0003\canopymaxima.tif,0,2026-12-30T10:00:01,2026-12-30T10:00:02
+tile_0004,clip,failed,D:\out\_processing\tile_0004\clip.laz,1,2026-12-30T10:00:03,2026-12-30T10:00:03

@@ -215,9 +215,14 @@ namespace lazuli {
 					//the CSMs produced by lazuli will always have equal xres and yres
 					//this formula doesn't look symmetric between a and b, but it actually is if you expand it out
 					//this version has slightly fewer calculations than the clearer version
-					//this was derived from the gram determinant, after a great deal of simplification
+					//this was derived from the gram determinant, after a great deal of simplification:
+					//with cell size x, the triangle's area is (x/2) * sqrt(x^2/4 + middiff^2 + longdiff^2/2 - longdiff*middiff),
+					//and the area of its projection to the ground is x^2/4. Dividing x^2/4 out of the root makes
+					//a level surface give exactly 1 at every cell size
 					nTriangle++;
-					sum += (2.f / (OUTPUT)in.xres()) * std::sqrt(0.5f + middiff * middiff + longdiff * longdiff / 2.f - longdiff * middiff);
+					const OUTPUT xres = (OUTPUT)in.xres();
+					const OUTPUT heightTerm = middiff * middiff + longdiff * longdiff / 2 - longdiff * middiff;
+					sum += std::sqrt(1 + 4 * heightTerm / (xres * xres));
 				};
 				triangleAreaRatio(ll, ul, mid);
 				triangleAreaRatio(ll, lr, mid);
@@ -389,48 +394,71 @@ namespace lazuli {
 		return 200 * (vars.D * vars.H * vars.H + vars.E * vars.G * vars.G - vars.F * vars.G * vars.H) / (vars.G * vars.G + vars.H * vars.H);
 	}
 
+	// The solar radiation index of the middle cell. The latitude, in radians, comes from the
+	// caller, who can find it for many cells at once; see LatitudeFinder.
 	template<class OUTPUT, class INPUT>
-	inline xtl::xoptional<OUTPUT> viewSRI(const CropView<INPUT>& in) {
-		if (in.ncell() < 9) {
+	inline xtl::xoptional<OUTPUT> viewSRI(const CropView<INPUT>& in, coord_t latitude) {
+		if (in.ncell() < 9 || !std::isfinite(latitude)) {
 			return xtl::missing<OUTPUT>();
 		}
-		try {
-			// Latitude (for the solar-incidence term) is dominated by the row (Y). The
-			// previous implementation reprojected EVERY output cell to EPSG:4326, costing
-			// one PROJ transform per cell (~10^8 on a full project). Since topo metrics run
-			// one-thread-per-metric, SRI ran single-threaded and that per-cell reprojection
-			// was a multi-hour tail on large extents. focal() iterates cells row-major, and
-			// latitude varies only by the gentle UTM meridian-convergence drift along a row
-			// (< ~1e-3 deg over a project width -> < ~1e-3 change in a 0..2 index), so cache
-			// the latitude per row (keyed on cell Y) and reproject only when Y changes. This
-			// collapses ~10^8 PROJ calls to ~one per raster row with no meaningful change to
-			// the output. (One SRI focal pass per run uses a single output CRS, so a Y-only
-			// key is safe.)
-			const coord_t y = in.yFromCell(4);
-			static thread_local coord_t s_cachedY = std::numeric_limits<coord_t>::quiet_NaN();
-			static thread_local coord_t s_cachedLatRad = 0;
-			if (y != s_cachedY) {
-				const CoordTransform& toLonLat = CoordTransformFactory::getTransform(in.crs(), "EPSG:4326");
-				const coord_t latDeg = toLonLat.transformSingleXY(in.xFromCell(4), y).y;
-				s_cachedLatRad = latDeg / 180. * M_PI;
-				s_cachedY = y;
-			}
-			const coord_t latitude = s_cachedLatRad;
-			xtl::xoptional<OUTPUT> slope = viewSlopeRadians<OUTPUT, INPUT>(in);
-			xtl::xoptional<OUTPUT> aspect = viewAspectRadians<OUTPUT, INPUT>(in);
-			if (!slope.has_value()) {
-				return xtl::missing<OUTPUT>();
-			}
-			if (!aspect.has_value()) {
-				return xtl::missing<OUTPUT>();
-			}
-			return xtl::xoptional<OUTPUT>(
-				(OUTPUT)(1 + std::cos(latitude) * std::cos(slope.value()) + std::sin(latitude) * std::sin(slope.value()) * std::cos(M_PI - aspect.value())));
-		}
-		catch (...) {
+		xtl::xoptional<OUTPUT> slope = viewSlopeRadians<OUTPUT, INPUT>(in);
+		xtl::xoptional<OUTPUT> aspect = viewAspectRadians<OUTPUT, INPUT>(in);
+		if (!slope.has_value() || !aspect.has_value()) {
 			return xtl::missing<OUTPUT>();
 		}
+		return xtl::xoptional<OUTPUT>(
+			(OUTPUT)(1 + std::cos(latitude) * std::cos(slope.value()) + std::sin(latitude) * std::sin(slope.value()) * std::cos(M_PI - aspect.value())));
 	}
+
+	// Finds the latitude of raster cells, one row after the other. Converting every cell would
+	// cost one PROJ call per cell, so points at fixed x positions are converted and the latitude
+	// between them is interpolated. The fixed positions do not depend on the raster, so a cell
+	// gets the same latitude in every raster that holds it. Over their spacing of 16384 units
+	// the interpolation error is below 1e-5 radians.
+	class LatitudeFinder {
+	public:
+		LatitudeFinder(const Extent& e) : _crs(e.crs()) {
+			_firstNode = (int64_t)std::floor(e.xmin() / _spacing);
+			_nNodes = (size_t)((int64_t)std::floor(e.xmax() / _spacing) - _firstNode) + 2;
+		}
+
+		// Calls with the same y use one set of converted points. Not for use by several threads at once.
+		coord_t latitudeRadians(coord_t x, coord_t y) {
+			if (_latitudes.empty() || y != _y) {
+				_convertRow(y);
+			}
+			const coord_t position = x / _spacing;
+			const int64_t node = (int64_t)std::floor(position);
+			const size_t i = (size_t)(node - _firstNode);
+			if (node < _firstNode || i + 1 >= _latitudes.size()) {
+				return std::numeric_limits<coord_t>::quiet_NaN();
+			}
+			const coord_t weight = position - (coord_t)node;
+			return _latitudes[i] * (1 - weight) + _latitudes[i + 1] * weight;
+		}
+
+	private:
+		static constexpr coord_t _spacing = 16384;
+		CoordRef _crs;
+		int64_t _firstNode = 0;
+		size_t _nNodes = 0;
+		coord_t _y = 0;
+		std::vector<coord_t> _latitudes;
+
+		void _convertRow(coord_t y) {
+			const CoordTransform& toLonLat = CoordTransformFactory::getTransform(_crs, "EPSG:4326");
+			_latitudes.assign(_nNodes, std::numeric_limits<coord_t>::quiet_NaN());
+			for (size_t i = 0; i < _nNodes; ++i) {
+				try {
+					_latitudes[i] = toLonLat.transformSingleXY((coord_t)(_firstNode + (int64_t)i) * _spacing, y).y / 180. * M_PI;
+				}
+				catch (...) {
+					// outside the area the coordinate system can describe: the latitude stays unknown
+				}
+			}
+			_y = y;
+		}
+	};
 
 	template<class OUTPUT, class INPUT>
 	inline xtl::xoptional<OUTPUT> viewTRI(const CropView<INPUT>& in) {

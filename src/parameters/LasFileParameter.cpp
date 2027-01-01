@@ -132,6 +132,13 @@ namespace lazuli {
             *_mockedLasOpener,
 			_fsWrapper.get()
 		);
+		_rejectedFiles = _mockedLasOpener->takeRejected();
+		std::sort(_rejectedFiles.begin(), _rejectedFiles.end(),
+			[](const RejectedInputFile& a, const RejectedInputFile& b) { return a.path < b.path; });
+		// The headers are read by several threads, in no fixed order. The output CRS may be taken
+		// from the first file below, so put the files in order of their names.
+		std::sort(s.begin(), s.end(),
+			[](const LasFileExtent& a, const LasFileExtent& b) { return a.file < b.file; });
 		auto it = s.begin();
 		while (it != s.end()) {
 			auto& las = *it;
@@ -189,6 +196,30 @@ namespace lazuli {
 					outCrs = altered;
 				}
 			}
+		}
+
+		// Put the extents of damaged files in the output CRS too, and forget damaged
+		// files that lie outside the area of interest
+		std::erase_if(_rejectedFiles, [&](RejectedInputFile& r) {
+			if (!r.isHeaderRead) {
+				return false;
+			}
+			if (!_crs.cachedCrs().isEmpty()) {
+				r.extent.defineCRS(_crs.cachedCrs());
+			}
+			try {
+				if (!pm.overlapsAoI(r.extent)) {
+					return true;
+				}
+				r.extent = QuadExtent(r.extent, CoordTransformFactory::getTransform(r.extent.crs(), outCrs)).outerExtent();
+			}
+			catch (const std::exception&) {
+				r.isHeaderRead = false; // the header makes no sense either
+			}
+			return false;
+		});
+		if (!_rejectedFiles.empty()) {
+			log.logWarning(std::to_string(_rejectedFiles.size()) + " las file(s) are damaged or unreadable and will not be used");
 		}
 
 		std::vector<LasFileExtent> fileExtentVector;
@@ -277,6 +308,7 @@ namespace lazuli {
 		_lasExtents.clear();
 		_lasFileNames.clear();
 		_nativeZUnits.clear();
+		_rejectedFiles.clear();
 		_rasterAligns.clear();
 
 		_fullExtent = Extent();
@@ -318,6 +350,10 @@ namespace lazuli {
 			RasterOpener{},
 			_fsWrapper.get()
 		);
+
+		// The files are found in no fixed order, and the output CRS may come from the first one
+		std::sort(s.begin(), s.end(),
+			[](const RasterFileAlignment& a, const RasterFileAlignment& b) { return a.file < b.file; });
 
 		// 2. Apply CRS / vertical-unit overrides and filter by Area of Interest.
 		auto it = s.begin();
@@ -528,6 +564,18 @@ namespace lazuli {
 		return _lasFileNames;
 	}
 
+	const std::vector<RejectedInputFile>& LasFileParameter::rejectedFiles()
+	{
+		prepareForRun();
+		return _rejectedFiles;
+	}
+
+	LinearUnit LasFileParameter::nativeZUnit(size_t n)
+	{
+		prepareForRun();
+		return n < _nativeZUnits.size() ? _nativeZUnits[n] : linearUnitPresets::unknownLinear;
+	}
+
 	std::optional<LinearUnit> LasFileParameter::sampleNativeZUnit(size_t sampleSize) const
 	{
 		// Enumerate candidate paths without opening any LAS headers.
@@ -688,18 +736,61 @@ namespace lazuli {
 		if (f.extension() != ".laz" && f.extension() != ".las") {
 			throw InvalidLasFileException("");
 		}
+		const std::string path = f.string();
+		{
+			std::scoped_lock lock{ _mut };
+			_opening.insert(path);
+		}
+		auto reject = [&](const std::string& reason) {
+			log.logWarning(reason + " in file " + path);
+
+			// what can still be told about the file from its header
+			RejectedInputFile rejected;
+			rejected.path = path;
+			rejected.reason = reason;
+			try {
+				LasIO las = LasIO::openHeaderOnly(path);
+				rejected.pointsExpected = las.header.NumberOfPoints();
+				rejected.extent = Extent(las.header.xmin, las.header.xmax, las.header.ymin, las.header.ymax, CoordRef(las));
+				rejected.isHeaderRead = true;
+			}
+			catch (const std::exception&) {}
+
+			std::scoped_lock lock{ _mut };
+			_opening.erase(path);
+			_rejected.push_back(std::move(rejected));
+		};
 		try {
-			LasExtent e{ f.string() };
+			LasExtent e{ path };
+			std::scoped_lock lock{ _mut };
+			_opening.erase(path);
 			return { f,e };
 		}
 		catch (const InvalidLasFileException& e) {
-			log.logWarning(std::string(e.what()) + " in file " + f.string());
+			reject(e.what());
 			throw;
 		}
-		catch (...) {
-			log.logWarning("Unknown error reading " + f.string());
+		catch (const std::exception& e) {
+			reject("Error reading the header (" + std::string(e.what()) + ")");
 			throw InvalidLasFileException("");
 		}
+		catch (...) {
+			reject("Unknown error reading the header");
+			throw InvalidLasFileException("");
+		}
+	}
+
+	std::vector<RejectedInputFile> LasFileParameter::LasOpener::takeRejected() const
+	{
+		std::scoped_lock lock{ _mut };
+		for (const std::string& path : _opening) {
+			RejectedInputFile rejected;
+			rejected.path = path;
+			rejected.reason = "Reading the header crashed";
+			_rejected.push_back(std::move(rejected));
+		}
+		_opening.clear();
+		return std::exchange(_rejected, {});
 	}
 
 	void LasFileParameter::_applyDebugRunFilter()

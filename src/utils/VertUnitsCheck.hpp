@@ -43,6 +43,17 @@ private:
         std::string detectedUnit; // human-readable unit name from CRS
     };
 
+    // The Z range of all samples together. Each file is first converted by its own
+    // declared unit into the unit of the first sample, so a folder that mixes feet
+    // and meters gives one meaningful range.
+    struct LasZRange {
+        double zmin;
+        double zmax;
+        std::string unit;
+        bool isMixed; // the files declare different vertical units
+    };
+    static LasZRange _combineLasZ(const std::vector<LasZSample>& samples);
+
     static std::vector<LasZSample> _sampleLasZ(ParameterManager& pm, int maxN);
     static std::optional<std::pair<double, double>> _sampleDtmRange(ParameterManager& pm, int maxN);
     static bool _overlaps(double aMin, double aMax, double bMin, double bMax);

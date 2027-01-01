@@ -5,6 +5,7 @@
 #include"param_pch.hpp"
 #include"..\algorithms\AllAlgorithmTypes.hpp"
 #include"Parameter.hpp"
+#include"..\utils\GridWindow.hpp"
 
 //This file defines a number of abstract classes designed to be interfaces for the classes in ProductHandler.hpp
 //In the production code, the only class inheriting from any of them will be LazuliParameters, but other implementation will be used for data injection in tests
@@ -31,6 +32,9 @@ namespace lazuli {
 		virtual coord_t vertScaleFactor() = 0;
 		virtual const Extent& fullExtent() = 0;
 		virtual const std::shared_ptr<Alignment> metricAlign() = 0;
+		// The cells of metricAlign() that this run computes and writes: all of them, or those of
+		// one block of a block run
+		virtual const GridWindow& metricWindow() = 0;
 		virtual std::shared_ptr<Raster<bool>> layout() = 0;
 		virtual std::mutex& cellMutex(cell_t cell) = 0;
 		virtual std::mutex& globalMutex() = 0;
@@ -78,6 +82,10 @@ namespace lazuli {
 		virtual CsmPostProcessor* csmPostProcessAlgorithm() = 0;
 		virtual bool doCsm() = 0;
 		virtual bool doCsmMetrics() = 0;
+		// For each processing tile, the part covered by the canopy models of the project's files.
+		// Empty unless this run is one block of a block run; the block does not know the files
+		// farther away, and hole filling depends on where the data of a tile end.
+		virtual const std::unordered_map<cell_t, Extent>& tileDataExtents() = 0;
 	};
 
 	class TaoParameterGetter : public virtual SharedParameterGetter {
@@ -103,7 +111,12 @@ namespace lazuli {
 		virtual ~TopoParameterGetter() = default;
 
 		virtual bool doTopo() = 0;
-		virtual Raster<coord_t> bufferedElev(const Raster<coord_t>& unbufferedElev) = 0;
+		// The cells of metricAlign() for which the mean elevation is needed: metricWindow() and the
+		// cells around it that the topographic metrics look at
+		virtual GridWindow topoWindow() = 0;
+		// Elevations for topoWindow() and, in a whole run, for the surroundings of the project. Cells
+		// with no value in elev are taken from the DEM files.
+		virtual Raster<coord_t> bufferedElev(const Raster<coord_t>& elev) = 0;
 		virtual const std::vector<coord_t>& topoWindows() = 0;
 		virtual const std::vector<std::string>& topoWindowNames() = 0;
 		virtual bool useRadians() = 0;
@@ -238,6 +251,14 @@ namespace lazuli {
 		virtual bool isMapPreviewMode() { return false; }
 
 		virtual bool verboseLogging() { return false; }
+
+		// Number of metric cells around a block needed by topographic metrics
+		// (at least 1 for the 3x3 focal window, plus the largest TPI radius).
+		virtual rowcol_t topoReach() { return 1; }
+
+		// Block-run options (--block-size for the coordinator, --block-window for each child process).
+		virtual coord_t blockSize() { return 0; }
+		virtual bool isBlockChild() { return false; }
 
 		const int maxLazuliFileName = 75;
 #ifdef _WIN32

@@ -1,0 +1,2 @@
+path,status,points_expected,points_read,min_x,min_y,max_x,max_y,message
+"D:\las tiles\a, west.laz",ok,1000,1000,500000,4400000,501500,4401000,

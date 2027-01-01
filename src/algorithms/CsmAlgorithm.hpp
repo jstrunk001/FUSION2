@@ -24,6 +24,9 @@ namespace lazuli {
 
 		virtual std::unique_ptr<CsmMaker> getCsmMaker(const Alignment& a) = 0;
 
+		//The alignment of the CSM that getCsmMaker(a) makes. It is larger than a if a point can affect cells around it
+		virtual Alignment makerAlignment(const Alignment& a) const { return a; }
+
 		//A function appropriate to pass to overlay, to combine points of overlap between two previously-produced CSMs
 		virtual csm_t combineCells(csm_t a, csm_t b) = 0;
 

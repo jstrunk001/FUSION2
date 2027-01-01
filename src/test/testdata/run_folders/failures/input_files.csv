@@ -1,0 +1,6 @@
+path,status,points_expected,points_read,min_x,min_y,max_x,max_y,message
+"D:\las tiles\a, west.laz",ok,1000,1000,500000,4400000,501500,4401000,
+D:\las tiles\b.laz,damaged,2000,815,501500,4400000,503000,4401000,Only 815 of 2000 points could be read
+D:\las tiles\c.laz,unreadable,,,,,,,"Not a LAS file, or its header is damaged"
+D:\las tiles\d.laz,damaged,10,2,0,0,1,1,first look
+D:\las tiles\d.laz,ok,10,10,0,0,1,1,

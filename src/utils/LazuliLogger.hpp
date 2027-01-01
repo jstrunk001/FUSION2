@@ -22,6 +22,33 @@ namespace lazuli {
 		Failed      // threw an exception
 	};
 
+	// How far along an input point cloud (or input raster) is
+	enum class InputFileStatus {
+		Pending,    // not yet started
+		Reading,    // being read now
+		Done,       // read to the end
+		NoPoints,   // read to the end, but no point passed the filters
+		Skipped,    // outside the area of interest
+		Damaged,    // opened, but fewer points could be read than the header says
+		Unreadable, // could not be opened
+		Failed      // read, but an error stopped its processing
+	};
+
+	struct InputFileRecord {
+		std::string path;
+		InputFileStatus status = InputFileStatus::Pending;
+		uint64_t pointsExpected = 0;
+		uint64_t pointsRead = 0;
+		bool hasExtent = false; // false if the header could not be read
+		double xmin = 0, xmax = 0, ymin = 0, ymax = 0; // in the output coordinate system
+		std::string message;
+
+		// true for a file that should have been used and was not, or not fully
+		bool isProblem() const {
+			return status == InputFileStatus::Damaged || status == InputFileStatus::Unreadable || status == InputFileStatus::Failed;
+		}
+	};
+
 	class LazuliLogger {
 	public:
 		static LazuliLogger& getLogger();
@@ -36,6 +63,9 @@ namespace lazuli {
 
 		void logWarning(const std::string& s);
 		void logError(const std::string& s);
+
+		// The errors logged since the last reset
+		std::vector<std::string> errorMessages() const;
 
 		// Persistent alert banner — shown in red above the log until cleared.
 		// Call setAlertBanner() to post a warning that must not be missed.
@@ -65,6 +95,16 @@ namespace lazuli {
 		const std::vector<TileStatus>& tileStatuses() const { return _tileStatuses; }
 		int tileMapNRow() const { return _tileNRow; }
 		int tileMapNCol() const { return _tileNCol; }
+
+		// Input files: the first entries are the files of lasExtents(), in the same order;
+		// files refused when their headers were read follow.
+		void initInputFiles(std::vector<InputFileRecord> files);
+		void setInputFileStatus(size_t index, InputFileStatus status, uint64_t pointsRead = 0, const std::string& message = "");
+		std::vector<InputFileRecord> inputFiles() const;
+
+		// Counts outputs that could not be written, so that the run does not report success
+		void countOutputFailure(const std::string& what);
+		size_t outputFailureCount() const;
 
 	private:
 		LazuliLogger();
@@ -156,6 +196,9 @@ namespace lazuli {
 		std::vector<TileStatus> _tileStatuses;
 		int _tileNRow = 0;
 		int _tileNCol = 0;
+
+		std::vector<InputFileRecord> _inputFiles;
+		size_t _nOutputFailures = 0;
 	};
 }
 

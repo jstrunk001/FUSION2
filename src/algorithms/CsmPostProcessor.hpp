@@ -15,6 +15,9 @@ namespace lazuli {
 
 		virtual Raster<csm_t> postProcess(const Raster<csm_t>& csm) = 0;
 
+		//How many cells away another cell can affect the result
+		virtual rowcol_t lookDistance() const { return 0; }
+
 		virtual void describeInPdf(MetadataPdf& pdf, CsmParameterGetter* getter) = 0;
 	};
 }

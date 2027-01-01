@@ -41,6 +41,20 @@ static double unitNameToSI(const std::string& unitName)
     return 1.0; // unknown — treat as metres to avoid false positives
 }
 
+VertUnitsCheck::LasZRange VertUnitsCheck::_combineLasZ(const std::vector<LasZSample>& samples)
+{
+    LasZRange out{ std::numeric_limits<double>::max(), -std::numeric_limits<double>::max(),
+        samples[0].detectedUnit, false };
+    const double commonSI = unitNameToSI(out.unit);
+    for (const auto& s : samples) {
+        const double toCommon = (s.detectedUnit == out.unit) ? 1.0 : unitNameToSI(s.detectedUnit) / commonSI;
+        out.zmin = std::min(out.zmin, s.zmin * toCommon);
+        out.zmax = std::max(out.zmax, s.zmax * toCommon);
+        out.isMixed = out.isMixed || s.detectedUnit != out.unit;
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // _sampleLasZ
 // Opens LasIO (header-only, no point reads) on up to maxN evenly-spaced files.
@@ -158,13 +172,12 @@ bool VertUnitsCheck::runDiagnostic(ParameterManager& pm)
         return false;
     }
 
-    double lasMin =  std::numeric_limits<double>::max();
-    double lasMax = -std::numeric_limits<double>::max();
-    std::string detectedUnit = lasSamples[0].detectedUnit;
+    const LasZRange lasRange = _combineLasZ(lasSamples);
+    const double lasMin = lasRange.zmin;
+    const double lasMax = lasRange.zmax;
+    const std::string detectedUnit = lasRange.unit;
 
     for (const auto& s : lasSamples) {
-        lasMin = std::min(lasMin, s.zmin);
-        lasMax = std::max(lasMax, s.zmax);
         std::ostringstream oss;
         oss << "  LAS sample: " << s.file
             << "  Z=[" << s.zmin << ", " << s.zmax << "]"
@@ -176,6 +189,10 @@ bool VertUnitsCheck::runDiagnostic(ParameterManager& pm)
         oss << "  Aggregate LAS Z range: [" << lasMin << ", " << lasMax << "]"
             << "  (CRS-detected unit: " << detectedUnit << ")";
         log.logMessage(oss.str());
+    }
+
+    if (lasRange.isMixed) {
+        log.logMessage("  The LAS files declare different vertical units. Each file is converted by its own unit.");
     }
 
     // --- Sample DTM elevation range ---
@@ -254,14 +271,10 @@ void VertUnitsCheck::warnIfMismatch(ParameterManager& pm)
     auto dtmRange = _sampleDtmRange(pm, 2);
     if (!dtmRange) return;
 
-    double lasMin =  std::numeric_limits<double>::max();
-    double lasMax = -std::numeric_limits<double>::max();
-    std::string detectedUnit = lasSamples[0].detectedUnit;
-
-    for (const auto& s : lasSamples) {
-        lasMin = std::min(lasMin, s.zmin);
-        lasMax = std::max(lasMax, s.zmax);
-    }
+    const LasZRange lasRange = _combineLasZ(lasSamples);
+    const double lasMin = lasRange.zmin;
+    const double lasMax = lasRange.zmax;
+    const std::string detectedUnit = lasRange.unit;
 
     double dtmMin = dtmRange->first;
     double dtmMax = dtmRange->second;
@@ -361,13 +374,10 @@ void VertUnitsCheck::describeInPdf(MetadataPdf& pdf, ParameterManager& pm)
     }
 
     // Aggregate LAS Z range and detected unit.
-    double lasMin =  std::numeric_limits<double>::max();
-    double lasMax = -std::numeric_limits<double>::max();
-    std::string detectedUnit = lasSamples[0].detectedUnit;
-    for (const auto& s : lasSamples) {
-        lasMin = std::min(lasMin, s.zmin);
-        lasMax = std::max(lasMax, s.zmax);
-    }
+    const LasZRange lasRange = _combineLasZ(lasSamples);
+    const double lasMin = lasRange.zmin;
+    const double lasMax = lasRange.zmax;
+    const std::string detectedUnit = lasRange.unit;
 
     const double dtmMin = dtmRange->first;
     const double dtmMax = dtmRange->second;

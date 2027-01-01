@@ -5,6 +5,7 @@
 #include"utils/LazuliOSSpecific.hpp"
 #include"utils/EmbeddedRuntimeData.hpp"
 #include"run/LazuliController.hpp"
+#include"run/BlockRunner.hpp"
 #include"parameters/LazuliGui.hpp"
 #include"parameters/LazuliParameters.hpp"
 #include"run/AllHandlers.hpp"
@@ -29,6 +30,19 @@ namespace lazuli {
 	void modProductBehavior(HANDLER* newBehavior) {
 		HandlerRegistrar::replaceHandlerWithMod<HANDLER>(newBehavior);
 	}
+
+#ifdef _WIN32
+	// True if anything written to the output reaches a console, a file or another program
+	bool hasOutputStream() {
+		HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+		return out != nullptr && out != INVALID_HANDLE_VALUE;
+	}
+
+	// True if the output goes to a console window rather than to a file or another program
+	bool isConsoleOutput() {
+		return hasOutputStream() && GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) == FILE_TYPE_CHAR;
+	}
+#endif
 
 	int lazuliUnifiedMain(std::vector<std::string> args) {
 		if (!args.size()) {
@@ -59,6 +73,16 @@ namespace lazuli {
 		pm.importBoostAndUpdateUnits();
 		if (parsed == pr::invalidOpts) {
 			lazuliCout << "Error parsing command line\n";
+#ifdef _WIN32
+			if (!hasOutputStream()) {
+				// started from the desktop: nobody would see the message
+				std::string message = "Lazuli cannot start.";
+				for (const auto& m : LazuliLogger::getLogger().errorMessages()) {
+					message += "\n\n" + m;
+				}
+				MessageBoxA(nullptr, message.c_str(), "Lazuli", MB_OK | MB_ICONERROR);
+			}
+#endif
 			return 1;
 		}
 		else if (parsed == pr::helpPrinted) {
@@ -69,11 +93,15 @@ namespace lazuli {
 			return 0;
 		}
 
+		if (pm.blockSize() > 0 && !pm.isBlockChild()) {
+			return runInBlocks(args);
+		}
+
 		LazuliController lc;
 		try {
 			if (!lc.processFullArea()) {
 				lazuliCout << "Run Failed\n";
-				return 1;
+				return lc.exitCode() == 0 ? 1 : lc.exitCode();
 			}
 		}
 		catch (const std::exception& e) {
@@ -87,7 +115,10 @@ namespace lazuli {
 			return 1;
 		}
 
-		return 0;
+		if (lc.exitCode() == 2) {
+			lazuliCout << "Run finished, but with failures. See processingLog.txt in the output folder.\n";
+		}
+		return lc.exitCode();
 	}
 
 	int lazuliMain(int argc, char* argv[]) {
@@ -142,7 +173,12 @@ namespace lazuli {
 		int result = lazuliUnifiedMain(args);
 		if (commandLine) {
 			SetConsoleTitle(oldTitle.data());
-			pressEnter();
+			// the command prompt does not wait for a windowed program, so it has already shown
+			// its next prompt; the key press brings up a fresh one. A script that collects the
+			// output needs no key press, and it could land in any window.
+			if (isConsoleOutput()) {
+				pressEnter();
+			}
 			FreeConsole();
 		}
 

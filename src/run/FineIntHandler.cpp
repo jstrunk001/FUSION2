@@ -38,13 +38,19 @@ namespace lazuli {
 		LazuliLogger& log = LazuliLogger::getLogger();
 
 		log.beginVerboseBenchmarkTimer("Assigning points to intensity cells");
-		if (!_tiles.contains(index)) {
-			Alignment thisAlign = cropAlignment(*_getter->fineIntAlign(), e, SnapType::out);
-			_tiles.emplace(index, NumDenom(thisAlign));
+		NumDenom* sums = nullptr;
+		{
+			std::scoped_lock lock{ *_tilesMutex };
+			auto it = _tiles.find(index);
+			if (it == _tiles.end()) {
+				Alignment thisAlign = cropAlignment(*_getter->fineIntAlign(), e, SnapType::out);
+				it = _tiles.emplace(index, NumDenom(thisAlign)).first;
+			}
+			sums = &it->second;
 		}
 
-		Raster<intensity_t>& numerator = _tiles.at(index).num;
-		Raster<intensity_t>& denominator = _tiles.at(index).denom;
+		Raster<intensity_t>& numerator = sums->num;
+		Raster<intensity_t>& denominator = sums->denom;
 
 		coord_t cutoff = _getter->fineIntCanopyCutoff();
 		for (const LasPoint& p : points) {
@@ -59,8 +65,17 @@ namespace lazuli {
 	}
 	void FineIntHandler::finishLasFile(const Extent& e, size_t index)
 	{
-		Raster<intensity_t>& numerator = _tiles.at(index).num;
-		Raster<intensity_t>& denominator = _tiles.at(index).denom;
+		NumDenom* sums = nullptr;
+		{
+			std::scoped_lock lock{ *_tilesMutex };
+			auto it = _tiles.find(index);
+			if (it == _tiles.end()) {
+				return; // none of the file's points reached this handler
+			}
+			sums = &it->second;
+		}
+		Raster<intensity_t>& numerator = sums->num;
+		Raster<intensity_t>& denominator = sums->denom;
 
 		LazuliLogger::getLogger().endVerboseBenchmarkTimer("Assigning points to intensity cells");
 
@@ -75,6 +90,13 @@ namespace lazuli {
 		writeRasterLogErrors(getFullTempFilename(fineIntTempDir(), _numeratorBasename, OutputUnitLabel::Unitless, index), numerator);
 		writeRasterLogErrors(getFullTempFilename(fineIntTempDir(), _denominatorBasename, OutputUnitLabel::Unitless, index), denominator);
 
+		std::scoped_lock lock{ *_tilesMutex };
+		_tiles.erase(index);
+	}
+	void FineIntHandler::skipLasFile(const Extent& e, size_t index)
+	{
+		// drop anything read before the file failed
+		std::scoped_lock lock{ *_tilesMutex };
 		_tiles.erase(index);
 	}
 	void FineIntHandler::handleDem(const Raster<coord_t>& dem, size_t index)
@@ -86,7 +108,18 @@ namespace lazuli {
 		LazuliLogger& log = LazuliLogger::getLogger();
 
 		log.beginVerboseBenchmarkTimer("Mosaic temporary intensity files");
-		Raster<intensity_t> numerator = getEmptyRasterFromTile<intensity_t>(tile, *_getter->fineIntAlign(), 0.);
+		Alignment tileCells = tileAlign(tile, *_getter->fineIntAlign(), 0.);
+		if (!_getter->metricWindow().isWhole) {
+			// Snapped on the grid of the whole project, so that the rasters of neighboring blocks
+			// neither overlap nor leave a gap
+			const Extent inBlock = _getter->fineIntAlign()->alignExtent(tileExtent(tile), SnapType::near);
+			if (!tileCells.overlaps(inBlock)) {
+				log.endVerboseBenchmarkTimer("Mosaic temporary intensity files");
+				return;
+			}
+			tileCells = cropAlignment(tileCells, inBlock, SnapType::near);
+		}
+		Raster<intensity_t> numerator{ tileCells };
 		Raster<intensity_t> denominator{ (Alignment)numerator };
 
 		Extent extentWithData;
@@ -125,9 +158,16 @@ namespace lazuli {
 			}
 			thisNumeratorOpt->defineCRS(numerator.crs());
 			thisDenominatorOpt->defineCRS(denominator.crs());
+			if (!thisNumeratorOpt->overlaps(numerator) || !thisDenominatorOpt->overlaps(denominator)) {
+				continue;
+			}
+			Raster<intensity_t> croppedNum = cropRaster(*thisNumeratorOpt, numerator, SnapType::near);
+			Raster<intensity_t> croppedDen = cropRaster(*thisDenominatorOpt, denominator, SnapType::near);
+			croppedNum.defineCRS(numerator.crs());
+			croppedDen.defineCRS(denominator.crs());
 
-			numerator.overlay(*thisNumeratorOpt, [](intensity_t a, intensity_t b) {return a + b; });
-			denominator.overlay(*thisDenominatorOpt, [](intensity_t a, intensity_t b) {return a + b; });
+			numerator.overlay(croppedNum, [](intensity_t a, intensity_t b) {return a + b; });
+			denominator.overlay(croppedDen, [](intensity_t a, intensity_t b) {return a + b; });
 
 			if (!extentInit) {
 				extentInit = true;

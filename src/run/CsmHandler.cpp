@@ -11,7 +11,7 @@ namespace lazuli {
 	{
 		_csmMetrics.clear();
 		_csmGenerators.clear();
-		_tileToLasIndex.clear();
+		_coverage = TileCoverage();
 		std::lock_guard<std::mutex> lock(_csmCacheMutex);
 		_csmCache.clear();
 		_csmCacheLru.clear();
@@ -39,7 +39,10 @@ namespace lazuli {
 		tryRemove(csmMetricDir());
 
 		if (_getter->doCsm()) {
-			_buildTileLasIndex(); // pre-compute tile→LAS overlap index (3A)
+			_coverage = findTileCoverage(_getter->lasExtents());
+			if (!_getter->metricWindow().isWhole) {
+				_coverage.dataExtents = _getter->tileDataExtents();
+			}
 		}
 
 		if (!_getter->doCsmMetrics()) {
@@ -89,54 +92,119 @@ namespace lazuli {
 		return raster;
 	}
 
-	void CsmHandler::_buildTileLasIndex()
+	coord_t CsmHandler::_tileBuffer() const
 	{
-		const std::vector<Extent>& lasExtents = _getter->lasExtents();
-		std::shared_ptr<Raster<bool>> layout = _getter->layout();
-		std::shared_ptr<Alignment> csmAlign = _getter->csmAlign();
-
 		coord_t bufferAmount = std::max(_getter->metricAlign()->xres(), _getter->metricAlign()->yres()) * 1.5;
 		// 2B: convert using csmAlign CRS since the buffer is applied to csmAlign tiles
-		bufferAmount = linearUnitPresets::meter.convertOneToThis(bufferAmount,
+		return linearUnitPresets::meter.convertOneToThis(bufferAmount,
 			_getter->csmAlign()->crs().getXYLinearUnits().value_or(linearUnitPresets::unknownLinear));
+	}
 
-		for (cell_t tile : CellIterator(*layout)) {
-			if (!layout->atCellUnsafe(tile).has_value()) { continue; }
-			Raster<csm_t> buffered = getEmptyRasterFromTile<csm_t>(tile, *csmAlign, bufferAmount);
+	coord_t CsmHandler::blockBuffer() const
+	{
+		// smoothing and hole filling look at cells some distance away, and the metrics use whole metric cells
+		const coord_t csmRes = std::max(_getter->csmAlign()->xres(), _getter->csmAlign()->yres());
+		const coord_t metricRes = std::max(_getter->metricAlign()->xres(), _getter->metricAlign()->yres());
+		return std::max(metricRes, (_getter->csmPostProcessAlgorithm()->lookDistance() + 3) * csmRes);
+	}
 
-			std::vector<size_t> overlapping;
-			for (size_t i = 0; i < lasExtents.size(); ++i) {
-				Extent thisext = lasExtents[i];
-				// WKT round-trip through GeoTIFF produces slight WKT differences for the same projection,
-				// causing isConsistent() false negatives. Blank CRS so the overlap check passes.
-				// Genuine EPSG mismatches are warned in LasFileParameter::prepareForRun() (2C).
-				thisext.defineCRS(CoordRef());
-				if (thisext.overlaps(buffered)) {
-					overlapping.push_back(i);
+	coord_t CsmHandler::fileReach() const
+	{
+		const Alignment& csmAlign = *_getter->csmAlign();
+		const Alignment oneCell(csmAlign.xmin(), csmAlign.ymin(), 1, 1, csmAlign.xres(), csmAlign.yres(), csmAlign.crs());
+		const Alignment made = _getter->csmAlgorithm()->makerAlignment(oneCell);
+		return std::max(oneCell.xmin() - made.xmin(), oneCell.ymin() - made.ymin()) + 2 * std::max(csmAlign.xres(), csmAlign.yres());
+	}
+
+	CsmHandler::TileCoverage CsmHandler::findTileCoverage(const std::vector<Extent>& files) const
+	{
+		TileCoverage out;
+		const Raster<bool>& layout = *_getter->layout();
+		const Alignment& csmAlign = *_getter->csmAlign();
+		const coord_t metricRes = std::max(_getter->metricAlign()->xres(), _getter->metricAlign()->yres());
+		const coord_t searchBuffer = std::max(_tileBuffer(), metricRes) + fileReach();
+
+		std::unordered_map<cell_t, Alignment> tileAligns;
+		for (size_t i = 0; i < files.size(); ++i) {
+			// WKT round-trip through GeoTIFF produces slight WKT differences for the same projection,
+			// so the extent is given the grid's own CRS. Genuine mismatches are warned about in
+			// LasFileParameter::prepareForRun() (2C).
+			Extent file = files[i];
+			file.defineCRS(csmAlign.crs());
+			if (!file.overlaps(csmAlign)) {
+				continue;
+			}
+			const Alignment fileAlign = _getter->csmAlgorithm()->makerAlignment(cropAlignment(csmAlign, file, SnapType::out));
+
+			for (cell_t tile : CellIterator(layout, bufferExtent(file, searchBuffer), SnapType::out)) {
+				if (!layout.atCellUnsafe(tile).has_value()) {
+					continue;
+				}
+				auto it = tileAligns.find(tile);
+				if (it == tileAligns.end()) {
+					it = tileAligns.emplace(tile, tileAlign(tile, csmAlign, _tileBuffer())).first;
+				}
+				const Alignment& buffered = it->second;
+				if (!file.overlaps(buffered)) {
+					continue;
+				}
+				out.files[tile].push_back(i);
+
+				const Extent covered = (Extent)cropAlignment(fileAlign, buffered, SnapType::near);
+				auto known = out.dataExtents.find(tile);
+				if (known == out.dataExtents.end()) {
+					out.dataExtents.emplace(tile, covered);
+				}
+				else {
+					known->second = extendExtent(known->second, covered);
 				}
 			}
-			if (!overlapping.empty()) {
-				_tileToLasIndex[tile] = std::move(overlapping);
-			}
 		}
+		return out;
 	}
 	void CsmHandler::handlePoints(const std::span<LasPoint>& points, const Extent& e, size_t index)
 	{
 		LazuliLogger& log = LazuliLogger::getLogger();
 		log.beginVerboseBenchmarkTimer("Assign points to CSM cells");
 
-		if (!_csmGenerators.contains(index)) {
-			Alignment thisAlign = cropAlignment(*_getter->csmAlign(), e, SnapType::out);
-			_csmGenerators.emplace(index, _getter->csmAlgorithm()->getCsmMaker(thisAlign));
+		CsmMaker* maker = nullptr;
+		{
+			std::scoped_lock lock{ _csmGeneratorsMutex };
+			auto it = _csmGenerators.find(index);
+			if (it != _csmGenerators.end()) {
+				maker = it->second.get();
+			}
 		}
-		_csmGenerators[index]->addPoints(points);
+		if (!maker) {
+			Alignment thisAlign = cropAlignment(*_getter->csmAlign(), e, SnapType::out);
+			std::unique_ptr<CsmMaker> newMaker = _getter->csmAlgorithm()->getCsmMaker(thisAlign);
+			maker = newMaker.get();
+			std::scoped_lock lock{ _csmGeneratorsMutex };
+			_csmGenerators.emplace(index, std::move(newMaker));
+		}
+		maker->addPoints(points);
 		
 		log.pauseVerboseBenchmarkTimer("Assign points to CSM cells");
 	}
 	void CsmHandler::finishLasFile(const Extent& e, size_t index)
 	{
 		LazuliLogger::getLogger().endVerboseBenchmarkTimer("Assign points to CSM cells");
-		writeRasterLogErrors(getFullTempFilename(csmTempDir(), _csmBaseName, OutputUnitLabel::Default, index), *_csmGenerators[index]->currentCsm());
+		std::unique_ptr<CsmMaker> maker;
+		{
+			std::scoped_lock lock{ _csmGeneratorsMutex };
+			auto it = _csmGenerators.find(index);
+			if (it == _csmGenerators.end()) {
+				return; // none of the file's points reached this handler
+			}
+			maker = std::move(it->second);
+			_csmGenerators.erase(it);
+		}
+		writeRasterLogErrors(getFullTempFilename(csmTempDir(), _csmBaseName, OutputUnitLabel::Default, index), *maker->currentCsm());
+	}
+	void CsmHandler::skipLasFile(const Extent& e, size_t index)
+	{
+		// drop anything read before the file failed
+		std::scoped_lock lock{ _csmGeneratorsMutex };
 		_csmGenerators.erase(index);
 	}
 	void CsmHandler::handleDem(const Raster<coord_t>& dem, size_t index)
@@ -147,15 +215,20 @@ namespace lazuli {
 		LazuliLogger& log = LazuliLogger::getLogger();
 
 		Extent cropExt = _getter->layout()->extentFromCell(tile); //unbuffered extent
+		const GridWindow& window = _getter->metricWindow();
+		const Alignment& metricAlign = *_getter->metricAlign();
 
 		log.beginVerboseBenchmarkTimer("Calculate canopy metrics");
 
-		// Pre-compute the output region in global metricAlign for this tile (3E)
-		Alignment cropAligned = cropAlignment(*_getter->metricAlign(), cropExt, SnapType::near);
-		int regionXoff = (int)_getter->metricAlign()->colFromXUnsafe(cropAligned.xFromCell(0));
-		int regionYoff = (int)_getter->metricAlign()->rowFromYUnsafe(cropAligned.yFromCell(0));
-		int regionXsize = (int)cropAligned.ncol();
-		int regionYsize = (int)cropAligned.nrow();
+		// The metric cells of this tile, as a region of the output raster (3E). In a block run,
+		// only those inside the block.
+		Alignment cropAligned = cropAlignment(metricAlign, cropExt, SnapType::near);
+		const int tileXoff = (int)metricAlign.colFromXUnsafe(cropAligned.xFromCell(0)) - window.firstCol;
+		const int tileYoff = (int)metricAlign.rowFromYUnsafe(cropAligned.yFromCell(0)) - window.firstRow;
+		const int regionXoff = std::max(0, tileXoff);
+		const int regionYoff = std::max(0, tileYoff);
+		const int regionXsize = std::max(0, std::min(tileXoff + (int)cropAligned.ncol(), (int)window.align.ncol()) - regionXoff);
+		const int regionYsize = std::max(0, std::min(tileYoff + (int)cropAligned.nrow(), (int)window.align.nrow()) - regionYoff);
 
 		const float nodata_val = std::numeric_limits<float>::lowest();
 
@@ -163,20 +236,30 @@ namespace lazuli {
 			Raster<metric_t> tileMetric = aggregate<metric_t, csm_t>(bufferedCsm, cropAlignment(*_getter->metricAlign(), bufferedCsm, SnapType::out), metric.fun);
 
 			// Build tile buffer then write in one RasterIO call instead of per-cell writes
-			std::vector<float> buf(regionXsize * regionYsize, nodata_val);
+			std::vector<float> buf((size_t)regionXsize * regionYsize, nodata_val);
 			for (cell_t overCell : CellIterator(tileMetric, cropExt, SnapType::near)) {
 				if (!tileMetric[overCell].has_value()) { continue; }
 				coord_t x = tileMetric.xFromCell(overCell);
 				coord_t y = tileMetric.yFromCell(overCell);
-				int col = (int)cropAligned.colFromXUnsafe(x);
-				int row = (int)cropAligned.rowFromYUnsafe(y);
-				buf[row * regionXsize + col] = (float)tileMetric[overCell].value();
+				int col = (int)metricAlign.colFromXUnsafe(x) - window.firstCol - regionXoff;
+				int row = (int)metricAlign.rowFromYUnsafe(y) - window.firstRow - regionYoff;
+				if (col < 0 || row < 0 || col >= regionXsize || row >= regionYsize) { continue; } // belongs to another block
+				buf[(size_t)row * regionXsize + col] = (float)tileMetric[overCell].value();
 			}
 			metric.raster.writeRegion(regionXoff, regionYoff, regionXsize, regionYsize, buf.data());
 		}
 		log.endVerboseBenchmarkTimer("Calculate canopy metrics");
 
 		log.beginVerboseBenchmarkTimer("Write CSM tiles");
+		if (!window.isWhole) {
+			// The edge is snapped on the grid of the whole project, so that the canopy models of
+			// neighboring blocks neither overlap nor leave a gap.
+			cropExt = _getter->csmAlign()->alignExtent(tileExtent(tile), SnapType::near);
+			if (!bufferedCsm.overlaps(cropExt)) {
+				log.endVerboseBenchmarkTimer("Write CSM tiles");
+				return;
+			}
+		}
 		Raster<csm_t> unbuffered = cropRaster(bufferedCsm, cropExt, SnapType::near);
 
 		auto csmTilePath = getFullTileFilename(csmDir(), _csmBaseName, OutputUnitLabel::Default, tile);
@@ -275,25 +358,25 @@ namespace lazuli {
 		LazuliLogger& log = LazuliLogger::getLogger();
 		log.beginVerboseBenchmarkTimer("Mosaic temporary CSM files");
 
-		std::shared_ptr<Alignment> layout = _getter->layout();
-		std::shared_ptr<Alignment> csmAlign = _getter->csmAlign();
-
-		Extent thistile = layout->extentFromCell(tile);
-
-		coord_t bufferAmount = std::max(_getter->metricAlign()->xres(), _getter->metricAlign()->yres()) * 1.5;
-		// 2B: convert using csmAlign CRS since the buffer is applied to csmAlign tiles
-		bufferAmount = linearUnitPresets::meter.convertOneToThis(bufferAmount,
-			_getter->csmAlign()->crs().getXYLinearUnits().value_or(linearUnitPresets::unknownLinear));
-
-		Raster<csm_t> bufferedCsm = getEmptyRasterFromTile<csm_t>(tile, *csmAlign, bufferAmount);
-
-		Extent extentWithData;
-		bool extentInit = false;
-
-		// Use pre-built spatial index if available; fall back to full scan (3A)
+		const auto filesIt = _coverage.files.find(tile);
+		const auto dataIt = _coverage.dataExtents.find(tile);
+		const bool hasFiles = filesIt != _coverage.files.end() && dataIt != _coverage.dataExtents.end();
+		Alignment bufferedAlign = tileAlign(tile, *_getter->csmAlign(), _tileBuffer());
+		const GridWindow& window = _getter->metricWindow();
+		bool isNeeded = hasFiles;
+		if (hasFiles && !window.isWhole) {
+			const Extent blockAndBuffer = bufferExtent(window.extent, blockBuffer());
+			isNeeded = bufferedAlign.overlaps(blockAndBuffer);
+			if (isNeeded) {
+				bufferedAlign = cropAlignment(bufferedAlign, blockAndBuffer, SnapType::out);
+			}
+		}
+		if (!isNeeded) {
+			log.endVerboseBenchmarkTimer("Mosaic temporary CSM files");
+			return Raster<csm_t>();
+		}
+		Raster<csm_t> bufferedCsm{ bufferedAlign };
 		const std::vector<Extent>& lasExtents = _getter->lasExtents();
-		const auto indexIt = _tileToLasIndex.find(tile);
-		const bool hasIndex = indexIt != _tileToLasIndex.end();
 
 		auto processLas = [&](size_t i) {
 			Extent thisext = lasExtents[i]; //intentional copy
@@ -306,7 +389,6 @@ namespace lazuli {
 			if (!thisext.overlaps(bufferedCsm)) {
 				return;
 			}
-			thisext = cropExtent(thisext, bufferedCsm);
 			std::filesystem::path filename = getFullTempFilename(csmTempDir(), _csmBaseName, OutputUnitLabel::Default, i);
 			// Use LRU cache to avoid re-opening temp CSM files from disk (3B)
 			std::shared_ptr<Raster<csm_t>> cachedCsm = _getCachedCsm(i, filename);
@@ -320,14 +402,6 @@ namespace lazuli {
 			}
 			Raster<csm_t> thisCsm = cropRaster(*cachedCsm, bufferedCsm, SnapType::out);
 
-			if (!extentInit) {
-				extentWithData = thisCsm;
-				extentInit = true;
-			}
-			else {
-				extentWithData = extendExtent(extentWithData, thisCsm);
-			}
-
 			// Same WKT round-trip workaround: temp CSM files are always written in output CRS.
 			thisCsm.defineCRS(bufferedCsm.crs());
 			auto overlayFunc = [&](csm_t a, csm_t b) {
@@ -336,11 +410,8 @@ namespace lazuli {
 			bufferedCsm.overlay(thisCsm, overlayFunc);
 		};
 
-		// Dispatch using spatial index if built; otherwise full scan
-		if (hasIndex) {
-			for (size_t i : indexIt->second) { processLas(i); }
-		} else {
-			for (size_t i = 0; i < lasExtents.size(); ++i) { processLas(i); }
+		for (size_t i : filesIt->second) {
+			processLas(i);
 		}
 
 		if (!bufferedCsm.hasAnyValue()) {
@@ -348,7 +419,8 @@ namespace lazuli {
 			return Raster<csm_t>();
 		}
 
-		bufferedCsm = cropRaster(bufferedCsm, extentWithData, SnapType::out);
+		// the data extent lies on cell edges already, so the nearest edge is the exact one
+		bufferedCsm = cropRaster(bufferedCsm, dataIt->second, SnapType::near);
 
 		bufferedCsm = _getter->csmPostProcessAlgorithm()->postProcess(bufferedCsm);
 
@@ -375,7 +447,7 @@ namespace lazuli {
 		auto addMetric = [&](CsmMetricFunc fun, const std::string& name,
 			oul unit, const std::string& desc) {
 			_csmMetrics.emplace_back(name, fun, unit, desc);
-			_csmMetrics.back().raster.create(getFullFilename(csmMetricDir(), name, unit), *_getter->metricAlign());
+			_csmMetrics.back().raster.create(getFullFilename(csmMetricDir(), name, unit), _getter->metricWindow().align);
 		};
 
 		addMetric(&viewMax<metric_t, csm_t>, "MaxCSM", oul::Default,

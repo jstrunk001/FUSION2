@@ -4,26 +4,30 @@
 #include"LazuliGui.hpp"
 #include"..\utils\LazuliOSSpecific.hpp"
 #include"..\utils\CrsValidator.hpp"
+#include"..\run\CsmHandler.hpp"
 
 namespace lazuli {
 	namespace {
-		// Parse an ini file in "tolerant" mode: unrecognized keys are logged
-		// as warnings and skipped instead of aborting the load. Recognized
-		// keys are stored into vm exactly as parse_config_file() normally would.
-		void storeIniFileTolerant(const std::string& path,
+		// Read a settings file. A setting this version does not know is an error that names the
+		// file and the setting: skipping it would run with other settings than the file asks for.
+		void storeIniFile(const std::string& path,
 			const boost::program_options::options_description& opts,
 			boost::program_options::variables_map& vm)
 		{
 			namespace po = boost::program_options;
-			po::parsed_options parsed = po::parse_config_file(path.c_str(), opts, true);
-			for (const auto& opt : parsed.options) {
-				if (opt.unregistered) {
-					LazuliLogger::getLogger().logWarning(
-						"Ignoring unrecognized parameter '" + opt.string_key
-						+ "' in " + path);
+			try {
+				po::parsed_options parsed = po::parse_config_file(path.c_str(), opts, true);
+				for (const auto& opt : parsed.options) {
+					if (opt.unregistered) {
+						throw po::error("unknown setting '" + opt.string_key + "'");
+					}
 				}
+				po::store(parsed, vm);
 			}
-			po::store(parsed, vm);
+			catch (const po::error& e) {
+				throw po::error("The settings file " + path + " cannot be read: " + e.what()
+					+ ". The file was left as it is. Correct it, or move it out of the way.");
+			}
 		}
 	}
 	LazuliParameters::LazuliParameters()
@@ -135,6 +139,24 @@ namespace lazuli {
 			}
 		}
 
+		// Set the grid window for this run: the full metric grid, or one block
+		// of a block run. When running one block with CSM on, keep each tile's
+		// project-wide data extent so hole filling matches a whole run.
+		_tileDataExtents.clear();
+		if (_blockWindowSpec.has_value()) {
+			const auto& spec = *_blockWindowSpec;
+			_metricWindow = GridWindow::part(*metricAlign(), spec[0], spec[1], spec[2], spec[3]);
+			if (doCsm()) {
+				CsmHandler* csmHandler = HandlerRegistrar::get().getHandler<CsmHandler>();
+				if (csmHandler != nullptr) {
+					_tileDataExtents = csmHandler->findTileCoverage(lasExtents()).dataExtents;
+				}
+			}
+		}
+		else {
+			_metricWindow = GridWindow::whole(*metricAlign());
+		}
+
 		// Project DEM extents to output CRS for map display
 		_demExtents.clear();
 		const CoordRef& outCrs = outputCrs();
@@ -162,6 +184,10 @@ namespace lazuli {
 
 		_prevUnits = linearUnitPresets::meter;
 		_cellMuts.reset();
+		_metricWindow = GridWindow();
+		_tileDataExtents.clear();
+		_blockSize = 0;
+		_blockWindowSpec.reset();
 		for (Parameter* p : ParameterRegistrar::get()) {
 			p->reset();
             p->importFromBoost();
@@ -193,9 +219,17 @@ namespace lazuli {
 	{
 		return getParam<AlignmentParameter>().metricAlign();
 	}
+	const GridWindow& LazuliParameters::metricWindow()
+	{
+		return _metricWindow;
+	}
 	const std::shared_ptr<Alignment> LazuliParameters::csmAlign()
 	{
 		return getParam<CsmParameter>().csmAlign();
+	}
+	const std::unordered_map<cell_t, Extent>& LazuliParameters::tileDataExtents()
+	{
+		return _tileDataExtents;
 	}
 	const std::shared_ptr<Alignment> LazuliParameters::fineIntAlign() {
 		return getParam<FineIntParameter>().fineIntAlign();
@@ -310,11 +344,9 @@ namespace lazuli {
 	{
 		auto x = getParam<DemParameter>().demAlgorithm();
 		x->setMinMax(minHt(), maxHt());
-		// BF-03: thread vertScaleFactor() through to the per-LAS applier so the LAS-processing
-		// path scales heights from LAS-native Z to output Z. Cat 22 detects k correctly but
-		// only Cat 26 (GroundDtmBuilder) consumed it before; without this line, every height
-		// filter compared metres against feet and dropped all points on metric-LAS / foot-output
-		// runs. See markdown/cat22_empty_rasters_diagnosis.md for the full trace.
+		// The applier converts the heights of each file from that file's own vertical unit to the
+		// output unit, so a folder may mix feet and meters. The scale set here is used only with
+		// --vert-unit=custom, where it multiplies heights that are already in one common unit.
 		x->setZScale(vertScaleFactor());
 		// ISSUE-017: pass the explicit target vertical unit when not in CUSTOM scale mode
 		// so VendorRasterApplier converts DEM cells once directly into the output Z unit.
@@ -381,6 +413,27 @@ namespace lazuli {
 	{
 		return getParam<TaoParameter>().taoSegAlgos();
 	}
+	rowcol_t LazuliParameters::topoReach()
+	{
+		rowcol_t reach = 1; // 3x3 focal window (slope, aspect, curvature, TRI)
+		if (topoWindows().empty() || !metricAlign()) {
+			return reach;
+		}
+		coord_t maxTopoWindow = topoWindows().back();
+		maxTopoWindow = outUnits().convertOneFromThis(maxTopoWindow, metricAlign()->crs().getXYLinearUnits());
+		coord_t cellRes = std::min(metricAlign()->xres(), metricAlign()->yres());
+		if (cellRes > 0) {
+			reach = std::max<rowcol_t>(reach, (rowcol_t)std::ceil(maxTopoWindow / cellRes) + 1);
+		}
+		return reach;
+	}
+	GridWindow LazuliParameters::topoWindow()
+	{
+		if (_metricWindow.isWhole || !metricAlign()) {
+			return _metricWindow;
+		}
+		return GridWindow::widened(*metricAlign(), _metricWindow, topoReach());
+	}
 	Raster<coord_t> LazuliParameters::bufferedElev(const Raster<coord_t>& unbufferedElev)
 	{
 		if (!topoWindows().size()) {
@@ -390,7 +443,7 @@ namespace lazuli {
 		maxTopoWindow = outUnits().convertOneFromThis(maxTopoWindow, unbufferedElev.crs().getXYLinearUnits());
 		Extent desiredExtent = bufferExtent(unbufferedElev, maxTopoWindow);
 
-		return getParam<DemParameter>().bufferElevation(unbufferedElev, desiredExtent);
+		return getParam<DemParameter>().bufferElevation(unbufferedElev, topoWindow(), desiredExtent);
 	}
 	const std::vector<coord_t>& LazuliParameters::topoWindows()
 	{
@@ -578,6 +631,8 @@ namespace lazuli {
 #endif
 					("version", "Print build version and exit")
 				("check-units", "Run vertical units diagnostic only, then exit")
+				("block-size", po::value<coord_t>(), "Process the project in square blocks of this width (in output horizontal units), each in its own process, with resume and VRT outputs. 0 processes the whole project at once.")
+				("block-window", po::value<std::string>(), "Internal: firstRow,firstCol,nRow,nCol of one block of the metric grid.")
 				;
 			// Debug-run options round-trip through ini so the GUI's debug checkbox
 			// and tile counts persist across restarts. Listed separately so they
@@ -636,7 +691,7 @@ namespace lazuli {
 						LazuliLogger::getLogger().logError(ini + " does not seem to exist.");
 						return ParseResults::invalidOpts;
 					}
-					storeIniFileTolerant(ini, iniOptions, vmFull);
+					storeIniFile(ini, iniOptions, vmFull);
 					po::notify(vmFull);
 				}
 			}
@@ -645,7 +700,7 @@ namespace lazuli {
 				std::filesystem::path recentIni = executableFilePath();
 				recentIni = recentIni.parent_path() / "lazulirecent.ini";
 				if (std::filesystem::exists(recentIni)) {
-					storeIniFileTolerant(recentIni.string(), iniOptions, vmFull);
+					storeIniFile(recentIni.string(), iniOptions, vmFull);
 					po::notify(vmFull);
 					LazuliLogger::getLogger().logMessage("Recent session loaded from " + recentIni.string());
 				}
@@ -661,7 +716,7 @@ namespace lazuli {
 				std::filesystem::path defaultini = executableFilePath();
 				defaultini = defaultini.parent_path() / "lazulidefault.ini";
 				if (std::filesystem::exists(defaultini)) {
-					storeIniFileTolerant(defaultini.string(), iniOptions, vmFull);
+					storeIniFile(defaultini.string(), iniOptions, vmFull);
 					po::notify(vmFull);
 					LazuliLogger::getLogger().logMessage("Defaults loaded from " + defaultini.string());
 				}
@@ -695,8 +750,29 @@ namespace lazuli {
 			if (vmFull.count("check-units")) {
 				_checkUnitsMode = true;
 			}
+			if (vmFull.count("block-size")) {
+				coord_t size = vmFull.at("block-size").as<coord_t>();
+				if (!std::isfinite(size) || size < 0) {
+					LazuliLogger::getLogger().logError("--block-size must be a number of at least 0");
+					return ParseResults::invalidOpts;
+				}
+				_blockSize = size;
+			}
+			if (vmFull.count("block-window")) {
+				const std::string text = vmFull.at("block-window").as<std::string>();
+				std::array<rowcol_t, 4> values{};
+				std::stringstream ss(text);
+				char c1 = 0, c2 = 0, c3 = 0;
+				ss >> values[0] >> c1 >> values[1] >> c2 >> values[2] >> c3 >> values[3];
+				if (ss.fail() || !ss.eof() || c1 != ',' || c2 != ',' || c3 != ',' ||
+					values[0] < 0 || values[1] < 0 || values[2] <= 0 || values[3] <= 0) {
+					LazuliLogger::getLogger().logError("Invalid --block-window '" + text + "': expected firstRow,firstCol,nRow,nCol");
+					return ParseResults::invalidOpts;
+				}
+				_blockWindowSpec = values;
+			}
 		}
-		catch (const po::error_with_option_name& e) {
+		catch (const po::error& e) {
 			LazuliLogger& log = LazuliLogger::getLogger();
 			std::stringstream ss;
 			ss << "Error reading parameters: " << e.what();
@@ -734,7 +810,7 @@ namespace lazuli {
 				;
 
 			po::variables_map vmFull;
-			storeIniFileTolerant(path, iniOptions, vmFull);
+			storeIniFile(path, iniOptions, vmFull);
 			po::notify(vmFull);
 
 			if (vmFull.count("debug-run")) _debugRun = vmFull.at("debug-run").as<bool>();
@@ -747,7 +823,7 @@ namespace lazuli {
 		catch (const po::error& e) {
 			LazuliLogger& log = LazuliLogger::getLogger();
 			std::stringstream ss;
-			ss << "error in ini file " << path << ": " << e.what();
+			ss << e.what();
 			log.logError(ss.str());
 			return ParseResults::invalidOpts;
 		}
