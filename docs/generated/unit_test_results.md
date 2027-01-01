@@ -41,6 +41,12 @@ LAS CRS reading and reprojection tests
   all LAS CRS tests passed
 CRS options tests (input survey, missing CRS, ground conversion)
   all CRS options tests passed
+SurfaceReader and CellGrid tests
+  OK
+TerrainMetrics tests
+  OK
+CanopySurfaceMetrics tests
+  OK
 
 All fusion_tests passed.
 ```
