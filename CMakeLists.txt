@@ -132,6 +132,13 @@ add_library(fusion_core STATIC
     src/libfusion_core/LasCrs.cpp
     src/libfusion_core/CrsOptions.cpp
     src/libfusion_core/GeoPackageWriter.cpp
+    src/libfusion_core/LengthOption.cpp
+    src/libfusion_core/PointFileRun.cpp
+    src/libfusion_core/OutputGrid.cpp
+    src/libfusion_core/GroundLookup.cpp
+    src/libfusion_core/QualityReport.cpp
+    src/libfusion_core/IntensityImage.cpp
+    src/libfusion_core/Flightlines.cpp
     deps/sqlite3_amalgamation/sqlite3.c
 )
 
@@ -253,6 +260,16 @@ target_link_libraries(thindata PRIVATE fusion_core)
 add_executable(returndensity src/tools/returndensity/returndensity.cpp)
 target_link_libraries(returndensity PRIVATE fusion_core)
 
+# Acquisition products: quality report, flightlines, intensity image
+add_executable(qareport src/tools/qareport/qareport.cpp)
+target_link_libraries(qareport PRIVATE fusion_core)
+
+add_executable(flightlines src/tools/flightlines/flightlines.cpp)
+target_link_libraries(flightlines PRIVATE fusion_core)
+
+add_executable(intensityimage src/tools/intensityimage/intensityimage.cpp)
+target_link_libraries(intensityimage PRIVATE fusion_core)
+
 # Multi-tool batch pipeline orchestrator (tiles/buffers the input once and
 # chains any of the above tools per tile as child processes -- see
 # src/tools/pipeline/pipeline.cpp)
@@ -284,6 +301,7 @@ add_executable(fusion_tests
     tests/cpp/test_las_reprojection.cpp
     tests/cpp/test_crs_options.cpp
     tests/cpp/test_geopackage_writer.cpp
+    tests/cpp/test_acquisition.cpp
 )
 target_link_libraries(fusion_tests PRIVATE fusion_core)
 add_test(NAME fusion_tests COMMAND fusion_tests)
