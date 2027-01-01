@@ -1,17 +1,30 @@
 #include "fusion/batch/PipelineState.h"
 
-#include <fstream>
-#include <sstream>
 #include <algorithm>
+#include <unordered_set>
 
 namespace fusion::batch {
 
+static const std::vector<std::string> kStateColumns = {
+    "tile", "stage", "status", "output_path", "exit_code", "started_at", "finished_at",
+    "settings_key", "input_key", "message"
+};
+
 static std::string StatusToString(StageStatus status) {
-    return status == StageStatus::Done ? "done" : "failed";
+    switch (status) {
+        case StageStatus::Running: return "running";
+        case StageStatus::Done:    return "done";
+        case StageStatus::NoData:  return "no_data";
+        default:                   return "failed";
+    }
 }
 
-static StageStatus StatusFromString(const std::string& str) {
-    return str == "done" ? StageStatus::Done : StageStatus::Failed;
+static std::optional<StageStatus> StatusFromString(const std::string& text) {
+    if (text == "running") return StageStatus::Running;
+    if (text == "done") return StageStatus::Done;
+    if (text == "no_data") return StageStatus::NoData;
+    if (text == "failed") return StageStatus::Failed;
+    return std::nullopt;
 }
 
 static std::string Key(const std::string& tile, const std::string& stage) {
@@ -28,82 +41,112 @@ static long long TileNumber(const std::string& tile) {
     return std::stoll(tile.substr(start));
 }
 
-static std::vector<std::string> SplitCsvLine(const std::string& line) {
-    std::vector<std::string> fields;
-    std::stringstream ss(line);
-    std::string field;
-    while (std::getline(ss, field, ',')) {
-        fields.push_back(field);
-    }
-    return fields;
-}
-
-bool PipelineState::Load(const std::filesystem::path& manifestPath) {
+bool PipelineState::Load(const std::filesystem::path& statePath) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_manifestPath = manifestPath;
+    m_file.Close();
+    m_statePath = statePath;
     m_results.clear();
     m_index.clear();
+    m_hasWriteError = false;
 
-    std::ifstream in(manifestPath);
-    if (!in.is_open()) {
-        return true; // No prior manifest -- starts empty, not an error.
-    }
+    // 1. read the whole file; a missing file is an empty table
+    std::string text;
+    ReadTextFile(statePath, text);
 
-    std::string line;
-    bool first = true;
-    while (std::getline(in, line)) {
-        if (first) { // skip header row
-            first = false;
-            continue;
+    // 2. the first line names the columns, and every other line is a result
+    std::unordered_map<std::string, size_t> columnAt;
+    m_tail = ForEachCsvRow(text, [&](const std::vector<std::string>& fields) {
+        if (columnAt.empty()) {
+            for (size_t i = 0; i < fields.size(); ++i) columnAt[fields[i]] = i;
+            return;
         }
-        if (line.empty()) continue;
-
-        auto fields = SplitCsvLine(line);
-        if (fields.size() < 7) continue;
+        if (fields.size() < columnAt.size()) return; // a line that was cut off
+        auto value = [&](const char* name) -> std::string {
+            auto found = columnAt.find(name);
+            return found == columnAt.end() ? std::string() : fields[found->second];
+        };
+        std::optional<StageStatus> status = StatusFromString(value("status"));
+        if (!status) return;
 
         StageResult result;
-        result.tile = fields[0];
-        result.stage = fields[1];
-        result.status = StatusFromString(fields[2]);
-        result.outputPath = fields[3];
-        try { result.exitCode = std::stoi(fields[4]); } catch (...) { result.exitCode = 0; }
-        result.startedAt = fields[5];
-        result.finishedAt = fields[6];
+        result.tile = value("tile");
+        result.stage = value("stage");
+        result.status = *status;
+        result.outputPath = value("output_path");
+        result.exitCode = std::atoi(value("exit_code").c_str());
+        result.startedAt = value("started_at");
+        result.finishedAt = value("finished_at");
+        result.settingsKey = value("settings_key");
+        result.inputKey = value("input_key");
+        result.message = value("message");
+        Store(result);
+    });
+    m_hasHeader = !columnAt.empty();
 
-        m_index[Key(result.tile, result.stage)] = m_results.size();
-        m_results.push_back(result);
-    }
-    return true;
+    // 3. every column must be there
+    if (!m_hasHeader) return true;
+    return std::all_of(kStateColumns.begin(), kStateColumns.end(),
+                       [&](const std::string& column) { return columnAt.count(column) > 0; });
 }
 
-const StageResult* PipelineState::Find(const std::string& tile, const std::string& stage) const {
+bool PipelineState::StartOver() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_file.Close();
+    m_results.clear();
+    m_index.clear();
+    m_hasHeader = false;
+    m_tail = CsvTail::None;
+    std::error_code ec;
+    if (!std::filesystem::exists(m_statePath, ec)) return true;
+    std::filesystem::path previousPath = m_statePath.parent_path() / "pipeline_state_previous.csv";
+    std::filesystem::rename(m_statePath, previousPath, ec);
+    return !ec;
+}
+
+std::optional<StageResult> PipelineState::Find(const std::string& tile, const std::string& stage) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_index.find(Key(tile, stage));
-    if (it == m_index.end()) return nullptr;
-    return &m_results[it->second];
+    if (it == m_index.end()) return std::nullopt;
+    return m_results[it->second];
+}
+
+// Caller already holds m_mutex.
+void PipelineState::Store(const StageResult& result) {
+    auto [it, isNew] = m_index.emplace(Key(result.tile, result.stage), m_results.size());
+    if (isNew) m_results.push_back(result);
+    else m_results[it->second] = result;
 }
 
 void PipelineState::Record(const StageResult& result) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    std::string key = Key(result.tile, result.stage);
-    auto it = m_index.find(key);
-    if (it != m_index.end()) {
-        m_results[it->second] = result;
-    } else {
-        m_index[key] = m_results.size();
-        m_results.push_back(result);
+    Store(result);
+    if (m_statePath.empty()) return;
+
+    // the file is opened at the first change, so only looking at a finished
+    // run leaves it untouched
+    if (!m_file.IsOpen()) {
+        if (!m_file.Open(m_statePath, kStateColumns, m_tail, !m_hasHeader)) m_hasWriteError = true;
+        m_hasHeader = true;
+        m_tail = CsvTail::None;
     }
-    RewriteManifestFile();
+    bool isWritten = m_file.AppendRow({
+        result.tile, result.stage, StatusToString(result.status), result.outputPath,
+        result.status == StageStatus::Running ? std::string() : std::to_string(result.exitCode),
+        result.startedAt, result.finishedAt, result.settingsKey, result.inputKey, result.message});
+    if (!isWritten) m_hasWriteError = true;
+}
+
+bool PipelineState::HasWriteError() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_hasWriteError;
 }
 
 std::vector<std::string> PipelineState::TilesWithStatus(StageStatus status) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<std::string> tiles;
+    std::unordered_set<std::string> seen;
     for (const auto& result : m_results) {
-        if (result.status == status &&
-            std::find(tiles.begin(), tiles.end(), result.tile) == tiles.end()) {
-            tiles.push_back(result.tile);
-        }
+        if (result.status == status && seen.insert(result.tile).second) tiles.push_back(result.tile);
     }
     return tiles;
 }
@@ -117,8 +160,8 @@ std::vector<StageResult> PipelineState::ResultsForStage(const std::string& stage
         }
     }
 
-    // tile order, not the order tiles happened to finish, so concatenated
-    // tables come out the same on every run
+    // tile order, not the order tiles happened to finish, so the list is the
+    // same on every run
     std::stable_sort(results.begin(), results.end(), [](const StageResult& a, const StageResult& b) {
         long long numA = TileNumber(a.tile);
         long long numB = TileNumber(b.tile);
@@ -128,20 +171,14 @@ std::vector<StageResult> PipelineState::ResultsForStage(const std::string& stage
     return results;
 }
 
-// Caller already holds m_mutex.
-void PipelineState::RewriteManifestFile() const {
-    if (m_manifestPath.empty()) return;
-    std::filesystem::create_directories(m_manifestPath.parent_path());
+void PipelineState::ForEachResult(const std::function<void(const StageResult&)>& visit) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& result : m_results) visit(result);
+}
 
-    std::ofstream out(m_manifestPath, std::ios::trunc);
-    if (!out.is_open()) return;
-
-    out << "tile,stage,status,output_path,exit_code,started_at,finished_at\n";
-    for (const auto& result : m_results) {
-        out << result.tile << "," << result.stage << "," << StatusToString(result.status) << ","
-            << result.outputPath << "," << result.exitCode << ","
-            << result.startedAt << "," << result.finishedAt << "\n";
-    }
+void PipelineState::Close() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_file.Close();
 }
 
 } // namespace fusion::batch

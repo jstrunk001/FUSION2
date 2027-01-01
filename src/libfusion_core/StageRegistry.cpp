@@ -1,5 +1,6 @@
 #include "fusion/batch/StageRegistry.h"
 
+#include <algorithm>
 #include <iomanip>
 #include <sstream>
 
@@ -96,8 +97,15 @@ const std::vector<StageSpec>& GetStageRegistry() {
                 args.push_back(primaryInput.string());
                 args.push_back("/outdir:" + outputPath.parent_path().string());
                 args.push_back("/output-mode:multiband");
-                if (groundDemPath) args.push_back("/ground:" + groundDemPath->string());
-                else ForwardOption(args, forwardedOptions, "ground");
+                if (groundDemPath) {
+                    args.push_back("/ground:" + groundDemPath->string());
+                } else if (forwardedOptions.count("ground") > 0) {
+                    // gridmetrics reads a ground raster that is in another
+                    // coordinate system; /dtmcrs and /noautoz control how
+                    ForwardOption(args, forwardedOptions, "ground");
+                    ForwardOption(args, forwardedOptions, "dtmcrs");
+                    ForwardFlag(args, forwardedOptions, "noautoz");
+                }
                 ForwardOption(args, forwardedOptions, "cellsize");
                 ForwardOption(args, forwardedOptions, "minht");
                 ForwardOption(args, forwardedOptions, "heightcut");
@@ -380,6 +388,11 @@ bool ValidateStageChain(const std::vector<std::string>& stageNames, std::string&
 
     std::vector<const StageSpec*> stages;
     for (const auto& name : stageNames) {
+        // a stage's results are filed under its name, so it can run only once
+        if (std::count(stageNames.begin(), stageNames.end(), name) > 1) {
+            errorOut = "Stage \"" + name + "\" is listed more than once; each stage can be used once in a chain.";
+            return false;
+        }
         const StageSpec* spec = fusion::batch::FindStage(name);
         if (!spec) {
             errorOut = "Unknown stage \"" + name + "\". Valid stages: gridmetrics, densitymetrics, canopymodel, "

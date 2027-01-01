@@ -8,6 +8,38 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+- `pipeline` runs can be stopped and resumed without mixing results:
+  - A rerun compares its settings with those the finished tiles were made
+    with. When one differs, it stops before processing anything and names the
+    setting with its old and new value. Before, a rerun with another
+    `/cellsize` skipped every tile and reported success. `/rebuild` redoes
+    every tile; a later stage can be added without redoing earlier ones.
+  - A new or changed input file redoes only the tiles it touches. When it
+    moves the tile grid, the run stops and gives the `/extent` that keeps it.
+  - `/tileorigin:x,y` uses fixed tiles, whose names and edges do not depend on
+    the project area, for projects that grow.
+  - `pipeline_state.csv` is only added to, one line per change, so a crash
+    costs at most one line. Run folders from earlier versions are refused and
+    left unchanged; use a new `/output` folder.
+  - `run_info.json`, `tiles.csv`, and `input_files.csv` describe the run for
+    other programs (`docs/run_folder_format.md`). `/plan` writes them without
+    processing. A file named `stop.request` in the processing folder ends the
+    run after the tiles in progress.
+  - Exit codes: 0 finished, 1 could not run, 2 finished with a failed tile or
+    an unreadable input file, 3 stopped on request.
+  - Tiles without points are `no_data` instead of failures, so they no longer
+    make the run fail, block `/cleanup`, or come back with `/retryfailed`.
+  - An error in one tile is recorded as that tile's failure and the others go
+    on. Stopping `pipeline` by force also ends the tools it started. Only one
+    run can use a processing folder at a time.
+  - `/cleanup` keeps the processing folder when it holds the only copy of a
+    result: tiles behind a `.vrt` without `/merge`, or a stage's point files.
+- `pipeline` accepts `/outcrs`, `/incrs`, `/dtmcrs`, and `/noautoz`. Points are
+  converted when a tile is cut out, with `gridmetrics`' rules for files in
+  different systems, and every tile declares the run's coordinate system. A
+  `/ground` raster in another system works with `gridmetrics`; with
+  `canopymodel` and `densitymetrics` the run stops and says what to do.
+
 ## [0.0.8] - 2026-12-25
 
 - `gridmetrics` and `cloudmetrics` read inputs in different coordinate systems (CRS):
