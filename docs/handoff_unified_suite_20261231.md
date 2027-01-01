@@ -52,8 +52,8 @@ State at 21:45. The three branches marked "closing" were being saved by their ag
 The terrain merge in `FUSION2_unified` is committed. Its only conflict was in `NOTICE.md`, and both parts were kept. Jacob stopped the build and test step that followed.
 
 - **Build:** the log (`build\FUSION2_unified.build.log`) reaches the packaging step, and 16 tools were written. Its exit code was not seen.
-- **Tests of the merged code:** not run.
-- **Uncommitted:** the build rewrote `docs/generated/changelog.md` and `docs/generated/unit_test_results.md`. Check the second one before committing it.
+- **Tests of the merged code:** the FUSION2 unit tests passed during the build (`docs/generated/unit_test_results.md`). The Lazuli tests and the terrain end-to-end test have not been run on it.
+- **Uncommitted:** the build rewrote `docs/generated/changelog.md` and `docs/generated/unit_test_results.md`. Both changes look right and can be committed.
 
 Jacob approved pushing the terrain work both as its own branch (done) and merged into `feature/unified-lazuli` (not done). Test the merge first, then push.
 
