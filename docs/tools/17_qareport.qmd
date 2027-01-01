@@ -1,0 +1,49 @@
+# `qareport`: does the acquisition meet its specification? {#sec-qareport}
+
+## What it does
+
+`qareport` counts pulses, ground returns, and flightlines per cell, compares
+the pulse density with a target, and writes three rasters and a summary
+table.
+
+The input is one point file or a folder of them. Folder files are read one at
+a time by each worker thread, so memory depends on the size of the output and
+not on the number of points. Files in different coordinate systems are
+converted as in `gridmetrics` (@sec-cli-options).
+
+## Example commands
+
+```bash
+# 10 m and 2 m cells, a target of 8 pulses per square meter
+qareport tiles /outdir:qa /threads:8
+
+# points in feet: cell sizes can still be given in meters or in feet
+qareport tiles /outdir:qa /cellsize:10m /groundcell:6usft /target:20
+```
+
+## Outputs
+
+The cell size is part of each raster's name.
+
+| File | What it holds |
+|:--------------------|:------------------------------------------------|
+| `PulseDensity_10m.tif` | First returns per square meter; 0 where there are none. |
+| `GroundReturns_2m.tif` | Number of returns classified as ground (class 2); 0 where there are none. |
+| `Flightlines_10m.tif` | Number of different point source IDs; no value where there are no returns. |
+| `qa_summary.csv` | The counts and percents below. |
+
+: Files written by `qareport`. {#tbl-outputs-qareport}
+
+Terms in the summary table:
+
+- An **interior cell** has pulses in itself and in the four cells beside it.
+  Cells at the edge of the data are only partly covered, so they are left out
+  of the density test. A cell beside a gap in the data is left out too.
+- A cell is **compliant** when its density is at least
+  `target * (1 - tolerance)`. There is no upper limit.
+- A **ground void** is a ground cell with no ground return whose center is in
+  an interior cell.
+
+Density is always per square meter, whatever the units of the coordinate
+system. Points in degrees are refused, because their cells have no fixed area;
+convert them with `/outcrs`.

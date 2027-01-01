@@ -8,7 +8,7 @@ Per guidance, format-conversion programs dedicated strictly to legacy PLANS `.dt
 
 ## Summary of Current FUSION2 Toolset
 
-The FUSION2 suite focuses on replacing the legacy `.dtm` raster format with native GDAL GeoTIFF support, streaming direct `.las` and `.laz` point cloud input and output, and multithreading batch execution. It provides 15 command-line tools:
+The FUSION2 suite focuses on replacing the legacy `.dtm` raster format with native GDAL GeoTIFF support, streaming direct `.las` and `.laz` point cloud input and output, and multithreading batch execution. It provides 18 command-line tools:
 
 1. `gridmetrics` (gridded canopy and elevation metric rasters, single-file and batch/tiled mode, with height and intensity strata)
 2. `cloudmetrics` (point cloud summary metrics, for the whole cloud or one row per `/shape` polygon)
@@ -25,6 +25,9 @@ The FUSION2 suite focuses on replacing the legacy `.dtm` raster format with nati
 13. `topometrics` (topographic slope and aspect calculation from DEMs)
 14. `catalog` (acquisition coverage reports and point density summary)
 15. `pipeline` (multi-stage tile and buffer batch orchestrator)
+16. `qareport` (acquisition pulse density, ground return, and flightline checks)
+17. `flightlines` (flightline center lines and extents in a GeoPackage)
+18. `intensityimage` (fine mean intensity raster)
 
 Every tool that writes a point cloud (`filterdata`, `thindata`, `clipdata`, `groundfilter /output-points`, and `pipeline`'s tile clips) copies the input's coordinate system records into the output, whether they are stored as WKT or as GeoTIFF keys. It also copies the header's global encoding bits: the GPS time type, and the WKT flag that readers such as lidR/rlas require before they will use a WKT record. Raster and table-writing tools take an opt-in `/output-table:<path.csv|.sqlite>` for a per-cell table. The raster-writing tools also take `/noraster`, which skips the GeoTIFF when only the table is wanted.
 
@@ -101,6 +104,7 @@ Every tool that writes a point cloud (`filterdata`, `thindata`, `clipdata`, `gro
    - Generates georeferenced grayscale or color raster images based on point return intensities.
    - Features histogram percentile contrast stretching (`/minint`, `/maxint`), pixel jittering/anti-aliasing, and return-type selection (`/allreturns`, `/lowest`).
    - Serves as a surrogate aerial photograph in areas where optical imagery is unavailable or misaligned with LiDAR data.
+   - *Status in FUSION2*: `intensityimage` writes the mean intensity as a GeoTIFF, with class, return, and height filters. Contrast stretching and color are left to the program that displays it.
 2. **`imagecreate` & `TiledImageMap`**:
    - Generates tiled image pyramids and interactive HTML image map index pages linking master overviews to high-resolution tiles.
 3. **`FirstLastReturn`**:

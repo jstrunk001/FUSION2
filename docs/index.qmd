@@ -35,6 +35,9 @@ legacy FUSION programs FUSION2 does not include.
 | Cut out boxes, plots, or height ranges of points | `clipdata` | @sec-clipdata |
 | Build a canopy height model | `canopymodel` | @sec-canopymodel |
 | Map point density and the share of first returns | `returndensity` | @sec-returndensity |
+| Check an acquisition against its density target | `qareport` | @sec-qareport |
+| Draw flightline center lines and extents | `flightlines` | @sec-flightlines |
+| Make a fine image of mean intensity | `intensityimage` | @sec-intensityimage |
 | Map returns by height layer | `densitymetrics` | @sec-densitymetrics |
 | Compute gridded height, cover, and intensity metrics | `gridmetrics` | @sec-gridmetrics |
 | Compute the same metrics for a whole file or for each plot | `cloudmetrics` | @sec-cloudmetrics |

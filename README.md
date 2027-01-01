@@ -48,6 +48,9 @@ Built bundles are published as **GitHub Release assets**:
    - `filterdata.exe` filters point clouds by elevation ranges, return numbers (e.g. first returns), classification, scan angles, or specific point attributes.
    - `thindata.exe` thins and decimates point cloud data by spatially sub-sampling points within a user-defined grid cell size.
    - `returndensity.exe` calculates point density (points per unit area) and return type ratio rasters (e.g., proportion of ground or first returns) saved as GeoTIFFs.
+   - `qareport.exe` compares pulse density, ground returns, and flightlines per cell with an acquisition target.
+   - `flightlines.exe` writes the center line and extent of each flightline to a GeoPackage.
+   - `intensityimage.exe` makes a fine raster of mean return intensity.
    - `topometrics.exe` calculates topographic terrain derivatives (slope and aspect rasters) directly from input DEM GeoTIFFs.
    - `catalog.exe` scans point cloud directories to produce summary reports of point counts, acquisition extents, and spatial density rasters.
    - `pipeline.exe` chains any combination of the tools above per tile (e.g. ground filter -> canopy model -> tree tops) across a tiled, buffered, multithreaded batch run -- see below and the manual's "Processing many tiles" chapter.
@@ -89,6 +92,9 @@ FUSION2/
 │       ├── filterdata/         # Point cloud elevation & attribute filter
 │       ├── thindata/           # Spatial point cloud decimation & thinning
 │       ├── returndensity/      # Point pulse density & return ratio mapper
+│       ├── qareport/           # Acquisition quality rasters & summary
+│       ├── flightlines/        # Flightline center lines & extents
+│       ├── intensityimage/     # Fine mean intensity raster
 │       ├── densitymetrics/     # Return density by height layer
 │       ├── gridsurfacestats/   # Surface area ratio, roughness & cut/fill volume
 │       └── pipeline/           # Multi-tool batch pipeline orchestrator

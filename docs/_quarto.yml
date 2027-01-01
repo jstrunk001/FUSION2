@@ -35,6 +35,9 @@ book:
         - tools/14_treeseg.qmd
         - tools/15_pipeline.qmd
         - tools/16_many_tiles.qmd
+        - tools/17_qareport.qmd
+        - tools/18_flightlines.qmd
+        - tools/19_intensityimage.qmd
     - part: "Reference"
       chapters:
         - reference/cli_options.qmd

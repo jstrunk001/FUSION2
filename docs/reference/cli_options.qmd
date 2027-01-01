@@ -262,6 +262,61 @@ returndensity <input.las/laz or directory> [other /options]
 
 ---
 
+## `qareport`
+Compares an acquisition with its pulse density target; see @sec-qareport.
+
+```bash
+qareport <input.las/laz or directory> [other /options]
+```
+
+### Options & Flags
+- `/outdir:<path>`: Folder for the three rasters and `qa_summary.csv` (default: `.`).
+- `/cellsize:<length>`: Cell size of the pulse density and flightline rasters (default: `10m`). A length is a number in the output coordinate system's units, or a number with `m`, `ft` (international foot), or `usft` (US survey foot).
+- `/groundcell:<length>`: Cell size of the ground return raster (default: `2m`).
+- `/target:<val>`: Target density in pulses per square meter (default: `8`).
+- `/tolerance:<val>`: Fraction below the target that still passes, from 0 to less than 1 (default: `0.01`).
+- `/noground`: Skip the ground return raster and the ground void counts.
+- `/maxmem:<GB>`: Largest output grid to hold in memory (default: `32`; `0` = no limit). A larger one stops the run before any points are read.
+- `/class:<spec>` / `/return:<spec>`: Point classification and return-number filtering -- see @sec-point-filtering.
+- `/extent:<LLX,LLY,URX,URY>`: Use only points inside this box, in output coordinates.
+- `/outcrs:<crs>` / `/incrs:<crs>` / `/dtmcrs:<crs>` / `/noautoz`: Coordinate systems of the output, the inputs, and the ground raster, and whether heights change units with them. Same meaning and same handling of mixed inputs as in `gridmetrics`.
+- `/threads:<N>`: Worker threads, each reading one file at a time (default: `4`). Results do not depend on it.
+
+`qareport`, `flightlines`, and `intensityimage` return exit code 0 when all went well, 1 when they could not run, and 2 when they finished but an input file was damaged or unreadable. None of a damaged file's points are used, and the file is named in the messages.
+
+## `flightlines`
+Writes the center line and extent of each flightline to a GeoPackage; see @sec-flightlines.
+
+```bash
+flightlines <input.las/laz or directory> [other /options]
+```
+
+### Options & Flags
+- `/output:<path>`: GeoPackage to write (default: `flightlines.gpkg`). An existing file is replaced.
+- `/class:<spec>` / `/return:<spec>`: Point classification and return-number filtering -- see @sec-point-filtering.
+- `/extent:<LLX,LLY,URX,URY>`: Use only points inside this box, in output coordinates.
+- `/outcrs:<crs>` / `/incrs:<crs>` / `/dtmcrs:<crs>` / `/noautoz`: Coordinate systems of the output, the inputs, and the ground raster, and whether heights change units with them. Same meaning and same handling of mixed inputs as in `gridmetrics`.
+- `/threads:<N>`: Worker threads, each reading one file at a time (default: `4`). Results do not depend on it.
+
+## `intensityimage`
+Writes the mean intensity of the returns in each cell; see @sec-intensityimage.
+
+```bash
+intensityimage <input.las/laz or directory> [other /options]
+```
+
+### Options & Flags
+- `/output:<path>`: GeoTIFF to write (default: `mean_intensity.tif`).
+- `/cellsize:<length>`: Cell size (default: `1m`), written as for `qareport`. Points in degrees need a plain number.
+- `/minht:<val>`: Use only returns at least this high, in output height units. Omit it to use every return.
+- `/ground:<path>`: Ground elevation raster, or a folder of them, subtracted from the point elevations.
+- `/zmult:<val>` / `/zshift:<val>` / `/zmult_ground:<val>` / `/zshift_ground:<val>`: Scale and offset for the heights and for the ground raster, as in `gridmetrics`.
+- `/maxmem:<GB>`: Largest output grid to hold in memory (default: `32`; `0` = no limit). A larger one stops the run before any points are read.
+- `/class:<spec>` / `/return:<spec>`: Point classification and return-number filtering -- see @sec-point-filtering.
+- `/extent:<LLX,LLY,URX,URY>`: Use only points inside this box, in output coordinates.
+- `/outcrs:<crs>` / `/incrs:<crs>` / `/dtmcrs:<crs>` / `/noautoz`: Coordinate systems of the output, the inputs, and the ground raster, and whether heights change units with them. Same meaning and same handling of mixed inputs as in `gridmetrics`.
+- `/threads:<N>`: Worker threads, each reading one file at a time (default: `4`). Results do not depend on it.
+
 ## `topometrics`
 Computes topographic terrain slope and aspect from an input DEM GeoTIFF, saved as a multi-band GeoTIFF.
 
