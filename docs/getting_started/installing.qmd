@@ -14,7 +14,7 @@ The folder then holds:
 
 | Item | What it is |
 |:--------|:------------------------------|
-| 15 `.exe` files | The tools: `catalog`, `filterdata`, `thindata`, `groundfilter`, `clipdata`, `canopymodel`, `returndensity`, `densitymetrics`, `gridmetrics`, `cloudmetrics`, `topometrics`, `gridsurfacestats`, `canopymaxima`, `treeseg`, and `pipeline` |
+| 19 `.exe` files | The tools: `catalog`, `filterdata`, `thindata`, `groundfilter`, `clipdata`, `canopymodel`, `canopystats`, `returndensity`, `qareport`, `flightlines`, `intensityimage`, `densitymetrics`, `gridmetrics`, `cloudmetrics`, `topometrics`, `gridsurfacestats`, `canopymaxima`, `treeseg`, and `pipeline` |
 | `proj_data\proj.db` | The coordinate-system database the tools use to read and write map projections |
 | `FUSION2_Manual.pdf` | This manual |
 | `CHANGELOG.md` | What changed in each release |

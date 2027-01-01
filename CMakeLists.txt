@@ -139,6 +139,14 @@ add_library(fusion_core STATIC
     src/libfusion_core/CellGrid.cpp
     src/libfusion_core/TerrainMetrics.cpp
     src/libfusion_core/CanopySurfaceMetrics.cpp
+    src/libfusion_core/GeoPackageWriter.cpp
+    src/libfusion_core/LengthOption.cpp
+    src/libfusion_core/PointFileRun.cpp
+    src/libfusion_core/OutputGrid.cpp
+    src/libfusion_core/GroundLookup.cpp
+    src/libfusion_core/QualityReport.cpp
+    src/libfusion_core/IntensityImage.cpp
+    src/libfusion_core/Flightlines.cpp
     deps/sqlite3_amalgamation/sqlite3.c
 )
 
@@ -148,6 +156,12 @@ set_source_files_properties(src/libfusion_core/HeightRounding.cpp src/libfusion_
     COMPILE_DEFINITIONS "FUSION2_VERSION=\"${PROJECT_VERSION}\""
 )
 
+# GDAL's GeoPackage driver runs on the one SQLite linked into each tool, and
+# that is this copy, not the toolchain's. It needs the spatial index (RTREE),
+# and it asks SQLite which table a result column came from (COLUMN_METADATA).
+set_source_files_properties(deps/sqlite3_amalgamation/sqlite3.c PROPERTIES
+    COMPILE_DEFINITIONS "SQLITE_ENABLE_RTREE;SQLITE_ENABLE_COLUMN_METADATA"
+)
 
 target_link_libraries(fusion_core PUBLIC GDAL::GDAL)
 
@@ -257,6 +271,16 @@ target_link_libraries(thindata PRIVATE fusion_core)
 add_executable(returndensity src/tools/returndensity/returndensity.cpp)
 target_link_libraries(returndensity PRIVATE fusion_core)
 
+# Acquisition products: quality report, flightlines, intensity image
+add_executable(qareport src/tools/qareport/qareport.cpp)
+target_link_libraries(qareport PRIVATE fusion_core)
+
+add_executable(flightlines src/tools/flightlines/flightlines.cpp)
+target_link_libraries(flightlines PRIVATE fusion_core)
+
+add_executable(intensityimage src/tools/intensityimage/intensityimage.cpp)
+target_link_libraries(intensityimage PRIVATE fusion_core)
+
 # Multi-tool batch pipeline orchestrator (tiles/buffers the input once and
 # chains any of the above tools per tile as child processes -- see
 # src/tools/pipeline/pipeline.cpp)
@@ -294,6 +318,8 @@ add_executable(fusion_tests
     tests/cpp/test_canopy_surface_metrics.cpp
     tests/cpp/test_input_file_log.cpp
     tests/cpp/test_raster_writer.cpp
+    tests/cpp/test_geopackage_writer.cpp
+    tests/cpp/test_acquisition.cpp
 )
 target_link_libraries(fusion_tests PRIVATE fusion_core)
 add_test(NAME fusion_tests COMMAND fusion_tests)

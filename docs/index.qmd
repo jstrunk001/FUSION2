@@ -7,7 +7,7 @@
 #v(0.5em)
 ```
 
-FUSION2 is a set of 15 command-line tools for turning airborne lidar point
+FUSION2 is a set of 19 command-line tools for turning airborne lidar point
 clouds into the products forest inventory and monitoring work depends on:
 ground surfaces, canopy height models, gridded height and density metrics,
 plot-level summaries, and individual tree tops and crowns. Each tool is a
@@ -35,6 +35,9 @@ legacy FUSION programs FUSION2 does not include.
 | Cut out boxes, plots, or height ranges of points | `clipdata` | @sec-clipdata |
 | Build a canopy height model | `canopymodel` | @sec-canopymodel |
 | Map point density and the share of first returns | `returndensity` | @sec-returndensity |
+| Check an acquisition against its density target | `qareport` | @sec-qareport |
+| Draw flightline center lines and extents | `flightlines` | @sec-flightlines |
+| Make a fine image of mean intensity | `intensityimage` | @sec-intensityimage |
 | Map returns by height layer | `densitymetrics` | @sec-densitymetrics |
 | Compute gridded height, cover, and intensity metrics | `gridmetrics` | @sec-gridmetrics |
 | Compute the same metrics for a whole file or for each plot | `cloudmetrics` | @sec-cloudmetrics |

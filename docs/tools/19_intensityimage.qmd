@@ -1,0 +1,32 @@
+# `intensityimage`: mean intensity on a fine grid {#sec-intensityimage}
+
+## What it does
+
+`intensityimage` averages the intensity of the returns in each cell. The
+result looks like a photograph and helps to check alignment and to find roads,
+water, and stand edges.
+
+The input is one point file or a folder of them. Folder files are read one at
+a time by each worker thread, so memory depends on the size of the output and
+not on the number of points. Files in different coordinate systems are
+converted as in `gridmetrics` (@sec-cli-options).
+
+## Example commands
+
+```bash
+# every return, 1 m cells
+intensityimage tiles /output:intensity.tif /cellsize:1m
+
+# only returns at least 2 m above the ground
+intensityimage tiles /output:canopy_intensity.tif /ground:dem.tif /minht:2
+```
+
+## Outputs
+
+One GeoTIFF band, `mean_intensity`, in the intensity units of the files. Cells
+with no return that passed the filters have no value.
+
+`/minht` is in output height units (after `/zmult` and `/zshift`). With
+`/ground`, returns outside the ground raster are left out. Without `/ground`,
+`/minht` is compared with the Z stored in the file, which suits point clouds
+that already hold heights above ground.

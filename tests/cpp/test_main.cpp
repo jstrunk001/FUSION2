@@ -27,6 +27,8 @@ int RunTerrainMetricsTests();
 int RunCanopySurfaceMetricsTests();
 int RunInputFileLogTests();
 int RunRasterWriterTests();
+int RunGeoPackageWriterTests();
+int RunAcquisitionTests();
 
 int main() {
     int failures = 0;
@@ -57,6 +59,8 @@ int main() {
     failures += RunCanopySurfaceMetricsTests();
     failures += RunInputFileLogTests();
     failures += RunRasterWriterTests();
+    failures += RunGeoPackageWriterTests();
+    failures += RunAcquisitionTests();
 
     if (failures == 0) {
         std::cout << "\nAll fusion_tests passed.\n";

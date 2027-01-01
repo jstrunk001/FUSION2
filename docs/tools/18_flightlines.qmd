@@ -1,0 +1,50 @@
+# `flightlines`: center lines and extents of the flightlines {#sec-flightlines}
+
+## What it does
+
+`flightlines` draws each flightline, taken as the returns with one point
+source ID, in a GeoPackage that GIS programs and R (`sf::st_read()`) can open.
+
+The input is one point file or a folder of them. Folder files are read one at
+a time by each worker thread, so memory depends on the size of the output and
+not on the number of points. Files in different coordinate systems are
+converted as in `gridmetrics` (@sec-cli-options).
+
+## Example command
+
+```bash
+flightlines tiles /output:flightlines.gpkg /threads:8
+```
+
+## Outputs
+
+One GeoPackage with two layers, each with one feature per source ID:
+
+- `centerlines`: the path along the middle of the returns. One first return
+  in 100 is kept, the kept returns are put in order of GPS time, and each is
+  replaced by the median position within a quarter of a second of it. A vertex
+  is written every 100 m along that path.
+- `extents`: the smallest convex outline around the kept returns.
+
+| Field | Meaning |
+|:--------------------|:----------------------------------------------|
+| `source_id` | Point source ID. |
+| `n_points` | Number of first returns. |
+| `gps_time_start`, `gps_time_end` | First and last GPS time, in the files' own time system (0 when there is none). |
+| `centerline_length_m` | Length of the center line, in meters. |
+| `hull_area_m2` | Area of the extent, in square meters. |
+
+: Fields in both layers. {#tbl-fields-flightlines}
+
+Files without GPS time (point formats 0 and 2) give an extent. Their
+`centerlines` row has no geometry and a length of 0.
+
+## Limits
+
+- The center line follows the median of the returns, not the aircraft. Where
+  only part of a swath is in the files, it runs along the middle of that part.
+- The path can zigzag, and its length can then be far too long, when few
+  returns fall in each half second or when one source ID covers several
+  passes. Compare the length with the extent before using it.
+- A line longer than about 100 million first returns keeps fewer than one
+  return in 100 for its center line, which limits memory.

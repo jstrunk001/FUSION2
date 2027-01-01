@@ -59,6 +59,9 @@ Built bundles are published as **GitHub Release assets**:
    - `filterdata.exe` filters point clouds by elevation ranges, return numbers (e.g. first returns), classification, scan angles, or specific point attributes.
    - `thindata.exe` thins and decimates point cloud data by spatially sub-sampling points within a user-defined grid cell size.
    - `returndensity.exe` calculates point density (points per unit area) and return type ratio rasters (e.g., proportion of ground or first returns) saved as GeoTIFFs.
+   - `qareport.exe` compares pulse density, ground returns, and flightlines per cell with an acquisition target.
+   - `flightlines.exe` writes the center line and extent of each flightline to a GeoPackage.
+   - `intensityimage.exe` makes a fine raster of mean return intensity.
    - `topometrics.exe` computes terrain products from ground elevation rasters: slope, aspect, curvatures, solar radiation index, ruggedness, topographic position, and mean elevation, at the raster's own resolution or averaged to larger cells.
    - `canopystats.exe` summarizes a canopy surface raster in larger cells: maximum, mean, standard deviation, and rumple.
    - `topometrics`, `canopystats`, and `gridsurfacestats` convert a raster in another coordinate system or height unit with `/outcrs`.
@@ -89,7 +92,7 @@ FUSION2/
 │           └── StatusMessenger.h
 ├── src/
 │   ├── libfusion_core/         # Core engine implementation
-│   └── tools/                  # Complete CLI executable suite (16 tools)
+│   └── tools/                  # Complete CLI executable suite (19 tools)
 │       ├── gridmetrics/        # Gridded canopy metrics calculator (single-file + batch/tiled modes)
 │       ├── clipdata/           # Point cloud subsetting & spatial clipper
 │       ├── groundfilter/       # Ground point filter & DEM creator
@@ -103,6 +106,9 @@ FUSION2/
 │       ├── filterdata/         # Point cloud elevation & attribute filter
 │       ├── thindata/           # Spatial point cloud decimation & thinning
 │       ├── returndensity/      # Point pulse density & return ratio mapper
+│       ├── qareport/           # Acquisition quality rasters & summary
+│       ├── flightlines/        # Flightline center lines & extents
+│       ├── intensityimage/     # Fine mean intensity raster
 │       ├── densitymetrics/     # Return density by height layer
 │       ├── gridsurfacestats/   # Surface area ratio, roughness & cut/fill volume
 │       └── pipeline/           # Multi-tool batch pipeline orchestrator
@@ -245,7 +251,7 @@ MinGW (fallback):
    cmake --build build --config Release --parallel
    ```
 
-Once compilation finishes, all 15 tool binaries will be available in `build/` (or `bin/` if using `build.ps1`).
+Once compilation finishes, all 19 tool binaries will be available in `build/` (or `bin/` if using `build.ps1`).
 
 ---
 
