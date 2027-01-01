@@ -8,7 +8,7 @@
 - Lazuli's source sits in `lazuli/` in this repository. Until the programs are joined, `Lazuli.exe` is built into the same folder as the FUSION2 tools.
 - FUSION2 command-line tools can produce every output Lazuli produces.
 - Every tool that reads spatial data can read inputs in different coordinate systems and write in a chosen one.
-- The interface runs the FUSION2 tools. Lazuli's own engine stays until FUSION2's outputs are shown to match, and serves as the reference for the comparison.
+- **One implementation of each feature.** Where both programs do the same job, the better one is kept and the other is removed (Section 8). Both stay only until that comparison is done.
 
 **Publication.** This work is developed in the public FUSION2 repository on `feature/unified-lazuli` and branches named `unified/...`. Lazuli's own repository stays as it is.
 
@@ -49,10 +49,11 @@ Rasters are resampled at most once, before any derived value is computed. Slope,
 
 1. **Now:** U1 terrain and canopy summaries, U2 acquisition products and GeoPackage, U5 one build for both programs.
 2. **After the F1, F2, L1, and L2 branches merge:** U3 trees, U4 point-tool reprojection and masks. These edit files F2 is changing.
-3. **One command-line program:** U11 joins the tools into `fusion2.exe` (Section 7). It comes before U7 because both change every tool.
-4. **Interface:** U7 to U10 expose every tool and `pipeline` through Lazuli (Section 6).
-5. **Comparison:** U6 adds the run report and settings files, and compares all outputs with Lazuli's.
-6. **Long term:** U12 moves the interface into `fusion2.exe`, and `Lazuli.exe` is no longer built.
+3. **Choose:** U14 compares the two versions of each shared feature, and the better one is kept (Section 8). U3 and U4 build on the versions chosen, so their parts of the comparison come first.
+4. **One command-line program:** U11 joins the tools into `fusion2.exe` (Section 7). It comes before U7 because both change every tool.
+5. **Interface:** U7 to U10 expose every tool and `pipeline` through Lazuli (Section 6).
+6. **Comparison of products:** U6 adds the run report and settings files, and compares all outputs with Lazuli's.
+7. **Long term:** U12 moves the interface into `fusion2.exe`, and `Lazuli.exe` is no longer built.
 
 ## 5. Acceptance
 
@@ -116,7 +117,7 @@ Option types are flag, whole number, number, text, choice, list of numbers, exte
 
 ### How existing Lazuli tabs fit
 
-The current tabs keep working with Lazuli's own engine. Each Lazuli product gains a **Run with FUSION2** choice once its FUSION2 version has been shown to match. Choosing it turns the tab's settings into a pipeline, shown in the Pipeline part where it can be changed. The default switches product by product, never all at once.
+The current tabs keep working with Lazuli's own engine. Each Lazuli product gains a **Run with FUSION2** choice once its FUSION2 version has been shown to match. Choosing it turns the tab's settings into a pipeline, shown in the Pipeline part where it can be changed. The default switches product by product. After a product has switched, the version not chosen is removed, and so is the choice.
 
 ### Work packages
 
@@ -162,7 +163,7 @@ Ready-made chains to ship with U9:
 | `fusion2 gui <settings or run folder>` | Opens the interface with that file or run loaded |
 | `fusion2 gridmetrics <options>` | Runs one tool; the same form for every tool |
 | `fusion2 pipeline <options>` | Runs a chain of tools over tiles |
-| `fusion2 lazuli <options>` | Runs Lazuli's own engine, until FUSION2's outputs are shown to match |
+| `fusion2 lazuli <options>` | Temporary: runs Lazuli's own engine until every feature has been chosen, then is removed |
 | `fusion2 help`, `fusion2 <tool> /?` | Lists the tools, or one tool's options |
 | `fusion2 describe` | Prints the description of every tool, which the interface uses to build its forms |
 
@@ -204,5 +205,69 @@ Each of the 15 tools holds its own copy of the same libraries: about 27 MB each 
 ### Risks
 
 - **Damaged files in Lazuli.** Lazuli uses a feature of Microsoft's compiler to survive a crash inside the file reader. GCC has no equivalent, so files are checked in a separate process instead.
-- **Two sets of libraries.** FUSION2 and Lazuli use different LAS readers, and Lazuli replaces the standard memory allocator. Each needs checking when both are in one program, for name clashes and for speed.
+- **Two sets of libraries.** FUSION2 and Lazuli use different LAS readers, and Lazuli replaces the standard memory allocator. One reader and one allocator are chosen (Section 8) before the programs are joined.
 - **Every command changes.** Scripts, FUSION2-examples, the manual, and the national project's commands are updated together in U11.
+
+## 8. One implementation of each feature
+
+### Rule
+
+For every job that both programs do, the two versions are tested on the same data, one is chosen, and the other is removed from the code. The result may combine them, for example Lazuli's reading order with FUSION2's reader. No feature ships in two versions, and there is no switch between them. Git history and the separate Lazuli repository keep the removed code.
+
+Versions are judged in this order:
+
+1. **Correct results,** including for damaged files and mixed coordinate systems.
+2. **Recovery** after a crash or power loss.
+3. **Speed and peak memory** on national-sized blocks.
+4. **Simplicity,** and working on both Windows and Linux.
+
+A difference in results is explained before speed is considered.
+
+### Shared features
+
+"Leaning" is a starting expectation from code and earlier measurements. The test decides.
+
+| Feature | FUSION2 | Lazuli | Leaning | Deciding test |
+|---|---|---|---|---|
+| Point file reader | LASzip; reads LAS, LAZ, and COPC with its spatial index | lazperf, with a 4 MB read buffer | Open | Same files, same attributes: points per second, all LAS formats, damaged and cut-off files, memory |
+| Reading order | By tile; `gridmetrics` on a folder now works by file | By file, each read once for all products | Lazuli | 36-file region and a full block: time, memory, number of times each point is read |
+| One large file on many threads | Supported in `gridmetrics` | One thread per file | FUSION2 | One file of a billion points |
+| Several products in one pass | Each tool reads the points again | One read feeds all products | Lazuli | Metrics, canopy surface, density, and flightlines together against separate tools |
+| Memory for canopy heights | Compared during U14 | Exact-size arrays filled in batches | Open | Peak memory on the same block |
+| Point metric formulas | Original | Ported from FUSION2 | FUSION2 | Already agree to about 6e-8; keep one copy |
+| Planning and tiling | Tiles with buffers, per-tile stages | Whole-area grid and tiles; block runs being added | Combine | Estimated against actual memory; uneven and sparse areas |
+| Resume and failure handling | `pipeline_state.csv` per tile and stage | Block runs using the same file format | Shared format; one writer | Stop at random points, resume, compare with an uninterrupted run |
+| Progress and messages | Status lines and state file | Map, stage list, warnings list | Lazuli's display fed by the state file | 100,000 tiles; reopening during a run |
+| Raster output | One GeoTIFF or tiles under a VRT; optional COG | Tiled GeoTIFF, compressed when the run ends; large-file support | Combine: compressed tiles under a VRT, large-file support | Write time, size, read time in GIS, recovery after a cut-off write |
+| Output names, folders, and bands | One folder per tool | One folder per product | Open | One scheme for both, chosen before U11 |
+| Coordinate systems and units | `CrsOptions`, per-file conversion | Per-file conversion, checks between neighbors, unit checks | Combine | Mixed systems, feet and meters, missing systems |
+| Ground model use | Raster or folder mosaicked on the fly | Several ground models with algorithms to choose from | Open | Height differences at tile edges; time with thousands of tiles |
+| Canopy surface and gap filling | `canopymodel` | Surface and fill algorithms | Open | Surface differences by point density |
+| Tree tops and crowns | `canopymaxima`, `treeseg` | Two segmentation methods | Open | Same surface: counts, heights, crown areas, tile edges. Distinct methods, such as two segmentation algorithms, both stay as choices |
+| Terrain products | `topometrics` | Topography products | FUSION2 after U1 | Agreement and time |
+| Area-of-interest masks | Polygons in two tools | Buffer, holes, invert, clip | Lazuli | Agreement with GIS clipping |
+| Settings files | Command line | `.ini` files | One format for both | Round trip between interface and command line |
+| Logs and run report | Console text, metadata files | PDF report, warnings list | Combine | Review |
+
+Different methods that give a user a real choice, such as two segmentation algorithms, are not duplicates. Two copies of the same method are.
+
+### What is already measured
+
+On 36 files (6.2 GB, 20 m cells, the same 187 bands) in December 2026, one run each plus one repeat of FUSION2:
+
+| Program | Time | Peak memory |
+|---|---|---|
+| FUSION2 0.0.6 `gridmetrics`, by tile | 289 s and 253 s | 4.3 GB |
+| Lapis (now Lazuli), by file | 101 s | 9.7 to 10.3 GB |
+
+Nearly all of the gap came from idle threads, as total processor time was similar. On a single file of 17 million points FUSION2 was faster: 14 to 17 s against about 20 s. `gridmetrics` has changed since, so U14 repeats these runs with the current versions.
+
+### Work package
+
+| Package | Work | Depends on |
+|---|---|---|
+| U14 Choose one of each | Test data sets and repeatable comparison scripts, results table with a recommendation for each feature, then merging the chosen version and removing the other, one feature per commit | F1, F2, L1, L2, U1, U2, and U5 merged |
+
+Order within U14: point reader, reading order and multi-product pass, planning and resume, raster output, coordinate systems, then the remaining products. Timings are repeated at least three times with nothing else running.
+
+The results are written to `docs/feature_choices.md`. Each removal follows its recorded result and passes the full tests of both programs.
