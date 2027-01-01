@@ -900,7 +900,10 @@ bool GDALRaster::MergeVRTToGeoTIFF(const std::filesystem::path& vrtPath,
     std::string compStr = "COMPRESS=" + compressOption;
     char* argCompVal = const_cast<char*>(compStr.c_str());
     char* argBigTiff = const_cast<char*>("BIGTIFF=IF_SAFER"); // see Create()
-    char* argv[] = { argCompress, argCompVal, argCompress, argBigTiff, nullptr };
+    // the format is named because the output may carry a temporary name that does not end in .tif
+    char* argFormat = const_cast<char*>("-of");
+    char* argFormatVal = const_cast<char*>("GTiff");
+    char* argv[] = { argFormat, argFormatVal, argCompress, argCompVal, argCompress, argBigTiff, nullptr };
 
     GDALTranslateOptions* options = GDALTranslateOptionsNew(argv, nullptr);
     int error = 0;

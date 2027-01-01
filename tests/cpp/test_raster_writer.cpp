@@ -80,6 +80,17 @@ int TestWrite() {
         CHECK((layout != nullptr && std::string(layout) == "COG") == isCog, failures);
         GDALClose(dataset);
     }
+
+    // a merge of both files, which cover the same area
+    std::filesystem::path vrtPath = ScratchPath("both.vrt");
+    std::filesystem::path mergedPath = ScratchPath("merged.tif");
+    std::string error;
+    CHECK(GDALRaster::BuildVRT(vrtPath, {ScratchPath("plain.tif"), ScratchPath("cog.tif")}), failures);
+    CHECK(fusion::raster::MergeRasterFile(vrtPath, mergedPath, false, error), failures);
+    CHECK(error.empty(), failures);
+    GDALRaster merged;
+    std::vector<float> mergedValues;
+    CHECK(merged.Open(mergedPath) && merged.ReadBandData(1, mergedValues) && mergedValues == values, failures);
     return failures;
 }
 
