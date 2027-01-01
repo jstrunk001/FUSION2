@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lazuli Tutorial: from a point cloud to forest metrics</title>
+<style>
+  :root { --ink:#1f2933; --muted:#52606d; --line:#d9e2ec; --accent:#3b5bdb; --bg:#fff; --code:#f3f5f9; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg); }
+  .layout { display:flex; max-width:1200px; margin:0 auto; }
+  nav { position:sticky; top:0; align-self:flex-start; height:100vh; overflow:auto; width:250px; padding:24px 16px; border-right:1px solid var(--line); font-size:14px; }
+  nav h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:0 0 8px; }
+  nav a { display:block; padding:3px 0; color:var(--ink); text-decoration:none; }
+  nav a:hover { color:var(--accent); }
+  nav a.sub { padding-left:14px; color:var(--muted); }
+  main { flex:1; min-width:0; padding:24px 40px 80px; }
+  h1 { font-size:2rem; margin:.2em 0; }
+  h2 { font-size:1.5rem; margin:2.2em 0 .4em; padding-top:.4em; border-top:1px solid var(--line); }
+  h3 { font-size:1.15rem; margin:1.6em 0 .3em; }
+  p.lead { font-size:1.1rem; color:var(--muted); }
+  code { background:var(--code); padding:1px 5px; border-radius:4px; font:0.92em Consolas,monospace; }
+  pre { background:var(--code); padding:12px 14px; border-radius:6px; overflow:auto; font:0.9em/1.45 Consolas,monospace; }
+  pre code { background:none; padding:0; }
+  figure { margin:1.2em 0; }
+  figure img { max-width:100%; border:1px solid var(--line); border-radius:4px; display:block; }
+  figure.half img { max-width:520px; }
+  figcaption { font-size:14px; color:var(--muted); margin-top:6px; }
+  table { border-collapse:collapse; width:100%; margin:1em 0; font-size:15px; }
+  th, td { border:1px solid var(--line); padding:6px 10px; text-align:left; vertical-align:top; }
+  th { background:var(--code); }
+  .note { border-left:4px solid var(--accent); background:#eef2ff; padding:8px 14px; margin:1em 0; border-radius:0 4px 4px 0; }
+  .grid2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:16px; }
+  .grid2 figure { margin:0; }
+  @media (max-width:800px){ nav{display:none;} main{padding:16px;} }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <h2>Contents</h2>
+  <a href="#overview">1. What Lazuli does</a>
+  <a href="#install">2. Install</a>
+  <a href="#data">3. The sample data</a>
+  <a href="#gui">4. The GUI</a>
+  <a class="sub" href="#gui-run">Run tab</a>
+  <a class="sub" href="#gui-map">Map tab</a>
+  <a class="sub" href="#gui-las">Las Files tab</a>
+  <a class="sub" href="#gui-ground">Ground Model tab</a>
+  <a class="sub" href="#gui-proc">Processing Options tab</a>
+  <a class="sub" href="#gui-prod">Product Options tab</a>
+  <a class="sub" href="#gui-aoi">Area of Interest tab</a>
+  <a href="#progress">5. Starting a run and the progress screen</a>
+  <a href="#cli">6. The command line</a>
+  <a href="#outputs">7. What a run produces</a>
+  <a href="#pdf">8. The metadata PDF</a>
+  <a href="#qa">9. The quality report</a>
+  <a href="#trouble">10. Common problems</a>
+  <a href="#repeat">11. Remake this tutorial</a>
+</nav>
+<main>
+
+<h1>Lazuli tutorial</h1>
+<p class="lead">This tutorial runs Lazuli on a small test point cloud, first through the graphical interface (GUI) and then from the command line, and walks through everything the run writes. It was made with build <code>0.9.20261214_123252</code> on Windows.</p>
+
+<h2 id="overview">1. What Lazuli does</h2>
+<p>Lazuli reads aerial lidar point clouds (<code>.las</code> or <code>.laz</code>) and a ground elevation model, and writes forestry products on a regular grid:</p>
+<ul>
+  <li>a canopy surface model (CSM) and statistics of it;</li>
+  <li>point metrics in four groups (height <code>ht_</code>, cover and counts, intensity <code>int_</code>, and height strata), each a multiband GeoTIFF;</li>
+  <li>tree tops and tree segments;</li>
+  <li>topographic metrics from the ground model;</li>
+  <li>an optional acquisition quality report and flightline vectors;</li>
+  <li>a metadata PDF and <code>.ini</code> files that record exactly what was done, so a run can be repeated.</li>
+</ul>
+<p>Lazuli is in alpha (version 0.9). Windows is the only supported platform. See <code>readme.md</code> for the known issues.</p>
+
+<h2 id="install">2. Install</h2>
+<ol>
+  <li>No installer is needed. The release program is linked with the Visual C++ runtime built in, so it does not need <code>vc_redist.x64.exe</code>. If Windows reports a missing <code>VCRUNTIME140.dll</code> or <code>MSVCP140.dll</code> anyway, install the runtime from <a href="https://aka.ms/vs/17/release/vc_redist.x64.exe">vc_redist.x64.exe</a>.</li>
+  <li>Unzip <code>dist/Lazuli_v0.9.20261214_123252_Release.zip</code>. It holds one program, <code>Lazuli.exe</code>.</li>
+  <li>Check the install by opening a terminal in that folder and running:
+<pre><code>Lazuli.exe --version
+Lazuli v0.9.20261214_123252</code></pre></li>
+</ol>
+<p>Running <code>Lazuli.exe</code> with no arguments opens the GUI. Running it with options, or with <code>--ini-file</code>, runs without the GUI.</p>
+
+<h2 id="data">3. The sample data</h2>
+<p>The repository carries a small real point cloud for testing, in <code>src/test/testdata/</code>:</p>
+<table>
+  <tr><th>File</th><th>What it is</th></tr>
+  <tr><td><code>real_data.laz</code></td><td>One point cloud tile, NAD83(2011) / UTM zone 11N with NAVD88 heights in meters (4.5 MB).</td></tr>
+  <tr><td><code>real_data_left.tif</code></td><td>A ground elevation model covering it, NAD83(2011) / UTM zone 11N, meters.</td></tr>
+</table>
+<p>Copy both files to a working folder such as <code>C:\lazuli_tutorial\</code>. The area is about 100 m by 100 m, so a run takes about 12 seconds. The examples below use a 30 m output cell, so the metric rasters have only a few cells; the canopy surface model (1 m cells) and the quality rasters (10 m cells) show more detail.</p>
+<div class="note">Lazuli does not build a ground model from the points. It needs a ground elevation model (a DEM from earlier processing) alongside the point cloud, unless the point heights already measure height above ground.</div>
+
+<h2 id="gui">4. The GUI</h2>
+<p>Start <code>Lazuli.exe</code> with no arguments. The window has seven tabs, plus a Progress tab that appears once a run starts. Settings from the last session reload when the program opens, and the file pickers remember their last folder.</p>
+
+<h3 id="gui-run">Run tab</h3>
+<figure><img src="images/gui_run.png" alt="Run tab"><figcaption>Figure 1. The Run tab as it first opens. Name the run, choose the output folder, and start the run. Progress and messages fill the two panels below.</figcaption></figure>
+<ul>
+  <li><b>Name of Run</b> (<code>--name</code>) is added to the metadata files. <b>Prepend run name</b> (<code>--prepend-name</code>) also puts it at the start of each output file name.</li>
+  <li><b>Output Folder</b> (<code>--output</code>) receives everything the run writes.</li>
+  <li><b>Debug run</b> limits the run to a small block of tiles (5 by 5 by default; <code>--debug-n</code> and <code>--debug-w</code>) for a quick test.</li>
+  <li><b>Start Run</b> begins processing. <b>Check Vertical Units</b> runs the vertical-units diagnostic only (<code>--check-units</code>). <b>Load Parameters</b> and <b>Save Parameters</b> read and write an <code>.ini</code> file. <b>Save Parameters as Default</b> makes the current settings the starting values. <b>Reset</b> returns every setting to its default.</li>
+</ul>
+
+<h3 id="gui-map">Map tab</h3>
+<figure><img src="images/gui_map.png" alt="Map tab"><figcaption>Figure 2. The Map tab after pressing Generate Map Preview and zooming in with the mouse wheel. The orange and blue outlines are the ground model file and the point cloud file. Hovering over a tile shows its name and status.</figcaption></figure>
+<p>The check boxes show or hide the processing tiles, the lidar file footprints, and the ground model (DTM) file footprints. Press <b>Generate Map Preview</b> after adding files to draw them, and use the mouse wheel to zoom. Use the map to confirm that the point clouds and the ground model overlap before starting a long run. During a run the tiles are colored by status: pending, processing, complete, no data, or failed.</p>
+
+<h3 id="gui-las">Las Files tab</h3>
+<figure><img src="images/gui_las.png" alt="Las Files tab"><figcaption>Figure 3. The Las Files tab with the sample point cloud added.</figcaption></figure>
+<ul>
+  <li>Choose <b>LAS / LAZ Point Clouds</b> or <b>Raster Input (CHM / DSM)</b>. A run reads one kind, not both (<code>--las</code> or <code>--raster-input</code>).</li>
+  <li><b>Add Las Files</b> adds individual files, <b>Add Las Folder</b> adds a folder, and <b>Add subfolders</b> makes folder searches include subfolders. <b>Remove All</b> clears the list. On the command line a folder can also be given with a wildcard such as <code>C:\data\*.laz</code>.</li>
+  <li><b>CRS of Laz Files</b> and <b>Vertical units in laz files</b> default to <b>Infer from files</b>. Override them when a file header is missing or wrong.</li>
+</ul>
+
+<h3 id="gui-ground">Ground Model tab</h3>
+<figure><img src="images/gui_ground.png" alt="Ground Model tab"><figcaption>Figure 4. The Ground Model tab with the sample ground model added.</figcaption></figure>
+<p>Lazuli does not build a ground model from the points. Either choose <b>Provide pre-made DEM rasters</b> and add the DEM files (<code>--dem</code>), or choose the first option when the point heights already measure height above ground. Heights are then the point elevation minus the ground elevation interpolated from the DEM. The coordinate system and vertical units of the DEM files can be inferred, set, or taken to match the point clouds.</p>
+<div class="note">A run with neither a DEM nor the height-above-ground option stops with <code>No DEM rasters specified</code>.</div>
+
+<h3 id="gui-proc">Processing Options tab</h3>
+<figure><img src="images/gui_processing.png" alt="Processing Options tab"><figcaption>Figure 5. The Processing Options tab holds units, output grid, point filters, and computer settings.</figcaption></figure>
+<table>
+  <tr><th>Panel</th><th>Option</th><th>Meaning</th></tr>
+  <tr><td>Output Horizontal Units</td><td><code>--user-units</code></td><td>Meters, international feet, or US survey feet.</td></tr>
+  <tr><td>Output Vertical Units</td><td><code>--vert-unit</code>, <code>--vert-scale</code></td><td>Same as horizontal (the default), a named unit, or a custom scale factor k, where the output height is the LAS Z value times k.</td></tr>
+  <tr><td>Output Alignment</td><td><code>--align</code>, <code>--out-crs</code>, <code>--cellsize</code></td><td>The grid of the metric rasters. <b>Specify From File</b> copies the grid of an existing raster; <b>Specify Manually</b> sets the coordinate system. The default coordinate system is the same as the Las files, and the default cell size is 30 m.</td></tr>
+  <tr><td>Filters</td><td><code>--minht</code>, <code>--maxht</code>, <code>--class</code></td><td>Withheld points are dropped by default. Points below -8 m or above 100 m are dropped, and so are classes 7 (low noise), 9 (water), and 18 (high noise). A maximum scan angle can also be set.</td></tr>
+  <tr><td>Computer-Specific Options</td><td><code>--thread</code>, <code>--no-verbose</code></td><td>The number of threads (the default is the number of cores) and verbose logging.</td></tr>
+</table>
+
+<h3 id="gui-prod">Product Options tab</h3>
+<figure><img src="images/gui_product.png" alt="Product Options tab"><figcaption>Figure 6. The Product Options tab, showing the Point Metrics sub-tab.</figcaption></figure>
+<p>The top panel switches products on and off: Point Metrics, Canopy Surface Model, Tree ID, Topographic Metrics, and the Fine-Scale Intensity Image. Below it, one sub-tab per product holds that product's settings: Point Metrics, Canopy Surface Model, Tree ID, Topography, QA Report, and Flightlines.</p>
+<ul>
+  <li><b>Point Metrics</b>: the canopy cutoff height (<code>--canopy</code>, 2 m by default); common or all metrics (<code>--adv-point</code>); all returns, first returns, or both; the height, cover, and intensity groups (<code>--skip-height-metrics</code>, <code>--skip-cover-metrics</code>, <code>--skip-intensity-metrics</code>); exact heights (<code>--exact-heights</code>); the old metric file names (<code>--legacy-metric-files</code>); spectral metrics (<code>--spectral-metrics</code>); and the height strata breaks (<code>--strata</code>).</li>
+</ul>
+<figure><img src="images/gui_product_treeid.png" alt="Tree ID sub-tab"><figcaption>Figure 7. The Tree ID sub-tab. The High Points algorithm finds the tree tops, and the watershed or McGaughey algorithm divides the canopy among them.</figcaption></figure>
+<figure><img src="images/gui_product_qa.png" alt="QA Report sub-tab"><figcaption>Figure 8. The QA Report sub-tab. The target pulse density and tolerance set the compliance rule (Section 9).</figcaption></figure>
+
+<h3 id="gui-aoi">Area of Interest tab</h3>
+<figure><img src="images/gui_aoi.png" alt="Area of Interest tab"><figcaption>Figure 9. The Area of Interest tab with the polygon option chosen.</figcaption></figure>
+<p>Process the full area, a rectangular extent, or the area in a polygon. For a polygon, choose the vector file (<code>--aoi-vector</code>), a buffer distance (<code>--aoi-buffer</code>, 30 m by default), whether to drop interior holes (<code>--aoi-drop-holes</code>), whether to process the area outside the polygon (<code>--aoi-invert</code>), and whether to clip the finished rasters to the polygon boundary (<code>--aoi-clip</code>).</p>
+
+<h2 id="progress">5. Starting a run and the progress screen</h2>
+<p>With the sample files loaded on the Las Files and Ground Model tabs, a name and output folder on the Run tab, and 30 m for the cell size, press <b>Start Run</b>. The tabs stay readable during the run, and a Progress tab appears beside Area of Interest.</p>
+<figure><img src="images/gui_progress.png" alt="Progress during a run"><figcaption>Figure 10. The Run tab during a run. The Progress panel shows each stage and the tile status map; the lower panel collects messages, warnings, and errors.</figcaption></figure>
+<figure><img src="images/gui_finished.png" alt="Finished run"><figcaption>Figure 11. The Run tab after the run finishes.</figcaption></figure>
+<p>A run goes through the same stages whether it starts in the GUI or on the command line: identify files, check coordinate systems and vertical units, write the run parameters, prepare each product, build the first metadata PDF, process point files, process tiles, finalize each product, and write the final metadata PDF. <b>Tile Finished 1/1</b> means the one processing tile is done. In the Final Processing Status page of the metadata PDF (Figure 22), a complete tile is green.</p>
+
+<h2 id="cli">6. The command line</h2>
+<p>Every GUI setting has a command-line option; <code>Lazuli.exe --help</code> lists them all. The run in the previous section is:</p>
+<pre><code>Lazuli.exe ^
+  --las C:\lazuli_tutorial\real_data.laz ^
+  --dem C:\lazuli_tutorial\real_data_left.tif ^
+  -O C:\lazuli_tutorial\run_cli ^
+  -N tutorial_demo ^
+  --cellsize 30 --csm-cellsize 1 --canopy 2 --thread 8 ^
+  --qa-report --flightline-vector --nodefault</code></pre>
+<p><code>--nodefault</code> ignores the saved default settings so the run depends only on what is written on the command line.</p>
+<figure><img src="images/cli_console_output.png" alt="Console output"><figcaption>Figure 12. The text the program prints during the run above (folder paths shortened). It lists the stages in order and ends with <code>Done!</code>. The program prints its messages twice in a command-line run; only the first copy is shown.</figcaption></figure>
+
+<h3>Using an .ini file</h3>
+<p>All settings can be kept in a settings file, one <code>name=value</code> per line. <a href="example_run.ini">example_run.ini</a> holds the settings of this tutorial:</p>
+<pre><code>Lazuli.exe --ini-file example_run.ini</code></pre>
+<ul>
+  <li>An option given on the command line overrides the same option in the file, so the paths in the example can be changed without editing it.</li>
+  <li>A flag such as <code>qa-report</code> is written with nothing after the equals sign.</li>
+  <li>Every run writes the settings it used to <code>RunParameters/</code> (Section 7). Any of those files can be loaded with <code>--ini-file</code> or the GUI's <b>Load Parameters</b> button.</li>
+  <li>Passing <code>--ini-file</code> turns off the automatic reload of the last GUI session, so a batch run never picks up leftover GUI settings.</li>
+</ul>
+
+<h2 id="outputs">7. What a run produces</h2>
+<pre><code>run_cli/
+  CanopySurfaceModel/        CanopySurfaceModel_Col1_Row1_Meters.tif   (1 m cells, one file per tile)
+  CanopyMetrics/             Max, Mean, StdDev, and Rumple of the canopy surface model
+  PointMetrics/
+    AllReturns/              ht_metrics.tif  cover_metrics.tif  int_metrics.tif  strata_metrics.tif
+    FirstReturns/            the same four files, first returns only
+  Topography/                Slope, Aspect, Curvature, Solar Radiation Index, Topographic Position Index, ...
+  TreeApproximateObjects/    Points/ (tree tops), Watershed/ (segment rasters and tree height rasters)
+  QualityAssurance/          PulseDensity_10m.tif  Flightlines_10m.tif  qa_summary.csv
+  Flightlines/               flightlines.gpkg
+  Layout/                    footprints of the LAS files, DEM files, and processing tiles (shapefiles)
+  RunParameters/             the .ini files that record the settings
+  lazuli_diagnostics.gpkg     status and timing of every input file
+  processingLog.txt          the text log of the run
+  tutorial_demo_Lazuli_Metadata_FINAL.pdf</code></pre>
+
+<h3>Canopy surface model and tree tops</h3>
+<div class="grid2">
+  <figure><img src="images/product_csm.png" alt="Canopy surface model"><figcaption>Figure 13. The canopy surface model: the height of the canopy at each 1 m cell.</figcaption></figure>
+  <figure><img src="images/product_tree_tops.png" alt="Tree tops"><figcaption>Figure 14. The 51 tree tops found by the default high-point algorithm, over the canopy surface model.</figcaption></figure>
+</div>
+
+<h3>Point metrics</h3>
+<p>Each group is one multiband GeoTIFF; the band names say what each band holds. <code>ht_metrics.tif</code> has 40 bands (for example <code>ht_mean</code>, <code>ht_p95</code>, <code>ht_cv</code>), <code>cover_metrics.tif</code> has 17 (for example <code>canopy_cover</code>, <code>point_density</code>), <code>int_metrics.tif</code> has the same statistics for intensity, and <code>strata_metrics.tif</code> has statistics for each height layer. Open a file in QGIS and pick a band, or read it in R with <code>terra::rast()</code>. The values follow FUSION2's <code>gridmetrics</code>.</p>
+<div class="grid2">
+  <figure><img src="images/product_ht_p95.png" alt="ht_p95"><figcaption>Figure 15. The <code>ht_p95</code> band of <code>PointMetrics/AllReturns/ht_metrics.tif</code>: the 95th percentile height of the returns in each 30 m cell.</figcaption></figure>
+  <figure><img src="images/product_canopy_cover.png" alt="canopy_cover"><figcaption>Figure 16. The <code>canopy_cover</code> band of <code>cover_metrics.tif</code>: the percent of returns above the 2 m canopy threshold.</figcaption></figure>
+</div>
+
+<h3>Topography</h3>
+<figure class="half"><img src="images/product_elevation.png" alt="Mean elevation"><figcaption>Figure 17. <code>MeanElevation_Meters.tif</code>, the mean ground elevation in each 30 m cell. On a full-size project the same folder holds slope, aspect, curvature, solar radiation, and topographic position rasters; on this 100 m sample they are written but hold no data. <code>TopoMetrics.vrt</code> opens all topographic rasters together in QGIS.</figcaption></figure>
+
+<h2 id="pdf">8. The metadata PDF</h2>
+<p>Each run writes <code>&lt;name&gt;_Lazuli_Metadata.pdf</code> when processing starts, and <code>&lt;name&gt;_Lazuli_Metadata_FINAL.pdf</code> when it ends. The final one adds the run status pages. Together with the <code>.ini</code> files, it documents the run in plain language: what filters were applied, what each output file contains, and which coordinate system and units were used. <a href="example_output/tutorial_demo_Lazuli_Metadata_FINAL.pdf">The PDF from this tutorial run</a> (21 pages) is included in the repository.</p>
+<div class="grid2">
+  <figure><img src="images/pdf_cover.png" alt="PDF cover"><figcaption>Figure 18. Cover page.</figcaption></figure>
+  <figure><img src="images/pdf_run_parameters.png" alt="PDF run parameters"><figcaption>Figure 19. The RunParameters page describes each <code>.ini</code> file.</figcaption></figure>
+  <figure><img src="images/pdf_point_filters.png" alt="PDF point filters"><figcaption>Figure 20. The Point Filters page lists the height limits, the withheld-point rule, and the rejected classes.</figcaption></figure>
+  <figure><img src="images/pdf_point_metrics.png" alt="PDF point metrics"><figcaption>Figure 21. The Point Metrics page lists the bands in each metric file.</figcaption></figure>
+  <figure><img src="images/pdf_final_status.png" alt="PDF final status"><figcaption>Figure 22. Final Processing Status: each processing tile is colored by its result (green is complete).</figcaption></figure>
+  <figure><img src="images/pdf_project_map.png" alt="PDF project map"><figcaption>Figure 23. Project Map: processing tiles, point cloud files, and ground model files. The red circle marks the project area, which is small on a page-sized map.</figcaption></figure>
+</div>
+<p>The pages before the maps also cover output coordinate system, ground model, canopy surface model, canopy metrics, tree-approximate objects, topographic metrics, the coordinate system inventory, the vertical-units diagnostic, and a run failure summary.</p>
+
+<h2 id="qa">9. The quality report</h2>
+<p>Add <code>--qa-report</code> (the QA Report sub-tab of Product Options) to write three products that check the acquisition against a delivery specification: a pulse density raster, a count of flightlines per cell, and a summary table. The target density and tolerance are set with <code>--qa-target-pulse-density</code> and <code>--qa-pulse-density-tolerance</code>; <code>--qa-ground-returns</code> adds a raster of ground return density.</p>
+<div class="grid2">
+  <figure><img src="images/product_pulse_density.png" alt="Pulse density"><figcaption>Figure 24. <code>PulseDensity_10m.tif</code>, in pulses per square meter.</figcaption></figure>
+  <figure><img src="images/pdf_quality_assurance.png" alt="PDF QA page"><figcaption>Figure 25. The Acquisition Quality Assurance page of the metadata PDF. In this run, 36 of 36 interior cells met the 8 pulses per square meter target (with a 1% tolerance).</figcaption></figure>
+</div>
+<p>Only interior cells (cells whose four neighbors also have pulses) count toward compliance, so partial cells at the edge of the data do not bias the result. <a href="example_output/qa_summary.csv">qa_summary.csv</a> holds the counts.</p>
+
+<h2 id="trouble">10. Common problems</h2>
+<table>
+  <tr><th>What you see</th><th>What to do</th></tr>
+  <tr><td><code>No DEM rasters specified</code> and <code>Run Failed</code></td><td>Add a ground model (Ground Model tab, or <code>--dem</code>).</td></tr>
+  <tr><td>A warning that the vertical units look wrong, or heights that are 3.28 times too large or small</td><td>Run <b>Check Vertical Units</b> (<code>--check-units</code>). It compares the point elevations with the ground model under each unit. If the file header is wrong, set the units on the Las Files tab or with <code>--vert-unit</code>. The result is also printed in the metadata PDF.</td></tr>
+  <tr><td>A coordinate system message</td><td>Lazuli reports missing or mismatched coordinate systems and reprojects inputs that differ. Give the correct system on the Las Files tab if a header has none.</td></tr>
+  <tr><td>The program stops on a large project</td><td>The risk of running out of memory is higher with under 30 GB of memory or with files that are not tiled. Reduce <code>--thread</code>. See the known issues in <code>readme.md</code>.</td></tr>
+  <tr><td>Empty cells show huge values in QGIS</td><td>This is cosmetic: empty tiles hold the largest floating-point values. See the known issues in <code>readme.md</code>.</td></tr>
+</table>
+<p>Report bugs at <a href="https://github.com/jstrunk001/lazuli/issues">github.com/jstrunk001/lazuli/issues</a>.</p>
+
+<h2 id="repeat">11. Remake this tutorial</h2>
+<ol>
+  <li>Run the command line example in Section 6 into a folder such as <code>C:\lazuli_tutorial\run_cli</code>, saving the console text to a file.</li>
+  <li>Make the maps, the PDF page pictures, and the console picture:
+<pre><code>Rscript r_scripts/make_tutorial_figures.R C:/lazuli_tutorial/run_cli docs/tutorial/images console.txt</code></pre></li>
+  <li>Take the GUI screenshots by dot-sourcing <code>powershell/gui_capture_tools.ps1</code> and calling <code>Set-LazuliWindow</code>, <code>Click-Lazuli</code>, and <code>Save-LazuliShot</code>. The computer must be unlocked and showing the desktop.</li>
+</ol>
+
+</main>
+</div>
+</body>
+</html>

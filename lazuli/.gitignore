@@ -1,0 +1,34 @@
+# Build output
+build/
+bin/
+dist/
+*.exe
+*.dll
+*.obj
+*.pdb
+*.ilk
+*.lib
+*.zip
+
+# Per-user program session files
+imgui.ini
+lazulirecent.ini
+lazulirecent.ini.bak
+lazulirecent_dirs.ini
+*.bak
+
+# Local worktrees and editor/tool state
+worktrees/
+.vs/
+.vscode/
+.Rhistory
+.Rproj.user/
+
+# Local development notes, test scripts, and test data (not part of the public repository)
+markdown/
+r_scripts/
+powershell/
+local/
+/testdata/
+/test_data/
+*.log
