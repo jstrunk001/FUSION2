@@ -11,23 +11,23 @@ list(APPEND LAZULI_SCRIPTS
 set(LAZULIGISCMAKE_PATH "${LAZULI_DIR}/src/gis/LazuliGis.cmake" CACHE PATH "Path to LazuliGis.cmake")
 include(${LAZULIGISCMAKE_PATH})
 
-file(GLOB LAZULI_PARAMETERS_SOURCES
+file(GLOB LAZULI_PARAMETERS_SOURCES CONFIGURE_DEPENDS
 	${LAZULI_DIR}/src/parameters/*.hpp
 	${LAZULI_DIR}/src/parameters/*.cpp)
 
-file(GLOB LAZULI_RUN_SOURCES
+file(GLOB LAZULI_RUN_SOURCES CONFIGURE_DEPENDS
 	${LAZULI_DIR}/src/run/*.hpp
 	${LAZULI_DIR}/src/run/*.cpp)
 
-file(GLOB LAZULI_UTILS_SOURCES
+file(GLOB LAZULI_UTILS_SOURCES CONFIGURE_DEPENDS
 	${LAZULI_DIR}/src/utils/*.cpp
 	${LAZULI_DIR}/src/utils/*.hpp)
 
-file(GLOB LAZULI_ALGO_SOURCES
+file(GLOB LAZULI_ALGO_SOURCES CONFIGURE_DEPENDS
 	${LAZULI_DIR}/src/algorithms/*.cpp
 	${LAZULI_DIR}/src/algorithms/*.hpp)
 
-file(GLOB LAZULI_IMGUI_SOURCES
+file(GLOB LAZULI_IMGUI_SOURCES CONFIGURE_DEPENDS
 	${LAZULI_DIR}/src/imgui/*.cpp
 	${LAZULI_DIR}/src/imgui/*.h)
 
@@ -142,6 +142,16 @@ endif()
 
 target_compile_definitions(Lazuli_params PRIVATE LAZULI_VERSION_STRING="${PROJECT_VERSION}")
 target_compile_definitions(Lazuli PRIVATE LAZULI_VERSION_STRING="${PROJECT_VERSION}")
+
+# build.ps1 writes the build ID into a header in the build folder and passes its
+# path here, so an ordinary build changes no file under version control. Without
+# it, src/build_stamp.hpp is used.
+set(LAZULI_BUILD_STAMP_FILE "" CACHE FILEPATH "Header that defines LAZULI_BUILD_ID")
+if (LAZULI_BUILD_STAMP_FILE)
+	file(TO_CMAKE_PATH "${LAZULI_BUILD_STAMP_FILE}" LAZULI_BUILD_STAMP_CMAKE)
+	target_compile_definitions(Lazuli_params PRIVATE LAZULI_BUILD_STAMP_FILE="${LAZULI_BUILD_STAMP_CMAKE}")
+	target_compile_definitions(Lazuli PRIVATE LAZULI_BUILD_STAMP_FILE="${LAZULI_BUILD_STAMP_CMAKE}")
+endif()
 
 target_precompile_headers(Lazuli_params PRIVATE ${LAZULI_DIR}/src/parameters/param_pch.hpp)
 target_precompile_headers(Lazuli_run PRIVATE ${LAZULI_DIR}/src/run/run_pch.hpp)

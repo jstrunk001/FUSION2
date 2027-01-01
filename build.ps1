@@ -1,7 +1,7 @@
 <#
-Builds all FUSION2 tools, bundles the resulting .exe files into a
-versioned zip, and (optionally) publishes that zip as a GitHub Release
-asset.
+Builds all FUSION2 command-line tools and the Lazuli program, puts every
+.exe file in one folder and one versioned zip, and (optionally) publishes that
+zip as a GitHub Release asset.
 
 Usage:
   .\build.ps1                 # configure + build + bundle only (local)
@@ -11,6 +11,17 @@ Usage:
   .\build.ps1 -LocalRoot "G:\FUSION2_build"   # use a different local drive
   .\build.ps1 -Toolchain mingw   # the MinGW/Rtools build (same as the default)
   .\build.ps1 -Toolchain msvc    # the MSVC build; stop if its tools are missing
+  .\build.ps1 -SkipLazuli       # the FUSION2 tools only
+  .\build.ps1 -Jobs 12          # compile at most 12 files at once
+
+Two programs, two compilers:
+  The FUSION2 tools and Lazuli are separate CMake projects. This script builds
+  the tools first (see "Toolchain" below), then calls
+  lazuli/build_scripts/build.ps1, which builds Lazuli.exe as one self-contained
+  file with Visual Studio and vcpkg (triplet x64-windows-static). If Visual
+  Studio, vcpkg, or one of Lazuli's libraries is missing, the tools are still
+  built, and the script says that Lazuli was left out and why. An error while
+  compiling Lazuli stops the script.
 
 Toolchain (-Toolchain auto, the default, means MinGW):
   The standard build uses the MinGW/Rtools compiler with the minimal static
@@ -25,8 +36,9 @@ Toolchain (-Toolchain auto, the default, means MinGW):
 
 Layout this script maintains, rooted under $LocalRoot rather than the repo
 itself (see -LocalRoot's default below and its comment for why):
-  build/    -- CMake configure + compile output
-  bin/      -- flat copy of the 13 built .exe files
+  build/    -- CMake configure + compile output of the FUSION2 tools
+  lazuli/   -- compile output and logs of Lazuli
+  bin/      -- flat copy of every built .exe file, both programs
   dist/     -- the current versioned zip bundle only
   archive/  -- previous zip bundles, moved here when a new one is made
 Each new bundle is also copied to Box under -BoxReleaseRoot, in a v<version> folder.
@@ -58,7 +70,17 @@ param(
   , [switch]$SkipBoxCopy
   , [switch]$FullGDAL
   , [string]$GDALDir = ""
+  , [switch]$SkipLazuli
+  # the largest number of files compiled at once; 0 means one per processor thread
+  , [int]$Jobs = 0
+  # compile the FUSION2 tools and their unit tests, then stop: nothing is run,
+  # copied, or zipped (used by tests/run_all_tests.ps1)
+  , [switch]$CompileOnly
   )
+
+if ($CompileOnly -and $Publish) { throw "-CompileOnly makes no zip to publish. Leave out one of the two." }
+if ($CompileOnly) { $SkipLazuli = $true }
+if ($Jobs -le 0) { $Jobs = [Environment]::ProcessorCount }
 
 if ($NoVcpkg) {
     $VcpkgRoot = ""
@@ -67,6 +89,10 @@ if ($NoVcpkg) {
 $ErrorActionPreference = "Stop"
 $repo_root = $PSScriptRoot
 Set-Location $repo_root
+
+# step 2b may put the MinGW folders at the front of PATH; Lazuli is built with
+# the PATH as it was, so its CMake cannot pick up MinGW libraries
+$path_at_start = $env:Path
 
 $bin_dir = Join-Path $LocalRoot "bin"
 $dist_dir = Join-Path $LocalRoot "dist"
@@ -158,12 +184,63 @@ function Get-VersionChangelogNotes {
     return $result
 }
 
-$tool_names = @(
-    "gridmetrics", "clipdata", "groundfilter", "canopymodel"
-  , "catalog", "canopymaxima", "treeseg", "cloudmetrics", "topometrics"
-  , "filterdata", "thindata", "returndensity", "pipeline"
-  , "gridsurfacestats", "densitymetrics"
-  )
+# reads the time-stamped version out of Lazuli.exe; a windowed program prints
+# nothing when called directly from PowerShell, so its output goes to a file
+function Get-LazuliVersion {
+    param([string]$ExePath)
+    $out_file = Join-Path $env:TEMP ("lazuli_version_" + [guid]::NewGuid().ToString() + ".txt")
+    Start-Process -FilePath $ExePath -ArgumentList "--version" -NoNewWindow -Wait -RedirectStandardOutput $out_file
+    $version_text = (Get-Content $out_file -ErrorAction SilentlyContinue | Select-Object -First 1)
+    Remove-Item $out_file -Force -ErrorAction SilentlyContinue
+    return "$version_text".Trim()
+}
+
+# lists what is missing for building Lazuli; an empty list means it can be built
+function Get-MissingLazuliParts {
+    param(
+        [string]$LazuliDir
+      , [string]$VcpkgDir
+      )
+    $missing_parts = @()
+
+    # A. Visual Studio, found the same way Lazuli's own build script finds it
+    & cmd.exe /d /c "call `"$LazuliDir\build_scripts\find_tools.bat`" >nul" | Out-Null
+    if ($LASTEXITCODE -ne 0) { $missing_parts += "Visual Studio with the C++ workload" }
+
+    # B. vcpkg and the libraries Lazuli links
+    if (-not $VcpkgDir -or -not (Test-Path (Join-Path $VcpkgDir "installed"))) {
+        $missing_parts += "vcpkg (pass -VcpkgRoot or set VCPKG_ROOT)"
+    } else {
+        $static_share = Join-Path $VcpkgDir "installed\x64-windows-static\share"
+        $missing_ports = @("boost-program-options", "gdal", "geotiff", "glfw3", "libharu", "proj") |
+            Where-Object { -not (Test-Path (Join-Path $static_share $_)) }
+        foreach ($port_i in $missing_ports) { $missing_parts += "vcpkg library ${port_i}:x64-windows-static" }
+        # xtl holds headers only, so the copy for either triplet will do
+        $has_xtl = (Test-Path (Join-Path $static_share "xtl")) -or
+            (Test-Path (Join-Path $VcpkgDir "installed\x64-windows\share\xtl"))
+        if (-not $has_xtl) { $missing_parts += "vcpkg library xtl:x64-windows-static" }
+    }
+
+    # C. the file dialog library, which git keeps as a submodule
+    if (-not (Test-Path (Join-Path $LazuliDir "src\nativefiledialog-extended\CMakeLists.txt"))) {
+        $missing_parts += "the file dialog library (run: git submodule update --init lazuli/src/nativefiledialog-extended)"
+    }
+    return $missing_parts
+}
+
+# the newest commit that touched a folder, marked when files there have
+# changes that are not committed; "unknown" outside a git repository
+function Get-SourceCommit {
+    param(
+        [string[]]$PathSpec
+      )
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return "unknown" }
+    $commit = & git -C $repo_root log -1 --format=%H -- @PathSpec
+    if ($LASTEXITCODE -ne 0 -or -not $commit) { return "unknown" }
+    $changed_lines = & git -C $repo_root status --porcelain -- @PathSpec
+    if ($changed_lines) { return "$commit, plus uncommitted changes" }
+    return "$commit"
+}
 
 #1. read the project version out of CMakeLists.txt (single source of truth)
 $cmake_text = Get-Content (Join-Path $repo_root "CMakeLists.txt") -Raw
@@ -175,6 +252,10 @@ $project_version = $version_match.Groups[1].Value
 $build_stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $bundle_version = "$project_version-$build_stamp"
 Write-Host "Building FUSION2 tools v$bundle_version"
+
+# read the source commits now, before this script refreshes docs/generated/
+$fusion_commit = Get-SourceCommit -PathSpec @(".", ":(exclude)lazuli")
+$lazuli_commit = Get-SourceCommit -PathSpec @("lazuli")
 
 #1a. when publishing, request a version bump if this version was already
 #    released, and remind about the changelog -- checked now, before the
@@ -287,6 +368,36 @@ function Find-MsvcInstall {
     if ($use_msvc) {
         Write-Host "  MSVC: $($msvc_install.ClExe)"
         Write-Host "  vcpkg: $VcpkgRoot"
+    }
+
+    # E. decide whether Lazuli can be built, and say so before the long compile
+    $lazuli_dir = Join-Path $repo_root "lazuli"
+    $lazuli_skip_reason = ""
+    if ($SkipLazuli) {
+        $lazuli_skip_reason = "-SkipLazuli was given"
+    } elseif (-not (Test-Path (Join-Path $lazuli_dir "CMakeLists.txt"))) {
+        $lazuli_skip_reason = "the lazuli folder is not in this copy of the repository"
+    } else {
+        $missing_lazuli_parts = @(Get-MissingLazuliParts -LazuliDir $lazuli_dir -VcpkgDir $VcpkgRoot)
+        if ($missing_lazuli_parts.Count -gt 0) {
+            $lazuli_skip_reason = "missing: $($missing_lazuli_parts -join '; ')"
+        }
+    }
+    $is_lazuli_built = -not $lazuli_skip_reason
+    if ($is_lazuli_built) {
+        Write-Host "Lazuli: will be built with Visual Studio after the tools"
+
+        # a running exe cannot be replaced, so find out now
+        $lazuli_copies = @($bin_dir, (Join-Path $repo_root "bin")) | ForEach-Object { Join-Path $_ "Lazuli.exe" }
+        $running_lazuli = Get-Process -Name "Lazuli" -ErrorAction SilentlyContinue |
+            Where-Object { $lazuli_copies -contains $_.Path }
+        if ($running_lazuli) {
+            throw "Lazuli.exe is running from a folder this build writes to (PID $($running_lazuli.Id -join ', ')). Close it and build again."
+        }
+    } elseif ($SkipLazuli) {
+        Write-Host "Lazuli: not built ($lazuli_skip_reason)"
+    } else {
+        Write-Warning "LAZULI WILL NOT BE BUILT -- $lazuli_skip_reason. The FUSION2 tools are built without it."
     }
 
 #2a. MSVC: install vcpkg's static GDAL and LASzip if they are not there yet
@@ -433,11 +544,26 @@ if (-not (Test-Path $cache_path) -or $is_mode_changed) {
     [System.IO.File]::WriteAllText($build_mode_path, $build_mode)
 }
 
-#4. compile all 15 tool executables and the unit tests in Release mode
-Write-Host "Compiling (Release)..."
-& cmake --build $BuildDir --config Release --parallel
+#4. compile every tool and the unit tests in Release mode
+Write-Host "Compiling (Release, $Jobs jobs)..."
+& cmake --build $BuildDir --config Release --parallel $Jobs
 if ($LASTEXITCODE -ne 0) {
     throw "Compilation failed -- see the compiler output above."
+}
+
+#4a. read the list of tools, which CMakeLists.txt writes when it configures,
+#    so a tool added there needs no change here
+$tool_list_path = Join-Path $BuildDir "fusion_tools.txt"
+if (-not (Test-Path $tool_list_path)) {
+    throw "CMake did not write $tool_list_path -- run again with -Reconfigure."
+}
+$tool_names = @(Get-Content $tool_list_path | Where-Object { $_.Trim() })
+if ($tool_names.Count -eq 0) { throw "$tool_list_path lists no tools." }
+
+if ($CompileOnly) {
+    $build_lock.Dispose()
+    Write-Host "Compiled $($tool_names.Count) tools and the unit tests in $BuildDir (-CompileOnly)."
+    exit 0
 }
 
 #4b. run the unit tests, stop the build if any fail, and save their output
@@ -463,6 +589,42 @@ if (-not (Test-Path $generated_dir)) {
 $test_md = @("``````text") + $test_output + @("``````")
 [System.IO.File]::WriteAllLines((Join-Path $generated_dir "unit_test_results.md"), [string[]]$test_md)
 
+#4c. build Lazuli as one self-contained exe with its own compiler and CMake
+#    project, before anything is copied, so a failure leaves bin/ as it was
+#  - it runs in its own PowerShell, so its settings cannot affect this script;
+#    both programs carry the same build time
+$lazuli_version = ""
+$lazuli_exe_path = ""
+if ($is_lazuli_built) {
+    $lazuli_local_root = Join-Path $LocalRoot "lazuli"
+    $lazuli_args = @(
+        "-NoProfile", "-ExecutionPolicy", "Bypass"
+      , "-File", (Join-Path $lazuli_dir "build_scripts\build.ps1")
+      , "-LocalRoot", $lazuli_local_root
+      , "-Jobs", $Jobs
+      , "-Timestamp", $build_stamp.Replace("-", "_")
+      )
+    if ($Reconfigure) { $lazuli_args += "-Reconfigure" }
+    $saved_lazuli_vcpkg = $env:LAZULI_VCPKG
+    $saved_path = $env:Path
+    $env:LAZULI_VCPKG = $VcpkgRoot
+    $env:Path = $path_at_start
+    & powershell @lazuli_args
+    $lazuli_exit = $LASTEXITCODE
+    $env:LAZULI_VCPKG = $saved_lazuli_vcpkg
+    $env:Path = $saved_path
+    if ($lazuli_exit -ne 0) {
+        throw "Building Lazuli failed -- see the output above. Use -SkipLazuli to build the FUSION2 tools alone."
+    }
+    $lazuli_result = Get-Content (Join-Path $lazuli_local_root "build_result.json") -Raw | ConvertFrom-Json
+    $lazuli_exe_path = $lazuli_result.exe_path
+    $lazuli_version = $lazuli_result.version
+}
+
+# every exe that goes into bin/ and the zip
+$bundle_exe_names = @($tool_names)
+if ($is_lazuli_built) { $bundle_exe_names += "Lazuli" }
+
 #5. collect the built exes into a flat bin/ folder, regardless of whether
 #   the generator is single-config (exe lands in build/) or multi-config
 #   (exe lands in build/Release/)
@@ -478,9 +640,18 @@ foreach ($tool_name in $tool_names) {
     $destination_path = Join-Path $bin_dir "$tool_name.exe"
     Invoke-WithRetry { Copy-Item $found_exe.FullName $destination_path -Force }
 }
-Write-Host "Copied $($tool_names.Count) executables into $bin_dir."
+if ($is_lazuli_built) {
+    Invoke-WithRetry { Copy-Item $lazuli_exe_path (Join-Path $bin_dir "Lazuli.exe") -Force }
+    $copied_version = Get-LazuliVersion (Join-Path $bin_dir "Lazuli.exe")
+    if ($copied_version -ne "Lazuli v$lazuli_version") {
+        throw "Lazuli.exe in $bin_dir reports '$copied_version', expected 'Lazuli v$lazuli_version'."
+    }
+} elseif (Test-Path (Join-Path $bin_dir "Lazuli.exe")) {
+    Write-Warning "$bin_dir still holds a Lazuli.exe from an earlier build. It is not part of this build or its zip."
+}
+Write-Host "Copied $($bundle_exe_names.Count) executables into $bin_dir."
 
-#4a. copy proj.db alongside the tools in bin/ -- see CMakeLists.txt's
+#5-1. copy proj.db alongside the tools in bin/ -- see CMakeLists.txt's
 #    matching configure-time copy and GDALRaster.cpp's ConfigureProjData()
 #    for why every tool looks for proj_data/proj.db next to its own exe
 #  - the MSVC build links vcpkg's PROJ, so it ships that PROJ's own proj.db
@@ -532,6 +703,21 @@ $build_info_lines = @(
     "FUSION2 tools v$bundle_version"
     "Build mode: $build_mode"
     $compiler_line
+    "Source commit: $fusion_commit"
+    "Tools: $($tool_names -join ', ')"
+    ""
+)
+if ($is_lazuli_built) {
+    $build_info_lines += @(
+        "Lazuli v$lazuli_version"
+        "Compiler: Visual Studio, static libraries from vcpkg $($lazuli_result.triplet)"
+        "Source commit: $lazuli_commit"
+    )
+} else {
+    $build_info_lines += "Lazuli: not in this build ($lazuli_skip_reason)"
+}
+$build_info_lines += @(
+    ""
     "Built: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 )
 $build_info_path = Join-Path $bin_dir "build_info.txt"
@@ -543,7 +729,7 @@ $repo_bin_dir = Join-Path $repo_root "bin"
 if (-not (Test-Path $repo_bin_dir)) {
     New-Item -ItemType Directory -Path $repo_bin_dir | Out-Null
 }
-foreach ($tool_name in $tool_names) {
+foreach ($tool_name in $bundle_exe_names) {
     $src = Join-Path $bin_dir "$tool_name.exe"
     $dest = Join-Path $repo_bin_dir "$tool_name.exe"
     if (Test-Path $src) {
@@ -557,7 +743,8 @@ if (Test-Path (Join-Path $bin_dir "proj_data")) {
     }
     Invoke-WithRetry { Copy-Item (Join-Path $bin_dir "proj_data\proj.db") (Join-Path $repo_proj_data_dir "proj.db") -Force }
 }
-Write-Host "Mirrored $($tool_names.Count) executables and proj.db into $repo_bin_dir."
+Invoke-WithRetry { Copy-Item $build_info_path (Join-Path $repo_bin_dir "build_info.txt") -Force }
+Write-Host "Mirrored $($bundle_exe_names.Count) executables and proj.db into $repo_bin_dir."
 
 #5ab. save each tool's built-in help (/?) for the user manual's help
 #     chapter (docs/reference/tool_help.qmd), so it always matches the tools
@@ -628,7 +815,7 @@ foreach ($previous_bundle in $previous_bundles) {
 #7. zip the freshly built exes, CHANGELOG.md (and PDF manual if present) into the new versioned bundle
 $bundle_name = "FUSION2_tools_v$bundle_version.zip"
 $bundle_path = Join-Path $dist_dir $bundle_name
-$zip_paths = $tool_names | ForEach-Object { Join-Path $bin_dir "$_.exe" }
+$zip_paths = $bundle_exe_names | ForEach-Object { Join-Path $bin_dir "$_.exe" }
 $changelog_src = Join-Path $repo_root "CHANGELOG.md"
 if (Test-Path $changelog_src) {
     $zip_paths += $changelog_src
@@ -652,12 +839,12 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip_reader = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $bundle_path))
 $zipped_names = $zip_reader.Entries | ForEach-Object { $_.Name }
 $zip_reader.Dispose()
-$expected_names = $tool_names | ForEach-Object { "$_.exe" }
+$expected_names = $bundle_exe_names | ForEach-Object { "$_.exe" }
 $missing_names = $expected_names | Where-Object { $zipped_names -notcontains $_ }
 if ($missing_names.Count -gt 0) {
     throw "Bundle is missing executables: $($missing_names -join ', ') -- not publishing an incomplete zip."
 }
-Write-Host "Created bundle: $bundle_path (verified all $($tool_names.Count) executables present)"
+Write-Host "Created bundle: $bundle_path (verified all $($bundle_exe_names.Count) executables present)"
 
 #7b. place this version on Box: <BoxReleaseRoot>\v<version>\ holds the zip and
 #    the extracted files. An existing version folder is never overwritten.
@@ -673,8 +860,8 @@ if (-not $SkipBoxCopy) {
             Expand-Archive -Path $bundle_path -DestinationPath $box_version_dir -ErrorAction Stop
             $box_zip_path = Join-Path $box_version_dir $bundle_name
             $box_exe_count = @(Get-ChildItem -Path $box_version_dir -Filter "*.exe").Count
-            if (-not (Test-Path $box_zip_path) -or $box_exe_count -ne $tool_names.Count) {
-                Write-Warning "Box copy at $box_version_dir is incomplete ($box_exe_count of $($tool_names.Count) executables)."
+            if (-not (Test-Path $box_zip_path) -or $box_exe_count -ne $bundle_exe_names.Count) {
+                Write-Warning "Box copy at $box_version_dir is incomplete ($box_exe_count of $($bundle_exe_names.Count) executables)."
             } else {
                 Write-Host "Placed version on Box: $box_version_dir"
             }
@@ -730,4 +917,10 @@ if ($Publish) {
 }
 
 $build_lock.Dispose()
-Write-Host "Done."
+if ($is_lazuli_built) {
+    Write-Host "Done. FUSION2 tools v$bundle_version and Lazuli v$lazuli_version are in $bin_dir"
+} elseif ($SkipLazuli) {
+    Write-Host "Done. FUSION2 tools v$bundle_version are in $bin_dir (without Lazuli: $lazuli_skip_reason)"
+} else {
+    Write-Warning "FUSION2 tools v$bundle_version are in $bin_dir. LAZULI WAS NOT BUILT -- $lazuli_skip_reason."
+}

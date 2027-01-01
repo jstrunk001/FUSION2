@@ -86,13 +86,13 @@ Lazuli is developed on Windows and tested only there, using vcpkg as the depende
    `vcpkg install --clean-after-build --triplet=x64-windows boost gdal proj libgeotiff xtl gtest glfw3 libharu`
    The unit tests also need `yaml-cpp`.
    For the static single-executable build, use the matching `x64-windows-static` triplet and also install `mimalloc:x64-windows-static`.
-5. Clone the repository with its submodules:
-   `git clone https://github.com/jstrunk001/lazuli.git --recurse-submodules`
-6. Run the build script from the repository folder:
-   `powershell -ExecutionPolicy Bypass -File build_scripts/build.ps1`
-   It finds MSBuild, cmake, and vcpkg (set `VCPKG_ROOT` to your vcpkg folder, or `LAZULI_VCPKG` to override it), builds outside the repository folder, stamps the build ID into `src/build_stamp.hpp`, copies the runtime files next to the executable, and checks that `--version` reports the new build. Add `-Reconfigure` after adding source files, because CMake collects source files when it configures.
+5. Clone the FUSION2 repository, which holds Lazuli in its `lazuli` folder, with its submodules:
+   `git clone https://github.com/jstrunk001/FUSION2.git --recurse-submodules`
+6. Run the build script at the top of the repository. It builds the FUSION2 tools and Lazuli into one folder and one zip:
+   `powershell -ExecutionPolicy Bypass -File build.ps1`
+   To compile Lazuli alone, run `lazuli/build_scripts/build.ps1`; that script never packages or publishes.
+   It finds MSBuild, cmake, and vcpkg (set `VCPKG_ROOT` to your vcpkg folder, or `LAZULI_VCPKG` to override it), builds outside the repository folder, writes the build ID into a header in the build folder, and checks that `--version` reports the new build. New source files are picked up on the next build.
 7. To update, run `git pull` and then the build script again.
-8. To publish a release (maintainers), run `build_scripts/build.ps1 -Static -Release`. It builds the static single executable, zips it, commits the build stamp, creates a GitHub release with the `gh` command-line tool, and deletes all but the newest three releases. This path has not yet been run end to end.
 
 For people familiar with C++, the equivalent manual steps are:
 

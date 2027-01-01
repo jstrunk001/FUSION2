@@ -279,3 +279,16 @@ add_executable(fusion_tests
 )
 target_link_libraries(fusion_tests PRIVATE fusion_core)
 add_test(NAME fusion_tests COMMAND fusion_tests)
+
+# List the tools for build.ps1: every program above whose source is under
+# src/tools/. Keep this block last, so it sees every add_executable().
+get_property(ALL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+set(FUSION_TOOL_NAMES "")
+foreach(target_name IN LISTS ALL_TARGETS)
+    get_target_property(target_type ${target_name} TYPE)
+    get_target_property(target_sources ${target_name} SOURCES)
+    if(target_type STREQUAL "EXECUTABLE" AND target_sources MATCHES "src/tools/")
+        string(APPEND FUSION_TOOL_NAMES "${target_name}\n")
+    endif()
+endforeach()
+file(WRITE "${CMAKE_BINARY_DIR}/fusion_tools.txt" "${FUSION_TOOL_NAMES}")

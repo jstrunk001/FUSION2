@@ -1,92 +1,59 @@
 <#
-Builds Lazuli in a folder outside the repository, then puts the latest build in
-two places: a runnable copy outside the repository and a runnable copy plus a
-versioned release zip inside it. With -Release, it also publishes the zip as a
-GitHub release and keeps only the newest three releases.
+Compiles Lazuli from the lazuli/ folder of the FUSION2 repository. This script
+only compiles. The build.ps1 at the top of the repository calls it, puts
+Lazuli.exe in the same folder as the FUSION2 tools, and makes the one zip that
+holds both programs.
 
-Usage:
-  .\build_scripts\build.ps1                    # Release-configuration build
-  .\build_scripts\build.ps1 -Config Debug      # other configuration
-  .\build_scripts\build.ps1 -Reconfigure       # wipe and re-run CMake configure
-  .\build_scripts\build.ps1 -Static -Release   # static single exe, publish to GitHub
+Usage (from any folder):
+  lazuli\build_scripts\build.ps1                  # Lazuli.exe, one self-contained file
+  lazuli\build_scripts\build.ps1 -Config Debug    # another configuration
+  lazuli\build_scripts\build.ps1 -Tests           # the unit test program
+  lazuli\build_scripts\build.ps1 -Reconfigure     # start the build folder over
 
-Layout this script maintains:
-  Outside the repository ($LocalRoot, default %LOCALAPPDATA%\Lazuli_build):
-    build/     -- CMake configure + compile output (large, regenerable)
-    bin/       -- runnable copy of the latest build (run Lazuli from here)
-    logs/      -- one transcript per build
-  Inside the repository (gitignored):
-    bin/           -- runnable copy of the latest build
-    dist/          -- the current versioned release zip only
-    dist/archive/  -- previous release zips, moved here when a new one is made
+Everything is written under $LocalRoot, outside the source folder (default
+%LOCALAPPDATA%\FUSION2_build\lazuli; the FUSION2 build script passes its own):
+  build_static/      -- Lazuli.exe, linked with the x64-windows-static libraries
+  build_tests/       -- the -Tests build, which uses the x64-windows DLLs,
+                        because vcpkg holds gtest and yaml-cpp for that triplet
+  build_result.json  -- the exe path and version of the last
+                        successful build; removed when a new build starts
+  logs/              -- one transcript per build
 
-Why compile outside the repository: a compile writes over a gigabyte of
-intermediate files, which a cloud-synced repository folder would try to upload
-on every build, and sync filters can slow the launch of executables stored
-under them.
-
--Release requires -Static (only the statically linked single exe is published),
-the Release configuration, the GitHub command-line tool (gh) signed in with
-access to the repository, and a clean git working tree apart from the build
-stamp. The release is tagged v<build id>. Afterward, every release beyond the
-newest three is deleted, along with its tag.
-
-Worktrees: a checkout under <repo>\worktrees\Lazuli_<short>\ builds
-Lazuli_<short>.exe into its own $LocalRoot (Lazuli_build_<short>), so main and
-feature-branch builds never share a build folder.
+No file under version control is changed. The build ID goes into a header in
+the build folder, and CMake passes its path to the compiler.
 #>
 
 param(
     [ValidateSet("Release", "Debug", "RelWithDebInfo", "MinSizeRel")]
     [string]$Config = "Release"
-  , [string]$LocalRoot = ""
+  , [string]$LocalRoot = (Join-Path $env:LOCALAPPDATA "FUSION2_build\lazuli")
   , [switch]$Reconfigure
-  , [switch]$Static
-  , [switch]$Release
-  , [int]$KeepReleases = 3
+  , [switch]$Tests
+  # the largest number of files compiled at once; 0 means one per processor thread
+  , [int]$Jobs = 0
+  # yyyyMMdd_HHmmss, for a caller that gives both programs the same time
+  , [string]$Timestamp = (Get-Date -Format "yyyyMMdd_HHmmss")
   )
 
 $ErrorActionPreference = "Stop"
-if ($Release -and -not $Static) { throw "-Release publishes only the static single exe. Add -Static." }
-if ($Release -and $Config -ne "Release") { throw "-Release requires -Config Release." }
-$repo_root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$triplet = if ($Static) { "x64-windows-static" } else { "x64-windows" }
+if ($Jobs -le 0) { $Jobs = [Environment]::ProcessorCount }
 
-#1. work out the exe name: "Lazuli" for the main checkout, the folder name
-#   for a worktree under <repo>\worktrees\ (matches Lazuli.cmake's
-#   LAZULI_OUTPUT_NAME convention)
-if ($Release) {
-    $dirty_lines = & git -C $repo_root status --porcelain | Where-Object { $_ -notmatch 'src/build_stamp\.hpp$' }
-    if ($dirty_lines) { throw "-Release needs a clean git working tree. Commit or set aside:`n$($dirty_lines -join "`n")" }
-}
-$repo_leaf = Split-Path $repo_root -Leaf
-$repo_parent_leaf = Split-Path (Split-Path $repo_root -Parent) -Leaf
-if ($repo_parent_leaf -eq "worktrees") {
-    $exe_name = $repo_leaf
-} else {
-    $exe_name = "Lazuli"
-}
-if (-not $LocalRoot) {
-    if ($exe_name -eq "Lazuli") {
-        $LocalRoot = Join-Path $env:LOCALAPPDATA "Lazuli_build"
-    } else {
-        $LocalRoot = Join-Path $env:LOCALAPPDATA ("Lazuli_build_" + ($exe_name -replace '^Lazuli_', ''))
-    }
-}
-$build_dir = Join-Path $LocalRoot "build"
-$local_bin_dir = Join-Path $LocalRoot "bin"
+#1. set up the folders
+$source_dir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$triplet = if ($Tests) { "x64-windows" } else { "x64-windows-static" }
+$build_folder_name = if ($Tests) { "build_tests" } else { "build_static" }
+$target_name = if ($Tests) { "Lazuli_test" } else { "Lazuli" }
+if (-not (Test-Path $LocalRoot)) { New-Item -ItemType Directory -Path $LocalRoot | Out-Null }
+$LocalRoot = (Resolve-Path $LocalRoot).Path
+$build_dir = Join-Path $LocalRoot $build_folder_name
 $log_dir = Join-Path $LocalRoot "logs"
-$repo_bin_dir = Join-Path $repo_root "bin"
-$repo_dist_dir = Join-Path $repo_root "dist"
-$repo_archive_dir = Join-Path $repo_dist_dir "archive"
-foreach ($dir_i in @($LocalRoot, $log_dir)) {
-    if (-not (Test-Path $dir_i)) { New-Item -ItemType Directory -Path $dir_i | Out-Null }
-}
+$result_path = Join-Path $LocalRoot "build_result.json"
+if (-not (Test-Path $log_dir)) { New-Item -ItemType Directory -Path $log_dir | Out-Null }
 
-#2. allow only one build per build folder at a time
+#2. allow only one build per folder at a time
 #  - an exclusive open handle, not a marker file: Windows releases it when
 #    this process exits, even after a crash, so it can never be left behind
-$lock_path = Join-Path $LocalRoot "build.lock"
+$lock_path = Join-Path $LocalRoot "$build_folder_name.lock"
 $build_lock = $null
 $lock_deadline = (Get-Date).AddMinutes(30)
 while ($null -eq $build_lock) {
@@ -94,9 +61,9 @@ while ($null -eq $build_lock) {
         $build_lock = [System.IO.File]::Open($lock_path, 'OpenOrCreate', 'ReadWrite', 'None')
     } catch [System.IO.IOException] {
         if ((Get-Date) -gt $lock_deadline) {
-            throw "Another build.ps1 has held $lock_path for 30 minutes -- giving up."
+            throw "Another Lazuli build has held $lock_path for 30 minutes -- giving up."
         }
-        Write-Host "Another build.ps1 is using $LocalRoot -- waiting for it to finish..."
+        Write-Host "Another Lazuli build is using $build_dir -- waiting for it to finish..."
         Start-Sleep -Seconds 10
     }
 }
@@ -105,44 +72,24 @@ trap {
     try { Stop-Transcript | Out-Null } catch { }
     break
 }
+if (-not $Tests -and (Test-Path $result_path)) { Remove-Item $result_path -Force }
 
-# a freshly written exe/dll is sometimes briefly locked by antivirus
-# scanning right after it is closed -- retry a few times instead of failing
-function Invoke-WithRetry {
-    param(
-        [scriptblock]$Action
-      , [int]$MaxAttempts = 5
-      , [int]$DelaySeconds = 2
-      )
-    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
-        try {
-            & $Action
-            return
-        } catch {
-            if ($attempt -eq $MaxAttempts) { throw }
-            Write-Host "  (attempt $attempt failed: $($_.Exception.Message) -- retrying)"
-            Start-Sleep -Seconds $DelaySeconds
-        }
-    }
-}
-
-# copy a folder's contents into another folder (no deletion of extra files
-# in the destination), leaving out per-user session files
+# copy a folder's contents into another folder (no deletion of extra files in
+# the destination)
 function Copy-BuildFolder {
     param(
         [string]$Source
       , [string]$Destination
       )
-    & robocopy $Source $Destination /E /R:5 /W:2 /NFL /NDL /NJH /NJS /NP `
-        /XF imgui.ini lazulirecent.ini lazulirecent.ini.bak *.bak | Out-Null
+    & robocopy $Source $Destination /E /R:5 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null
     # robocopy exit codes 0-7 mean success (with or without files copied)
     if ($LASTEXITCODE -ge 8) {
         throw "robocopy failed copying $Source to $Destination (exit code $LASTEXITCODE)."
     }
 }
 
-# GUI-subsystem exes print nothing when called directly from PowerShell,
-# so send stdout to a file and read it back
+# Lazuli is a windowed program and prints nothing when called directly from
+# PowerShell, so send its output to a file and read it back
 function Get-ExeVersion {
     param([string]$ExePath)
     $out_file = Join-Path $env:TEMP ("lazuli_version_" + [guid]::NewGuid().ToString() + ".txt")
@@ -153,27 +100,20 @@ function Get-ExeVersion {
     return "$version_text".Trim()
 }
 
-#3. build ID: project VERSION from CMakeLists.txt + timestamp (+ worktree suffix)
-$cmake_text = Get-Content (Join-Path $repo_root "CMakeLists.txt") -Raw
+#3. build ID: the version in CMakeLists.txt plus the time
+$cmake_text = Get-Content (Join-Path $source_dir "CMakeLists.txt") -Raw
 $version_match = [regex]::Match($cmake_text, 'project\([^\)]*VERSION\s+([0-9]+(\.[0-9]+)*)')
-if (-not $version_match.Success) { throw "Could not find a VERSION in CMakeLists.txt's project() call." }
-$project_version = $version_match.Groups[1].Value
-$timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
-$variant = ""
-if ($exe_name -ne "Lazuli") {
-    $tail = $exe_name -replace '^Lazuli_', ''
-    $variant = "_" + $tail.Substring(0, 1).ToUpper() + $tail.Substring(1)
-}
-$build_id = "$project_version.$timestamp$variant"
+if (-not $version_match.Success) { throw "Could not find a VERSION in Lazuli's CMakeLists.txt." }
+$build_id = "$($version_match.Groups[1].Value).$Timestamp"
 
-$log_path = Join-Path $log_dir "build_$timestamp.txt"
+$log_path = Join-Path $log_dir "${build_folder_name}_$Timestamp.txt"
 Start-Transcript -Path $log_path | Out-Null
-Write-Host "Building $exe_name v$build_id ($Config)"
-Write-Host "Source:            $repo_root"
-Write-Host "Build (local):     $build_dir"
+Write-Host "Building $target_name v$build_id ($Config, $triplet, $Jobs jobs)"
+Write-Host "Source:            $source_dir"
+Write-Host "Build folder:      $build_dir"
 
-#4. find MSBuild, the VS-bundled cmake, the VS generator name and vcpkg,
-#   reusing find_tools.bat so both build scripts discover tools the same way
+#4. find MSBuild, the cmake that comes with Visual Studio, the generator name,
+#   and vcpkg
 $find_tools = Join-Path $PSScriptRoot "find_tools.bat"
 $tool_env = & cmd.exe /d /c "call `"$find_tools`" >nul && set"
 if ($LASTEXITCODE -ne 0) { throw "find_tools.bat could not locate the build tools -- run it directly to see why." }
@@ -181,58 +121,65 @@ $tools = @{}
 foreach ($line in $tool_env) {
     if ($line -match '^(MSBUILD|VSGEN|VSINSTALL|CMAKE|VCPKG)=(.*)$') { $tools[$Matches[1]] = $Matches[2] }
 }
+$vcpkg_share = Join-Path $tools.VCPKG "installed\$triplet\share"
+if (-not (Test-Path $vcpkg_share)) { throw "vcpkg has no $triplet libraries under $($tools.VCPKG)\installed." }
+if (-not (Test-Path (Join-Path $source_dir "src\nativefiledialog-extended\CMakeLists.txt"))) {
+    throw "The file dialog library is missing. Run from the repository folder: git submodule update --init lazuli/src/nativefiledialog-extended"
+}
 Write-Host "Generator:         $($tools.VSGEN)"
 Write-Host "MSBuild:           $($tools.MSBUILD)"
 
-#5. stop if a copy of this exe that the build overwrites is running -- the
-#   linker and the copy steps below cannot replace a running exe. A copy
-#   running from anywhere else (for example a stable release folder) does
-#   not block the build.
-$exe_paths_overwritten = @(
-    (Join-Path $build_dir "bin\$Config\$exe_name.exe")
-    , (Join-Path $local_bin_dir "$exe_name.exe")
-    , (Join-Path $repo_bin_dir "$exe_name.exe")
-)
-$running_all = Get-Process -Name $exe_name -ErrorAction SilentlyContinue
-$running = $running_all | Where-Object {
-    $exe_paths_overwritten -contains $_.Path
-}
+#5. stop if the exe this build replaces is running -- the linker cannot
+#   replace a running exe. Copies running from other folders do not matter.
+$exe_path = Join-Path $build_dir "bin\$Config\$target_name.exe"
+$running = Get-Process -Name $target_name -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe_path }
 if ($running) {
-    throw "$exe_name.exe is running from a folder this build overwrites (PID $($running.Id -join ', ')). Close it and re-run the build."
+    throw "$exe_path is running (PID $($running.Id -join ', ')). Close it and build again."
 }
 
-#6. configure CMake (only when the build folder is new, or -Reconfigure)
-#  - the build folder is regenerable compile output outside the repository, so a
-#    reconfigure starts it over from scratch
-if ($Reconfigure -and (Test-Path $build_dir)) {
+#6. configure CMake when the build folder is new, was made from another copy
+#   of the source, or -Reconfigure was given
+$cache_path = Join-Path $build_dir "CMakeCache.txt"
+$is_other_source = $false
+if (Test-Path $cache_path) {
+    $home_line = Select-String -Path $cache_path -Pattern '^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$' | Select-Object -First 1
+    $is_other_source = $home_line -and
+        ($home_line.Matches[0].Groups[1].Value.Replace('/', '\') -ne $source_dir)
+    if ($is_other_source) { Write-Host "The build folder was made from another copy of the source -- starting it over." }
+}
+if (($Reconfigure -or $is_other_source) -and (Test-Path $build_dir)) {
     Remove-Item -Recurse -Force $build_dir -Confirm:$false
 }
-#  - cmake prints informational lines (e.g. "Inside Lazuli.cmake") on stderr;
-#    Windows PowerShell 5.1 would treat those as errors under "Stop", so
-#    native tools run under "Continue" and are judged by their exit code
+#  - cmake prints ordinary messages on stderr; Windows PowerShell 5.1 would
+#    treat those as errors under "Stop", so native tools run under "Continue"
+#    and are judged by their exit code
 $ErrorActionPreference = "Continue"
+$stamp_path = Join-Path $build_dir "generated\build_stamp.hpp"
 if (-not (Test-Path (Join-Path $build_dir "Lazuli.sln"))) {
     Write-Host "Configuring CMake..."
+    $skip_tests = if ($Tests) { "OFF" } else { "ON" }
+    # VCPKG_MANIFEST_MODE=OFF: use the libraries already installed in vcpkg,
+    # never the vcpkg.json that belongs to the FUSION2 tools
     $cmake_args = @(
-        $repo_root, "-G", $tools.VSGEN, "-A", "x64", "-B", $build_dir,
+        $source_dir, "-G", $tools.VSGEN, "-A", "x64", "-B", $build_dir,
         "-DCMAKE_TOOLCHAIN_FILE=$($tools.VCPKG)\scripts\buildsystems\vcpkg.cmake",
         "-DVCPKG_TARGET_TRIPLET=$triplet",
+        "-DVCPKG_MANIFEST_MODE=OFF",
         "-DCMAKE_BUILD_TYPE=Release",
-        "-DLAZULI_SKIP_TESTS=ON",
-        "-DPROJ_DB_PATH=$($tools.VCPKG)\installed\$triplet\share\proj\proj.db",
-        "-DLAZULI_OUTPUT_NAME=$exe_name"
+        "-DLAZULI_SKIP_TESTS=$skip_tests",
+        "-DPROJ_DB_PATH=$vcpkg_share\proj\proj.db"
     )
-    if ($Static) {
+    if (-not $Tests) {
+        $cmake_args += "-DLAZULI_BUILD_STAMP_FILE=$stamp_path"
         $bundle_path = Join-Path $build_dir "runtime_bundle.bin"
-        $vcpkg_share_cfg = Join-Path $tools.VCPKG "installed\$triplet\share"
         & powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "pack_runtime_bundle.ps1") `
-            -VcpkgShareDir $vcpkg_share_cfg -OutputFile $bundle_path
+            -VcpkgShareDir $vcpkg_share -OutputFile $bundle_path
         if ($LASTEXITCODE -ne 0) { throw "pack_runtime_bundle.ps1 failed." }
         # xtl is header-only, so one copy serves every triplet. When it is not
         # installed for the static triplet, stage the x64-windows copy in a
-        # private overlay (headers + cmake config only) so no other dynamic
-        # headers leak onto the static include path.
-        if (-not (Test-Path (Join-Path $tools.VCPKG "installed\$triplet\share\xtl"))) {
+        # private folder (headers + cmake config only) so no other headers of
+        # the DLL build reach the static include path.
+        if (-not (Test-Path (Join-Path $vcpkg_share "xtl"))) {
             $dyn_root = Join-Path $tools.VCPKG "installed\x64-windows"
             $xtl_overlay = Join-Path $LocalRoot "xtl_overlay"
             if (-not (Test-Path (Join-Path $dyn_root "share\xtl\xtlConfig.cmake"))) {
@@ -251,135 +198,51 @@ if (-not (Test-Path (Join-Path $build_dir "Lazuli.sln"))) {
     if ($LASTEXITCODE -ne 0) { throw "CMake configure failed -- see the output above." }
 }
 
-#7. stamp the build ID into the generated header shown in the title bar
-#   and printed by --version
-"#pragma once`r`n#define LAZULI_BUILD_ID `"$build_id`"" |
-    Set-Content (Join-Path $repo_root "src\build_stamp.hpp") -Encoding ASCII
+#7. write the build ID into the header shown in the title bar and by --version
+if (-not $Tests) {
+    New-Item -ItemType Directory -Path (Split-Path $stamp_path -Parent) -Force | Out-Null
+    "#pragma once`r`n#define LAZULI_BUILD_ID `"$build_id`"" | Set-Content $stamp_path -Encoding ASCII
+}
 
-#8. compile with MSBuild directly (not "cmake --build"; see build.bat)
+#8. compile with MSBuild directly
+#  - the three process-count settings hold the whole build, not each project,
+#    to $Jobs compilers; nodeReuse:false leaves no MSBuild processes behind
 Write-Host "Compiling..."
-$rsp_path = Join-Path $env:TEMP "lazuli_msbuild_$timestamp.rsp"
-@("/p:Configuration=$Config", "/p:Platform=x64", "/m", "/nologo", "/verbosity:minimal") |
-    Set-Content $rsp_path -Encoding ASCII
-& $tools.MSBUILD (Join-Path $build_dir "Lazuli.sln") "@$rsp_path"
+$msbuild_args = @(
+    (Join-Path $build_dir "$target_name.vcxproj")
+    "/p:Configuration=$Config"
+    "/p:Platform=x64"
+    "/p:UseMultiToolTask=true"
+    "/p:EnforceProcessCountAcrossBuilds=true"
+    "/p:MultiProcMaxCount=$Jobs"
+    "/m:$Jobs"
+    "/nodeReuse:false"
+    "/nologo"
+    "/verbosity:minimal"
+)
+& $tools.MSBUILD @msbuild_args
 $msbuild_exit = $LASTEXITCODE
-Remove-Item $rsp_path -Force -ErrorAction SilentlyContinue
 $ErrorActionPreference = "Stop"
 if ($msbuild_exit -ne 0) { throw "MSBuild failed (exit code $msbuild_exit) -- see the output above." }
+if (-not (Test-Path $exe_path)) { throw "The build did not produce $exe_path." }
 
-#9. put the runtime files Lazuli needs next to the exe
-#  - PROJ database and settings, GDAL data folder
-#  - Visual C++ runtime DLLs, so the folder runs on a machine without the
-#    VC++ redistributable installed (newest numeric version folder only;
-#    the "v14x" alias folders carry no CRT DLLs)
-$release_dir = Join-Path $build_dir "bin\$Config"
-$exe_path = Join-Path $release_dir "$exe_name.exe"
-if (-not (Test-Path $exe_path)) { throw "Build did not produce $exe_path." }
-if (-not $Static) {
-    $vcpkg_share = Join-Path $tools.VCPKG "installed\$triplet\share"
-    Copy-Item (Join-Path $vcpkg_share "proj\proj.db") $release_dir -Force
-    Copy-Item (Join-Path $vcpkg_share "proj\proj.ini") $release_dir -Force
-    Copy-BuildFolder (Join-Path $vcpkg_share "gdal") (Join-Path $release_dir "gdal-data")
-    $redist_version_dir = Get-ChildItem (Join-Path $tools.VSINSTALL "VC\Redist\MSVC") -Directory |
-        Where-Object { $_.Name -match '^\d' } | Sort-Object Name -Descending | Select-Object -First 1
-    $crt_dirs = Get-ChildItem (Join-Path $redist_version_dir.FullName "x64") -Directory -Filter "Microsoft.VC1*.CRT"
-    if (-not $crt_dirs) { throw "No Visual C++ runtime DLLs found under $($redist_version_dir.FullName)\x64." }
-    foreach ($crt_dir in $crt_dirs) {
-        Copy-Item (Join-Path $crt_dir.FullName "*.dll") $release_dir -Force
-    }
-}
-
-#10. confirm the new exe reports this build's ID -- a mismatch means MSBuild
+#9. confirm the new exe reports this build's ID -- a mismatch means MSBuild
 #    reported success without relinking, and the exe on disk is stale
-$expected_version = "Lazuli v$build_id"
-$reported_version = Get-ExeVersion $exe_path
-if ($reported_version -ne $expected_version) {
-    throw "Built exe reports '$reported_version' but expected '$expected_version' -- stale binary."
-}
-Write-Host "Version check OK:  $reported_version"
-
-#10b. a static exe carries proj.db, proj.ini and gdal-data inside itself, so it is
-#    shipped alone. Stage only the exe; the build folder may still hold loose
-#    runtime files from earlier builds, and those must not be copied or zipped.
-if ($Static) {
-    $ship_dir = Join-Path $env:TEMP "lazuli_static_ship_$timestamp"
-    New-Item -ItemType Directory -Path $ship_dir -Force | Out-Null
-    Copy-Item $exe_path $ship_dir -Force
-    $release_dir = $ship_dir
-}
-
-#11. copy the runnable build outside the repository, then into the repo's bin\
-Invoke-WithRetry { Copy-BuildFolder $release_dir $local_bin_dir }
-Invoke-WithRetry { Copy-BuildFolder $release_dir $repo_bin_dir }
-
-#12. move earlier release zips to dist\archive\, then zip the new build
-#    into dist\ (staged in a temp folder so session files are left out)
-foreach ($dir_i in @($repo_dist_dir, $repo_archive_dir)) {
-    if (-not (Test-Path $dir_i)) { New-Item -ItemType Directory -Path $dir_i | Out-Null }
-}
-Get-ChildItem $repo_dist_dir -Filter "*.zip" -File | ForEach-Object {
-    Move-Item $_.FullName (Join-Path $repo_archive_dir $_.Name) -Force
-    Write-Host "Archived previous zip: $($_.Name)"
-}
-$zip_name = "${exe_name}_v${build_id}_$Config.zip"
-$zip_path = Join-Path $repo_dist_dir $zip_name
-$stage_dir = Join-Path $env:TEMP "lazuli_release_stage_$timestamp"
-Copy-BuildFolder $release_dir $stage_dir
-Invoke-WithRetry { Compress-Archive -Path (Join-Path $stage_dir "*") -DestinationPath $zip_path -Force }
-
-#13. check the zip holds every staged file, including the exe
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip_reader = [System.IO.Compression.ZipFile]::OpenRead($zip_path)
-$zipped_names = $zip_reader.Entries | ForEach-Object { $_.FullName -replace '/', '\' }
-$zip_reader.Dispose()
-$staged_names = Get-ChildItem $stage_dir -Recurse -File |
-    ForEach-Object { $_.FullName.Substring($stage_dir.Length + 1) }
-$missing_names = $staged_names | Where-Object { $zipped_names -notcontains $_ }
-if ($missing_names) { throw "Release zip is missing: $($missing_names -join ', ')" }
-if ($zipped_names -notcontains "$exe_name.exe") { throw "Release zip has no $exe_name.exe." }
-Remove-Item $stage_dir -Recurse -Force -ErrorAction SilentlyContinue
-
-#14. report where everything went
-$zip_mb = [math]::Round((Get-Item $zip_path).Length / 1MB, 1)
-Write-Host ""
-Write-Host "BUILD_OK  $reported_version"
-Write-Host "Run (outside repo): $(Join-Path $local_bin_dir "$exe_name.exe")"
-Write-Host "Copy in repo:      $(Join-Path $repo_bin_dir "$exe_name.exe")"
-Write-Host "Release zip:       $zip_path ($zip_mb MB, $($staged_names.Count) files)"
-Write-Host "Log:               $log_path"
-
-#15. publish a GitHub release and keep only the newest $KeepReleases
-if ($Release) {
-    $gh = Get-Command gh -ErrorAction SilentlyContinue
-    if (-not $gh) { throw "The GitHub command-line tool (gh) is not installed or not on PATH." }
-    $release_tag = "v$build_id"
-    $release_notes = "Lazuli $build_id (static single executable). See CHANGELOG.md for changes."
-
-    # A. commit the build stamp and push, so the release points at the source it was built from
-    & git -C $repo_root add src/build_stamp.hpp
-    & git -C $repo_root commit -m "build: stamp release $build_id" -- src/build_stamp.hpp
-    if ($LASTEXITCODE -ne 0) { throw "git commit of the build stamp failed." }
-    & git -C $repo_root pull --rebase
-    if ($LASTEXITCODE -ne 0) { throw "git pull --rebase failed before the push." }
-    & git -C $repo_root push
-    if ($LASTEXITCODE -ne 0) { throw "git push failed." }
-    $release_commit = (& git -C $repo_root rev-parse HEAD)
-
-    # B. create the release and upload the zip
-    & gh release create $release_tag $zip_path --title "Lazuli $build_id" --notes $release_notes --target $release_commit
-    if ($LASTEXITCODE -ne 0) { throw "gh release create failed." }
-
-    # C. list releases newest first and delete those beyond the newest $KeepReleases
-    $release_json = & gh release list --limit 200 --json tagName,createdAt
-    $all_releases = $release_json | ConvertFrom-Json | Sort-Object createdAt -Descending
-    $old_releases = $all_releases | Select-Object -Skip $KeepReleases
-    foreach ($old_i in $old_releases) {
-        Write-Host "Deleting old release $($old_i.tagName)"
-        & gh release delete $old_i.tagName --yes --cleanup-tag
-        if ($LASTEXITCODE -ne 0) { throw "gh release delete failed for $($old_i.tagName)." }
+if (-not $Tests) {
+    $expected_version = "Lazuli v$build_id"
+    $reported_version = Get-ExeVersion $exe_path
+    if ($reported_version -ne $expected_version) {
+        throw "Built exe reports '$reported_version' but expected '$expected_version' -- stale binary."
     }
-    Write-Host "Published release $release_tag; kept the newest $KeepReleases."
+
+    #10. record the result for the script that packages both programs
+    @{ exe_path = $exe_path; version = $build_id; config = $Config; triplet = $triplet } |
+        ConvertTo-Json | Set-Content $result_path -Encoding ASCII
 }
 
+Write-Host ""
+Write-Host "BUILD_OK  $target_name v$build_id"
+Write-Host "Program:           $exe_path"
+Write-Host "Log:               $log_path"
 Stop-Transcript | Out-Null
 $build_lock.Dispose()

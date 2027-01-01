@@ -32,7 +32,8 @@ SET "VS_TMP=%TEMP%\lazuli_vswhere_%RANDOM%_%RANDOM%.txt"
 
 REM --- VCPKG ---
 IF DEFINED LAZULI_VCPKG GOTO vcpkg_env
-SET "_VCPKG=C:\vcpkg"
+SET "_VCPKG=%SystemDrive%\vcpkg"
+IF DEFINED VCPKG_ROOT SET "_VCPKG=%VCPKG_ROOT%"
 GOTO vcpkg_done
 :vcpkg_env
 SET "_VCPKG=%LAZULI_VCPKG%"
