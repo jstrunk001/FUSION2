@@ -141,6 +141,13 @@ namespace lazuli {
 
 			LAZULI_CHECK_ABORT_AND_DEALLOC;
 
+			if (pm.doTopo()) {
+				log.logMessage("Note: terrain products are now computed by FUSION2 topometrics.");
+			}
+			if (pm.doCsmMetrics()) {
+				log.logMessage("Note: canopy surface summary metrics are now computed by FUSION2 canopystats.");
+			}
+
 			for (ProductHandler* handler : HandlerRegistrar::get()) {
 				if (handler->doThisProduct()) {
 					log.setProgress("Preparing " + handler->name());

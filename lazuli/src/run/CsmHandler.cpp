@@ -9,7 +9,6 @@ namespace lazuli {
 	HANDLER_REGISTER_DEFINITION(CsmHandler);
 	void CsmHandler::reset()
 	{
-		_csmMetrics.clear();
 		_csmGenerators.clear();
 		_coverage = TileCoverage();
 		std::lock_guard<std::mutex> lock(_csmCacheMutex);
@@ -36,7 +35,6 @@ namespace lazuli {
 
 		tryRemove(csmDir());
 		tryRemove(csmTempDir());
-		tryRemove(csmMetricDir());
 
 		if (_getter->doCsm()) {
 			_coverage = findTileCoverage(_getter->lasExtents());
@@ -44,11 +42,6 @@ namespace lazuli {
 				_coverage.dataExtents = _getter->tileDataExtents();
 			}
 		}
-
-		if (!_getter->doCsmMetrics()) {
-			return;
-		}
-		_initMetrics();
 	}
 
 	std::shared_ptr<Raster<csm_t>> CsmHandler::_getCachedCsm(size_t lasIdx, const std::filesystem::path& filename) const
@@ -216,39 +209,6 @@ namespace lazuli {
 
 		Extent cropExt = _getter->layout()->extentFromCell(tile); //unbuffered extent
 		const GridWindow& window = _getter->metricWindow();
-		const Alignment& metricAlign = *_getter->metricAlign();
-
-		log.beginVerboseBenchmarkTimer("Calculate canopy metrics");
-
-		// The metric cells of this tile, as a region of the output raster (3E). In a block run,
-		// only those inside the block.
-		Alignment cropAligned = cropAlignment(metricAlign, cropExt, SnapType::near);
-		const int tileXoff = (int)metricAlign.colFromXUnsafe(cropAligned.xFromCell(0)) - window.firstCol;
-		const int tileYoff = (int)metricAlign.rowFromYUnsafe(cropAligned.yFromCell(0)) - window.firstRow;
-		const int regionXoff = std::max(0, tileXoff);
-		const int regionYoff = std::max(0, tileYoff);
-		const int regionXsize = std::max(0, std::min(tileXoff + (int)cropAligned.ncol(), (int)window.align.ncol()) - regionXoff);
-		const int regionYsize = std::max(0, std::min(tileYoff + (int)cropAligned.nrow(), (int)window.align.nrow()) - regionYoff);
-
-		const float nodata_val = std::numeric_limits<float>::lowest();
-
-		for (CSMMetricRaster& metric : _csmMetrics) {
-			Raster<metric_t> tileMetric = aggregate<metric_t, csm_t>(bufferedCsm, cropAlignment(*_getter->metricAlign(), bufferedCsm, SnapType::out), metric.fun);
-
-			// Build tile buffer then write in one RasterIO call instead of per-cell writes
-			std::vector<float> buf((size_t)regionXsize * regionYsize, nodata_val);
-			for (cell_t overCell : CellIterator(tileMetric, cropExt, SnapType::near)) {
-				if (!tileMetric[overCell].has_value()) { continue; }
-				coord_t x = tileMetric.xFromCell(overCell);
-				coord_t y = tileMetric.yFromCell(overCell);
-				int col = (int)metricAlign.colFromXUnsafe(x) - window.firstCol - regionXoff;
-				int row = (int)metricAlign.rowFromYUnsafe(y) - window.firstRow - regionYoff;
-				if (col < 0 || row < 0 || col >= regionXsize || row >= regionYsize) { continue; } // belongs to another block
-				buf[(size_t)row * regionXsize + col] = (float)tileMetric[overCell].value();
-			}
-			metric.raster.writeRegion(regionXoff, regionYoff, regionXsize, regionYsize, buf.data());
-		}
-		log.endVerboseBenchmarkTimer("Calculate canopy metrics");
 
 		log.beginVerboseBenchmarkTimer("Write CSM tiles");
 		if (!window.isWhole) {
@@ -274,11 +234,6 @@ namespace lazuli {
 	{
 		tryRemove(csmTempDir());
 		deleteTempDirIfEmpty();
-
-		for (CSMMetricRaster& metric : _csmMetrics) {
-			metric.raster.close();
-		}
-		_csmMetrics.clear();
 	}
 
 	void CsmHandler::describeInPdf(MetadataPdf& pdf)
@@ -320,33 +275,6 @@ namespace lazuli {
 
 		_getter->csmAlgorithm()->describeInPdf(pdf, _getter);
 		_getter->csmPostProcessAlgorithm()->describeInPdf(pdf, _getter);
-
-		if (!_getter->doCsmMetrics()) {
-			return;
-		}
-		pdf.newPage();
-		pdf.writePageTitle("Canopy Metrics");
-		pdf.writeTextBlockWithWrap("The metrics in the CanopyMetrics directory are "
-			"derived products from the canopy surface model. Each one is calculated by applying a summary statistic to "
-			"the canopy pixels contained in the larger metric pixel.");
-
-		for (auto& metric : _csmMetrics) {
-			pdf.writeSubsectionTitle(getFullFilename("", metric.name, metric.unit).string());
-			std::stringstream desc;
-			desc << metric.pdfDesc << " ";
-			switch (metric.unit) {
-			case OutputUnitLabel::Default:
-				desc << "The units are " << pdf.strToLower(_getter->unitPlural()) << ".";
-				break;
-			case OutputUnitLabel::Percent:
-				desc << "The units are percent.";
-				break;
-			case OutputUnitLabel::Unitless:
-				desc << "This metric is unitless.";
-				break;
-			}
-			pdf.writeTextBlockWithWrap(desc.str());
-		}
 	}
 
 	Raster<csm_t> CsmHandler::getBufferedCsm(cell_t tile) const
@@ -434,36 +362,5 @@ namespace lazuli {
 	std::filesystem::path CsmHandler::csmDir() const
 	{
 		return parentDir() / "CanopySurfaceModel";
-	}
-	std::filesystem::path CsmHandler::csmMetricDir() const
-	{
-		return parentDir() / "CanopyMetrics";
-	}
-
-	void CsmHandler::_initMetrics()
-	{
-		using oul = OutputUnitLabel;
-
-		auto addMetric = [&](CsmMetricFunc fun, const std::string& name,
-			oul unit, const std::string& desc) {
-			_csmMetrics.emplace_back(name, fun, unit, desc);
-			_csmMetrics.back().raster.create(getFullFilename(csmMetricDir(), name, unit), _getter->metricWindow().align);
-		};
-
-		addMetric(&viewMax<metric_t, csm_t>, "MaxCSM", oul::Default,
-			"The maximum value attained in the CSM.");
-		addMetric(&viewMean<metric_t, csm_t>, "MeanCSM", oul::Default,
-			"The mean of the values of the CSM.");
-		addMetric(&viewStdDev<metric_t, csm_t>, "StdDevCSM", oul::Default,
-			"The standard deviation of the values of the CSM.");
-		addMetric(&viewRumple<metric_t, csm_t>, "RumpleCSM", oul::Unitless,
-			"The surface area of the CSM, divided by the area of the ground beneath it. "
-			"A larger value indicates a more complex canopy.");
-	}
-
-	CsmHandler::CSMMetricRaster::CSMMetricRaster(const std::string& name, CsmMetricFunc fun,
-		OutputUnitLabel unit, const std::string& pdfDesc)
-		: name(name), fun(fun), unit(unit), pdfDesc(pdfDesc)
-	{
 	}
 }

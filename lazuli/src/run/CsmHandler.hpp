@@ -45,21 +45,8 @@ namespace lazuli {
 
 		std::filesystem::path csmTempDir() const;
 		std::filesystem::path csmDir() const;
-		std::filesystem::path csmMetricDir() const;
 
 	protected:
-		using CsmMetricFunc = ViewFunc<metric_t, csm_t>;
-		struct CSMMetricRaster {
-			std::string name;
-			CsmMetricFunc fun;
-			OutputUnitLabel unit;
-			TiledMetricRaster raster;
-			std::string pdfDesc;
-
-			CSMMetricRaster(const std::string& name, CsmMetricFunc fun,
-				OutputUnitLabel unit, const std::string& pdfDesc);
-		};
-		std::vector<CSMMetricRaster> _csmMetrics;
 		std::string _csmBaseName = "CanopySurfaceModel";
 
 		ParamGetter* _getter;
@@ -68,8 +55,6 @@ namespace lazuli {
 		// only by the thread reading its file.
 		std::unordered_map<size_t, std::unique_ptr<CsmMaker>> _csmGenerators;
 		std::mutex _csmGeneratorsMutex;
-
-		void _initMetrics();
 
 		TileCoverage _coverage;
 

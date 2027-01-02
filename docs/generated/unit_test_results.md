@@ -11,7 +11,6 @@ LASWriter/LASReader round-trip tests
 ChmSmoothing tests
   all passed
 TableWriter tests
-Warning: input file C:\Users\Jacob\AppData\Local\Temp\fusion_tests_reproj_no_crs.las declares no usable coordinate system, so its coordinates are taken as already in the output CRS
   all passed
 GroundFilter (Kraus & Pfeifer) tests
   ground kept 30625/30625 (under canopy 625/625), canopy misclassified 0/10000
@@ -25,6 +24,7 @@ StageRegistry tests
   all passed
 ArgumentParser tests
   all passed
+Warning: input file C:\Users\Jacob\AppData\Local\Temp\fusion_tests_reproj_no_crs.las declares no usable coordinate system, so its coordinates are taken as already in the output CRS
 Point-count raster (catalog /density) tests
   all passed
 TileCellForPoint tests

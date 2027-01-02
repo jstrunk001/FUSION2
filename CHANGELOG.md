@@ -8,6 +8,9 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+- U14 removal 1: removed Lazuli's duplicate terrain handler (`TopoHandler`)
+  and canopy surface summary bands (`MaxCSM`, `MeanCSM`, `StdDevCSM`,
+  `RumpleCSM` in `CsmHandler`); use FUSION2 `topometrics` and `canopystats`.
 - Fixed remaining open Section 6 items:
   - `gridmetrics` now takes the union of RGB/NIR channels across all readable
     input files in mixed-format folders and records each channel only from
