@@ -30,7 +30,9 @@ struct Flightline {
     bool hasGpsTime{false};
     double startTime{0.0};
     double endTime{0.0};
-    fusion::vector::VertexList centerline; // empty without GPS time
+    // Separate continuous line parts (empty without GPS time, or when every
+    // timed sample is isolated past the gap limits).
+    std::vector<fusion::vector::VertexList> centerlines;
     double lengthMeters{0.0};
     fusion::vector::VertexList outline;    // closed ring around the kept returns
     double areaSquareMeters{0.0};
@@ -42,6 +44,8 @@ class FlightlineCollector {
 public:
     static constexpr uint64_t kKeepEvery = 100;             // one first return in this many is kept
     static constexpr double kSmoothingWindowSeconds = 0.5;  // width of the moving median
+    static constexpr double kMaxTimeGapSeconds = kSmoothingWindowSeconds; // breaks a centerline on sparse time gaps
+    static constexpr double kMaxSpatialGapMeters = 500.0;   // breaks a smoothed centerline on implausible jumps
     static constexpr double kVertexSpacingMeters = 100.0;   // distance between center line vertices
 
     struct Line {

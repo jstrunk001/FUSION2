@@ -138,31 +138,23 @@ bool TileCellForPoint(double x, double y, const TileInfo& tile, const TileGridSp
     return true;
 }
 
-bool ResolveProjectExtent(const std::filesystem::path& inputDir, bool hasExtent, double snapSize,
-                          TileGridSpec& spec, std::string& messageOut,
-                          const fusion::lidar::Reprojection& reprojection) {
-    //1. read every LAS/LAZ header: combined extent, and files overlapping spec
-    int numFiles = 0;
-    int numInExtent = 0;
+bool ResolveProjectExtent(const std::vector<InputFileInfo>& inputFiles, const std::filesystem::path& inputDir,
+                          bool hasExtent, double snapSize, TileGridSpec& spec, std::string& messageOut) {
+    //1. combine header extents and count files overlapping spec
+    size_t numFiles = inputFiles.size();
+    size_t numInExtent = 0;
     double dataMinX = std::numeric_limits<double>::max();
     double dataMinY = std::numeric_limits<double>::max();
     double dataMaxX = std::numeric_limits<double>::lowest();
     double dataMaxY = std::numeric_limits<double>::lowest();
-    //  - inputDir may also be a single LAS/LAZ file
-    for (const auto& path : fusion::lidar::ResolveInputFiles({inputDir.string()})) {
-        fusion::lidar::LASReader reader;
-        std::string openMessage;
-        if (!OpenInputFile(reader, path, reprojection, openMessage)) continue;
-        const auto& h = reader.GetHeader();
-        ++numFiles;
-        dataMinX = (std::min)(dataMinX, h.minX);
-        dataMinY = (std::min)(dataMinY, h.minY);
-        dataMaxX = (std::max)(dataMaxX, h.maxX);
-        dataMaxY = (std::max)(dataMaxY, h.maxY);
-        if (h.maxX >= spec.minX && h.minX <= spec.maxX && h.maxY >= spec.minY && h.minY <= spec.maxY) {
+    for (const auto& f : inputFiles) {
+        dataMinX = (std::min)(dataMinX, f.minX);
+        dataMinY = (std::min)(dataMinY, f.minY);
+        dataMaxX = (std::max)(dataMaxX, f.maxX);
+        dataMaxY = (std::max)(dataMaxY, f.maxY);
+        if (f.maxX >= spec.minX && f.minX <= spec.maxX && f.maxY >= spec.minY && f.minY <= spec.maxY) {
             ++numInExtent;
         }
-        reader.Close();
     }
 
     //2. stop when there is nothing to process
@@ -196,6 +188,15 @@ bool ResolveProjectExtent(const std::filesystem::path& inputDir, bool hasExtent,
         << snapSize << " units: " << spec.minX << "," << spec.minY << "," << spec.maxX << "," << spec.maxY;
     messageOut = msg.str();
     return true;
+}
+
+bool ResolveProjectExtent(const std::filesystem::path& inputDir, bool hasExtent, double snapSize,
+                          TileGridSpec& spec, std::string& messageOut,
+                          const fusion::lidar::Reprojection& reprojection) {
+    // ScanInputFiles reads all headers in parallel in sorted order; inputDir
+    // may also be a single LAS/LAZ file.
+    std::vector<InputFileInfo> files = ScanInputFiles(inputDir, reprojection);
+    return ResolveProjectExtent(files, inputDir, hasExtent, snapSize, spec, messageOut);
 }
 
 bool IsRasterFileExtension(std::string extension) {
@@ -269,7 +270,9 @@ bool BatchPipeline::ExecutePipeline(const std::function<bool(const TileInfo& til
     std::string tableExt = m_options.outputTablePath.extension().string();
 
     //1. group tiles into blocks of neighbours that share input files
-    std::vector<InputFileInfo> inputFiles = ScanInputFiles(m_options.inputPointCloudDir, m_options.reprojection);
+    std::vector<InputFileInfo> inputFiles = m_options.hasInputFiles
+        ? m_options.inputFiles
+        : ScanInputFiles(m_options.inputPointCloudDir, m_options.reprojection, m_options.numThreads);
     std::vector<std::vector<TileInfo>> blocks = GroupTilesIntoBlocks(m_tiles, m_gridSpec, inputFiles);
     std::filesystem::path splitDir = m_options.splitDir.empty() ? (m_options.outputDir / "_tile_points") : m_options.splitDir;
     if (blocks.size() > 1) {

@@ -34,6 +34,17 @@ struct TileGridSpec {
     double originY{0.0};
 };
 
+// Header facts about one input LAS/LAZ file, read once before tiling.
+struct InputFileInfo {
+    std::filesystem::path path;
+    double minX{0.0};
+    double maxX{0.0};
+    double minY{0.0};
+    double maxY{0.0};
+    bool isCOPC{false};
+    uint8_t pointFormat{0};
+};
+
 // One input file a tile reads points from. splitPath is empty when the
 // tile reads the input file itself; otherwise it names a temporary file
 // holding the input file's points that fall in the tile's buffered extent,
@@ -111,6 +122,11 @@ bool ResolveProjectExtent(const std::filesystem::path& inputDir, bool hasExtent,
                           TileGridSpec& spec, std::string& messageOut,
                           const fusion::lidar::Reprojection& reprojection = fusion::lidar::Reprojection());
 
+// Same as ResolveProjectExtent above, reusing headers already read by
+// ScanInputFiles or SurveyPointFiles so files are not opened twice.
+bool ResolveProjectExtent(const std::vector<InputFileInfo>& inputFiles, const std::filesystem::path& inputDir,
+                          bool hasExtent, double snapSize, TileGridSpec& spec, std::string& messageOut);
+
 // File extensions GDAL reads as raster input (the same list a folder of
 // raster tiles is scanned for). The extension is compared without regard
 // to case.
@@ -171,6 +187,12 @@ struct PipelineJobOptions {
     // single-file mode resolves one pointFormat from its merged reader,
     // so every tile's table schema matches and can be concatenated.
     uint8_t pointFormat{0};
+    // Union of spectral channels available across all readable input files,
+    // used so mixed folders (e.g. format-1 + format-8) emit RGB/NIR columns
+    // without injecting fake zeros from files that lack those channels.
+    bool spectralUnionResolved{false};
+    bool anyFileHasRGB{false};
+    bool anyFileHasNIR{false};
     bool enableExp{false};
     bool enableSurfStats{false};
     std::string surfStatsSource{"max"};
@@ -197,6 +219,12 @@ struct PipelineJobOptions {
     // file is shared by several tiles (see ExecutePipeline). Empty means
     // <outputDir>/_tile_points.
     std::filesystem::path splitDir;
+
+    // Pre-scanned input file headers. When hasInputFiles is true,
+    // ExecutePipeline uses inputFiles directly instead of scanning
+    // inputPointCloudDir again.
+    bool hasInputFiles{false};
+    std::vector<InputFileInfo> inputFiles;
 };
 
 class BatchPipeline {

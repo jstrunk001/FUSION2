@@ -327,7 +327,11 @@ const std::vector<StageSpec>& GetStageRegistry() {
             stages.push_back(s);
         }
 
-        // topometrics: DEM raster -> slope/aspect raster.
+        // topometrics: DEM raster -> slope/aspect/terrain metrics raster.
+        // /cellsize is NOT forwarded verbatim because pipelines like
+        // groundfilter,topometrics /cellsize:1 share /cellsize with the
+        // point-to-raster stage; use /topocellsize to request aggregation
+        // to coarser cells, mapped to topometrics's /cellsize here.
         {
             StageSpec s;
             s.name = "topometrics";
@@ -338,10 +342,76 @@ const std::vector<StageSpec>& GetStageRegistry() {
             s.buildArgs = [](const std::filesystem::path& primaryInput,
                               const std::optional<std::filesystem::path>&,
                               const std::filesystem::path& outputPath,
-                              const std::unordered_map<std::string, std::string>&) {
+                              const std::unordered_map<std::string, std::string>& forwardedOptions) {
                 std::vector<std::string> args;
                 args.push_back(primaryInput.string());
                 args.push_back("/output:" + outputPath.string());
+                ForwardOption(args, forwardedOptions, "metrics");
+                ForwardOption(args, forwardedOptions, "angle");
+                ForwardOption(args, forwardedOptions, "tpiradius");
+                if (auto it = forwardedOptions.find("topocellsize"); it != forwardedOptions.end()) {
+                    args.push_back("/cellsize:" + it->second);
+                }
+                return args;
+            };
+            s.resolveOutputPath = IdentityOutputPath;
+            stages.push_back(s);
+        }
+
+        // canopystats: CHM/CSM raster -> cell summary raster (max, mean,
+        // stddev, rumple). On a pipeline raster input, /zmult and /zshift are
+        // forwarded; when chained after an earlier raster-producing stage,
+        // StagePlan strips zmult/zshift so heights are not transformed twice.
+        {
+            StageSpec s;
+            s.name = "canopystats";
+            s.exeName = "canopystats.exe";
+            s.inputKind = ArtifactKind::Raster;
+            s.outputKind = ArtifactKind::Raster;
+            s.outputExt = ".tif";
+            s.buildArgs = [](const std::filesystem::path& primaryInput,
+                              const std::optional<std::filesystem::path>&,
+                              const std::filesystem::path& outputPath,
+                              const std::unordered_map<std::string, std::string>& forwardedOptions) {
+                std::vector<std::string> args;
+                args.push_back(primaryInput.string());
+                args.push_back("/output:" + outputPath.string());
+                ForwardOption(args, forwardedOptions, "cellsize");
+                ForwardOption(args, forwardedOptions, "nodata");
+                ForwardOption(args, forwardedOptions, "zmult");
+                ForwardOption(args, forwardedOptions, "zshift");
+                ForwardOption(args, forwardedOptions, "threads");
+                return args;
+            };
+            s.resolveOutputPath = IdentityOutputPath;
+            stages.push_back(s);
+        }
+
+        // intensityimage: LAS/LAZ -> mean return intensity raster.
+        {
+            StageSpec s;
+            s.name = "intensityimage";
+            s.defaultCellSize = 1.0;
+            s.exeName = "intensityimage.exe";
+            s.inputKind = ArtifactKind::PointCloud;
+            s.outputKind = ArtifactKind::Raster;
+            s.outputExt = ".tif";
+            s.acceptsGround = true;
+            s.buildArgs = [](const std::filesystem::path& primaryInput,
+                              const std::optional<std::filesystem::path>& groundDemPath,
+                              const std::filesystem::path& outputPath,
+                              const std::unordered_map<std::string, std::string>& forwardedOptions) {
+                std::vector<std::string> args;
+                args.push_back(primaryInput.string());
+                args.push_back("/output:" + outputPath.string());
+                if (groundDemPath) args.push_back("/ground:" + groundDemPath->string());
+                else ForwardOption(args, forwardedOptions, "ground");
+                ForwardOption(args, forwardedOptions, "cellsize");
+                ForwardOption(args, forwardedOptions, "gridorigin");
+                ForwardOption(args, forwardedOptions, "minht");
+                ForwardOption(args, forwardedOptions, "class");
+                ForwardOption(args, forwardedOptions, "return");
+                ForwardZOptionsWithGround(args, forwardedOptions, groundDemPath.has_value());
                 return args;
             };
             s.resolveOutputPath = IdentityOutputPath;
@@ -406,7 +476,8 @@ bool ValidateStageChain(const std::vector<std::string>& stageNames, std::string&
         const StageSpec* spec = fusion::batch::FindStage(name);
         if (!spec) {
             errorOut = "Unknown stage \"" + name + "\". Valid stages: gridmetrics, densitymetrics, canopymodel, "
-                       "groundfilter, returndensity, filterdata, thindata, canopymaxima, topometrics, treeseg.";
+                       "groundfilter, returndensity, filterdata, thindata, canopymaxima, topometrics, treeseg, "
+                       "canopystats, intensityimage.";
             return false;
         }
         stages.push_back(spec);
@@ -417,7 +488,7 @@ bool ValidateStageChain(const std::vector<std::string>& stageNames, std::string&
         for (const auto* stage : stages) {
             if (stage->inputKind != ArtifactKind::Raster) {
                 errorOut = "The input is a raster, so every stage must read a raster (canopymaxima, topometrics, "
-                           "or treeseg) -- \"" + stage->name + "\" expects a point cloud.";
+                           "treeseg, or canopystats) -- \"" + stage->name + "\" expects a point cloud.";
                 return false;
             }
         }
@@ -426,7 +497,7 @@ bool ValidateStageChain(const std::vector<std::string>& stageNames, std::string&
 
     if (stages.front()->inputKind != ArtifactKind::PointCloud) {
         errorOut = "The first pipeline stage must consume a point cloud (gridmetrics, densitymetrics, canopymodel, "
-                   "groundfilter, returndensity, filterdata, or thindata) -- \"" + stages.front()->name +
+                   "groundfilter, returndensity, filterdata, thindata, or intensityimage) -- \"" + stages.front()->name +
                    "\" expects a raster as input, and no raster exists yet at the start of a tile.";
         return false;
     }

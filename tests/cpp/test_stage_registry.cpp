@@ -34,10 +34,10 @@ int RunStageRegistryTests() {
     int failures = 0;
     std::cout << "StageRegistry tests\n";
 
-    //1. the registry holds 10 stages, each with a unique name that
+    //1. the registry holds 12 stages, each with a unique name that
     //   FindStage can look up
     const auto& stages = fusion::batch::GetStageRegistry();
-    CHECK(stages.size() == 10, failures);
+    CHECK(stages.size() == 12, failures);
     std::set<std::string> names;
     for (const auto& s : stages) {
         names.insert(s.name);
@@ -113,6 +113,9 @@ int RunStageRegistryTests() {
     //  - a raster input accepts only raster-reading stages
     CHECK(fusion::batch::ValidateStageChain({"canopymaxima", "treeseg"}, chainError, true), failures);
     CHECK(fusion::batch::ValidateStageChain({"topometrics"}, chainError, true), failures);
+    CHECK(fusion::batch::ValidateStageChain({"canopystats"}, chainError, true), failures);
+    CHECK(fusion::batch::ValidateStageChain({"intensityimage"}, chainError, false), failures);
+    CHECK(!fusion::batch::ValidateStageChain({"intensityimage"}, chainError, true), failures);
     CHECK(!fusion::batch::ValidateStageChain({"canopymodel", "canopymaxima"}, chainError, true), failures);
     CHECK(!fusion::batch::ValidateStageChain({"gridmetrics"}, chainError, true), failures);
 
@@ -164,7 +167,7 @@ int RunStageRegistryTests() {
         // Stages accepting /ground forward user /zmult_ground and /zshift_ground
         // when no pipeline groundfilter DEM is supplied, and invert the DEM's
         // transform when fed a pipeline groundfilter DEM.
-        for (const char* groundStageName : {"canopymodel", "gridmetrics", "densitymetrics"}) {
+        for (const char* groundStageName : {"canopymodel", "gridmetrics", "densitymetrics", "intensityimage"}) {
             const auto* spec = fusion::batch::FindStage(groundStageName);
             CHECK(spec != nullptr, failures);
             if (spec) {
@@ -185,13 +188,13 @@ int RunStageRegistryTests() {
         }
     }
 
-    //9. /gridorigin forwarding: all 5 point-to-raster stages forward it;
+    //9. /gridorigin forwarding: all 6 point-to-raster stages forward it;
     //   point-to-point and raster-input stages do not
     {
         std::unordered_map<std::string, std::string> originOpts = {
             {"gridorigin", "12.5,37.25"}
         };
-        for (const char* name : {"gridmetrics", "densitymetrics", "canopymodel", "groundfilter", "returndensity"}) {
+        for (const char* name : {"gridmetrics", "densitymetrics", "canopymodel", "groundfilter", "returndensity", "intensityimage"}) {
             const auto* spec = fusion::batch::FindStage(name);
             CHECK(spec != nullptr, failures);
             if (spec) {
@@ -199,13 +202,73 @@ int RunStageRegistryTests() {
                 CHECK(HasArg(argsWithOrigin, "/gridorigin:12.5,37.25"), failures);
             }
         }
-        for (const char* name : {"filterdata", "thindata", "canopymaxima", "topometrics", "treeseg"}) {
+        for (const char* name : {"filterdata", "thindata", "canopymaxima", "topometrics", "treeseg", "canopystats"}) {
             const auto* spec = fusion::batch::FindStage(name);
             CHECK(spec != nullptr, failures);
             if (spec) {
                 auto argsWithOrigin = spec->buildArgs(input, std::nullopt, outputPath, originOpts);
                 CHECK(!HasArgStartingWith(argsWithOrigin, "/gridorigin"), failures);
             }
+        }
+    }
+
+    //10. canopystats, intensityimage, and topometrics option forwarding
+    {
+        const auto* cs = fusion::batch::FindStage("canopystats");
+        CHECK(cs != nullptr, failures);
+        if (cs) {
+            CHECK(cs->inputKind == fusion::batch::ArtifactKind::Raster, failures);
+            CHECK(cs->outputKind == fusion::batch::ArtifactKind::Raster, failures);
+            CHECK(cs->defaultCellSize == 0.0, failures);
+            auto csArgs = cs->buildArgs(input, std::nullopt, outputPath, {
+                {"cellsize", "10"}, {"nodata", "-9999"}, {"zmult", "0.3048"},
+                {"zshift", "1.0"}, {"threads", "8"}
+            });
+            CHECK(HasArg(csArgs, "/output:" + outputPath.string()), failures);
+            CHECK(HasArg(csArgs, "/cellsize:10"), failures);
+            CHECK(HasArg(csArgs, "/nodata:-9999"), failures);
+            CHECK(HasArg(csArgs, "/zmult:0.3048"), failures);
+            CHECK(HasArg(csArgs, "/zshift:1.0"), failures);
+            CHECK(HasArg(csArgs, "/threads:8"), failures);
+        }
+
+        const auto* ii = fusion::batch::FindStage("intensityimage");
+        CHECK(ii != nullptr, failures);
+        if (ii) {
+            CHECK(ii->inputKind == fusion::batch::ArtifactKind::PointCloud, failures);
+            CHECK(ii->outputKind == fusion::batch::ArtifactKind::Raster, failures);
+            CHECK(ii->acceptsGround, failures);
+            CHECK(ii->defaultCellSize == 1.0, failures);
+            auto iiArgs = ii->buildArgs(input, dem, outputPath, {
+                {"cellsize", "2"}, {"gridorigin", "0,0"}, {"minht", "2"},
+                {"class", "1,2"}, {"return", "first"}, {"ground", "ignored.tif"}
+            });
+            CHECK(HasArg(iiArgs, "/ground:" + dem.string()), failures);
+            CHECK(!HasArg(iiArgs, "/ground:ignored.tif"), failures);
+            CHECK(HasArg(iiArgs, "/cellsize:2"), failures);
+            CHECK(HasArg(iiArgs, "/gridorigin:0,0"), failures);
+            CHECK(HasArg(iiArgs, "/minht:2"), failures);
+            CHECK(HasArg(iiArgs, "/class:1,2"), failures);
+            CHECK(HasArg(iiArgs, "/return:first"), failures);
+        }
+
+        const auto* tm = fusion::batch::FindStage("topometrics");
+        CHECK(tm != nullptr, failures);
+        if (tm) {
+            auto tmArgs = tm->buildArgs(input, std::nullopt, outputPath, {
+                {"metrics", "slope,tpi"}, {"angle", "radians"},
+                {"tpiradius", "100,500"}, {"cellsize", "1"}
+            });
+            CHECK(HasArg(tmArgs, "/metrics:slope,tpi"), failures);
+            CHECK(HasArg(tmArgs, "/angle:radians"), failures);
+            CHECK(HasArg(tmArgs, "/tpiradius:100,500"), failures);
+            // plain /cellsize must NOT be forwarded into topometrics
+            CHECK(!HasArgStartingWith(tmArgs, "/cellsize:"), failures);
+
+            auto tmAggArgs = tm->buildArgs(input, std::nullopt, outputPath, {
+                {"cellsize", "1"}, {"topocellsize", "10"}
+            });
+            CHECK(HasArg(tmAggArgs, "/cellsize:10"), failures);
         }
     }
 

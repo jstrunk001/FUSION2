@@ -61,13 +61,13 @@ struct StageSpec {
         const std::filesystem::path& outputPath)> resolveOutputPath;
 };
 
-// The 10 stages pipeline.exe can dispatch to: gridmetrics, canopymodel,
+// The 12 stages pipeline.exe can dispatch to: gridmetrics, canopymodel,
 // groundfilter, returndensity, filterdata, thindata, canopymaxima,
-// topometrics, treeseg, densitymetrics.
+// topometrics, treeseg, densitymetrics, canopystats, intensityimage.
 const std::vector<StageSpec>& GetStageRegistry();
 
 // Looks up a stage by name (case-sensitive, matching /pipeline:/tool: values
-// exactly); returns nullptr if name isn't one of the 10 registered stages.
+// exactly); returns nullptr if name isn't one of the 12 registered stages.
 const StageSpec* FindStage(const std::string& name);
 
 // Validates a requested pipeline stage list: every name must be a

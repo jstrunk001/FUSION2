@@ -58,15 +58,26 @@ RunPlan PlanStages(const std::vector<std::string>& stageNames,
         stage.source = stage.spec->inputKind == ArtifactKind::PointCloud ? latestPoints : latestRaster;
         if (stage.spec->acceptsGround) stage.groundSource = groundStage;
 
+        // Avoid double-applying zmult/zshift when a raster-reading stage like
+        // canopystats consumes a raster written by an earlier pipeline stage.
+        if (stage.spec->inputKind == ArtifactKind::Raster && stage.source != kClipStage) {
+            stage.options.erase("zmult");
+            stage.options.erase("zshift");
+        }
+
         // 2. which options it is given
         //  - its own argument builder is asked, so an option added to a stage
         //    is always part of the stage's settings
         std::optional<std::filesystem::path> groundPath;
         if (!stage.groundSource.empty()) groundPath = "ground";
-        for (const auto& argument : stage.spec->buildArgs("input", groundPath, "output", options)) {
+        for (const auto& argument : stage.spec->buildArgs("input", groundPath, "output", stage.options)) {
             std::string optionName = ArgumentName(argument);
-            auto option = options.find(optionName);
-            if (option == options.end()) continue;
+            if (optionName == "cellsize" && stage.name == "topometrics" && stage.options.count("topocellsize") > 0) {
+                optionName = "topocellsize";
+            }
+            auto option = stage.options.find(optionName);
+            if (option == stage.options.end()) continue;
+            if (optionName == "threads") continue; // performance only; does not change stage outputs
             if (optionName == "ground") {
                 if (groundPath) continue;
                 stage.usesGroundOption = true;

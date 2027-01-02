@@ -1,6 +1,7 @@
 // Tests for the height rounding used by gridmetrics' ht_* metrics, and for
 // BilinearSampler, the fast ground lookup that must return exactly what
 // GDALRaster::GetElevation() returns.
+#include "fusion/crs/LasCrs.h"
 #include "fusion/metrics/HeightRounding.h"
 #include "fusion/metrics/PointCloudStats.h"
 #include "fusion/raster/GDALRaster.h"
@@ -56,6 +57,44 @@ int RunHeightRoundingTests() {
         CHECK(!rounding.isEnabled, failures);
 
         CHECK(!fusion::metrics::ResolveHeightRounding(false, "cm", kWktMeters, rounding, errorMessage), failures);
+    }
+
+    // 1b. GeoKey VLR 34735 headers resolve through CrsFromLasHeader to the same
+    //     HeightRounding units as WKT headers (meters and US survey feet)
+    {
+        auto makeGeoKeyHeader = [](uint16_t projectedEpsg) {
+            fusion::lidar::LASHeaderInfo h;
+            fusion::lidar::LASHeaderInfo::RawVLR vlr;
+            vlr.recordID = 34735;
+            // KeyDirectory header (4 uint16) + GTModelTypeGeoKey(1024)=1 + ProjectedCSTypeGeoKey(3072)=epsg
+            const uint16_t words[] = {
+                1, 1, 0, 2,
+                1024, 0, 1, 1,
+                3072, 0, 1, projectedEpsg
+            };
+            vlr.data.resize(sizeof(words));
+            for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+                vlr.data[2 * i] = static_cast<uint8_t>(words[i] & 0xFF);
+                vlr.data[2 * i + 1] = static_cast<uint8_t>((words[i] >> 8) & 0xFF);
+            }
+            h.geoKeyVLRs.push_back(std::move(vlr));
+            return h;
+        };
+
+        std::string problem, errorMessage;
+        fusion::metrics::HeightRounding rounding;
+        auto metersHeader = makeGeoKeyHeader(26910);
+        auto metersCrs = fusion::crs::CrsFromLasHeader(metersHeader, problem);
+        CHECK(!metersCrs.IsEmpty(), failures);
+        CHECK(fusion::metrics::ResolveHeightRounding(false, "", metersCrs.WKT(), rounding, errorMessage), failures);
+        CHECK(rounding.isEnabled && rounding.units == "m" && rounding.multiplier == 50, failures);
+
+        auto feetHeader = makeGeoKeyHeader(2286);
+        auto feetCrs = fusion::crs::CrsFromLasHeader(feetHeader, problem);
+        CHECK(!feetCrs.IsEmpty(), failures);
+        CHECK(fusion::metrics::ResolveHeightRounding(false, "", feetCrs.WKT(), rounding, errorMessage), failures);
+        CHECK(rounding.isEnabled && rounding.units == "ft" && rounding.multiplier == 16, failures);
+        CHECK(fusion::crs::OutputWktFromLasHeader(feetHeader) == feetCrs.WKT(), failures);
     }
 
     // 2. Round(): the middle of the step, at most half a step away, and never

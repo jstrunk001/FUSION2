@@ -43,6 +43,11 @@ public:
     const LASHeaderInfo& GetHeader() const { return m_header; }
     uint64_t GetPointCount() const { return m_header.pointCount; }
 
+    // Point format of every readable input file, in read order, and the
+    // point format of the file that returned the most recent point.
+    const std::vector<uint8_t>& GetPointFormats() const { return m_pointFormats; }
+    uint8_t GetCurrentPointFormat() const { return m_currentReader.GetHeader().pointFormat; }
+
     bool ReadNextPoint(PointRecord& pt);
     void Rewind();
 
@@ -58,6 +63,7 @@ private:
     bool OpenNextReadableFile();
 
     std::vector<std::filesystem::path> m_files;
+    std::vector<uint8_t> m_pointFormats;
     size_t m_currentFileIndex{0};
     LASReader m_currentReader;
     LASHeaderInfo m_header;
