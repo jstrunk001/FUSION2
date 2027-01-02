@@ -36,6 +36,7 @@
 #include <functional>
 #include <optional>
 #include <filesystem>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -75,7 +76,8 @@ static std::vector<std::string> SplitCommaList(const std::string& str) {
 static const std::vector<std::string> kForwardableOptions = {
     "cellsize", "minht", "heightcut", "outlier", "class", "strata", "intstrata",
     "ground", "window-a", "window-b", "smooth", "minz", "maxz", "return",
-    "zmult", "zshift", "zmult_ground", "zshift_ground", "zunits", "dtmcrs"
+    "zmult", "zshift", "zmult_ground", "zshift_ground", "zunits", "dtmcrs",
+    "metrics", "angle", "tpiradius", "topocellsize", "nodata", "threads"
 };
 static const std::vector<std::string> kForwardableFlags = {
     "first", "nointensity", "slope", "zexact", "noautoz"
@@ -367,33 +369,69 @@ static fusion::crs::CoordRef KeepRecordedCrs(const fusion::crs::CoordRef& chosen
     return isSame ? recorded : chosen;
 }
 
-// Opens every input point file once to learn whether it can be read, its
-// point count and its coordinate system, chooses the run's coordinate system
-// by the rules gridmetrics uses, and then finds each file's extent in it.
-// Returns false, with error set, when the inputs cannot be brought together.
+// Opens every input point file once in parallel to learn whether it can be
+// read, its point count, its COPC flag, and its coordinate system, chooses the
+// run's coordinate system by the rules gridmetrics uses, and then finds each
+// file's extent in it. Populates scannedFiles in sorted order so callers can
+// reuse those headers in ResolveProjectExtent and BatchPipeline without
+// re-opening every file. Returns false, with error set, when the inputs cannot
+// be brought together.
 static bool SurveyPointFiles(const std::filesystem::path& inputPath, const fusion::cli::CrsOptions& crsOptions,
-                             const std::string& recordedWkt, std::vector<InputFileFacts>& files,
+                             const std::string& recordedWkt, int numThreads,
+                             std::vector<InputFileFacts>& files,
+                             std::vector<fusion::batch::InputFileInfo>& scannedFiles,
                              PointCrsPlan& crsPlan, std::string& error) {
-    // 1. open every file
-    std::vector<fusion::crs::CoordRef> declaredCrs;
-    for (const auto& path : fusion::lidar::ResolveInputFiles({inputPath.string()})) {
-        InputFileFacts facts = fusion::batch::DescribeInputFile(path);
-        fusion::lidar::LASReader reader;
-        if (reader.Open(path)) {
-            const auto& header = reader.GetHeader();
-            facts.isReadable = true;
-            facts.pointCount = header.pointCount;
-            facts.minX = header.minX;
-            facts.minY = header.minY;
-            facts.maxX = header.maxX;
-            facts.maxY = header.maxY;
-            std::string problem;
-            declaredCrs.push_back(fusion::crs::CrsFromLasHeader(header, problem));
-        } else {
-            facts.message = "could not be opened as a LAS or LAZ file";
-            std::cerr << "Warning: " << facts.path.u8string() << " " << facts.message << "; its points are missing from the results.\n";
+    // 1. open every file in parallel
+    std::vector<std::filesystem::path> paths = fusion::lidar::ResolveInputFiles({inputPath.string()});
+    files.resize(paths.size());
+    std::vector<fusion::crs::CoordRef> declaredPerFile(paths.size());
+    std::vector<char> isCopcPerFile(paths.size(), 0);
+    std::vector<uint8_t> pointFormatPerFile(paths.size(), 0);
+
+    int workerCount = (std::max)(1, (std::min)((std::max)(1, numThreads), static_cast<int>(paths.size())));
+    std::atomic<size_t> nextIndex{0};
+    auto openWorker = [&]() {
+        while (true) {
+            size_t i = nextIndex.fetch_add(1);
+            if (i >= paths.size()) break;
+            InputFileFacts facts = fusion::batch::DescribeInputFile(paths[i]);
+            fusion::lidar::LASReader reader;
+            if (reader.Open(paths[i])) {
+                const auto& header = reader.GetHeader();
+                facts.isReadable = true;
+                facts.pointCount = header.pointCount;
+                facts.minX = header.minX;
+                facts.minY = header.minY;
+                facts.maxX = header.maxX;
+                facts.maxY = header.maxY;
+                isCopcPerFile[i] = reader.IsCOPC() ? 1 : 0;
+                pointFormatPerFile[i] = header.pointFormat;
+                std::string problem;
+                declaredPerFile[i] = fusion::crs::CrsFromLasHeader(header, problem);
+                reader.Close();
+            } else {
+                facts.message = "could not be opened as a LAS or LAZ file";
+            }
+            files[i] = std::move(facts);
         }
-        files.push_back(facts);
+    };
+    if (workerCount == 1) {
+        openWorker();
+    } else {
+        std::vector<std::thread> workers;
+        workers.reserve(static_cast<size_t>(workerCount));
+        for (int w = 0; w < workerCount; ++w) workers.emplace_back(openWorker);
+        for (auto& worker : workers) worker.join();
+    }
+
+    std::vector<fusion::crs::CoordRef> declaredCrs;
+    for (size_t i = 0; i < files.size(); ++i) {
+        if (files[i].isReadable) {
+            declaredCrs.push_back(declaredPerFile[i]);
+        } else {
+            std::cerr << "Warning: " << files[i].path.u8string() << " " << files[i].message
+                      << "; its points are missing from the results.\n";
+        }
     }
 
     // 2. choose the coordinate system
@@ -404,26 +442,66 @@ static bool SurveyPointFiles(const std::filesystem::path& inputPath, const fusio
     }
     if (!survey.summary.empty()) std::cerr << "Warning: " << survey.summary << "\n";
     crsPlan.outputCrs = KeepRecordedCrs(survey.targetCrs, recordedWkt);
-    if (!crsOptions.HasOutCrs() && !survey.isConversionNeeded) return true;
-    crsPlan.reprojection = crsOptions.ToReprojection(crsPlan.outputCrs);
-    std::cout << "[Pipeline] Output coordinate system: " << crsPlan.outputCrs.Name() << " (" << crsPlan.outputCrs.Codes()
-              << "); points are converted to it as they are read.\n";
+    bool needsReprojection = crsOptions.HasOutCrs() || survey.isConversionNeeded;
+    if (needsReprojection) {
+        crsPlan.reprojection = crsOptions.ToReprojection(crsPlan.outputCrs);
+        std::cout << "[Pipeline] Output coordinate system: " << crsPlan.outputCrs.Name() << " (" << crsPlan.outputCrs.Codes()
+                  << "); points are converted to it as they are read.\n";
 
-    // 3. the extents in that system
-    for (auto& facts : files) {
-        if (!facts.isReadable) continue;
-        fusion::lidar::LASReader reader;
-        std::string message;
-        if (!fusion::batch::OpenInputFile(reader, facts.path, crsPlan.reprojection, message)) {
-            error = facts.path.u8string() + ": " + message;
-            return false;
+        // 3. the extents in that system, read in parallel
+        std::vector<std::string> reprojErrors(files.size());
+        std::atomic<size_t> nextReproj{0};
+        auto reprojWorker = [&]() {
+            while (true) {
+                size_t i = nextReproj.fetch_add(1);
+                if (i >= files.size()) break;
+                InputFileFacts& facts = files[i];
+                if (!facts.isReadable) continue;
+                fusion::lidar::LASReader reader;
+                std::string message;
+                if (!fusion::batch::OpenInputFile(reader, facts.path, crsPlan.reprojection, message)) {
+                    reprojErrors[i] = facts.path.u8string() + ": " + message;
+                    continue;
+                }
+                const auto& header = reader.GetHeader();
+                facts.isConverted = header.isReprojected;
+                facts.minX = header.minX;
+                facts.minY = header.minY;
+                facts.maxX = header.maxX;
+                facts.maxY = header.maxY;
+                reader.Close();
+            }
+        };
+        if (workerCount == 1) {
+            reprojWorker();
+        } else {
+            std::vector<std::thread> workers;
+            workers.reserve(static_cast<size_t>(workerCount));
+            for (int w = 0; w < workerCount; ++w) workers.emplace_back(reprojWorker);
+            for (auto& worker : workers) worker.join();
         }
-        const auto& header = reader.GetHeader();
-        facts.isConverted = header.isReprojected;
-        facts.minX = header.minX;
-        facts.minY = header.minY;
-        facts.maxX = header.maxX;
-        facts.maxY = header.maxY;
+        for (const auto& err : reprojErrors) {
+            if (!err.empty()) {
+                error = err;
+                return false;
+            }
+        }
+    }
+
+    // 4. build reusable InputFileInfo records in sorted order
+    scannedFiles.clear();
+    scannedFiles.reserve(files.size());
+    for (size_t i = 0; i < files.size(); ++i) {
+        if (!files[i].isReadable) continue;
+        fusion::batch::InputFileInfo info;
+        info.path = files[i].path;
+        info.minX = files[i].minX;
+        info.maxX = files[i].maxX;
+        info.minY = files[i].minY;
+        info.maxY = files[i].maxY;
+        info.isCOPC = isCopcPerFile[i] != 0;
+        info.pointFormat = pointFormatPerFile[i];
+        scannedFiles.push_back(std::move(info));
     }
     return true;
 }
@@ -544,7 +622,7 @@ static int RunPipeline(int argc, char* argv[]) {
 
     // Options forwarded verbatim into whichever stage understands them.
     for (const auto& name : kForwardableOptions) {
-        if (name != "dtmcrs") parser.AddOption(name, "Forwarded to whichever stage(s) accept it");
+        if (name != "dtmcrs" && name != "threads") parser.AddOption(name, "Forwarded to whichever stage(s) accept it");
     }
     for (const auto& name : kForwardableFlags) {
         if (name != "noautoz") parser.AddFlag(name, "Forwarded to whichever stage(s) accept it");
@@ -737,10 +815,12 @@ static int RunPipeline(int argc, char* argv[]) {
 
     // 4. Look at every input file and settle the coordinate system.
     std::vector<InputFileFacts> inputFiles;
+    std::vector<fusion::batch::InputFileInfo> scannedInputFiles;
     PointCrsPlan crsPlan;
     bool isSurveyOk = isRasterInput
         ? SurveyRasterFiles(inputPath, crsOptions, inputFiles, crsPlan, error)
-        : SurveyPointFiles(inputPath, crsOptions, isFullRebuild ? std::string() : recordedRun.crsWkt, inputFiles, crsPlan, error);
+        : SurveyPointFiles(inputPath, crsOptions, isFullRebuild ? std::string() : recordedRun.crsWkt,
+                           numThreads, inputFiles, scannedInputFiles, crsPlan, error);
     if (!isSurveyOk) {
         std::cerr << "Error: " << error << "\n";
         return kExitCouldNotRun;
@@ -781,7 +861,7 @@ static int RunPipeline(int argc, char* argv[]) {
             std::cerr << "Error: " << extentMessage << "\n";
             return kExitCouldNotRun;
         }
-    } else if (!fusion::batch::ResolveProjectExtent(inputPath, hasExtent, extentSnap, gridSpec, extentMessage, crsPlan.reprojection)) {
+    } else if (!fusion::batch::ResolveProjectExtent(scannedInputFiles, inputPath, hasExtent, extentSnap, gridSpec, extentMessage)) {
         std::cerr << "Error: " << extentMessage << "\n";
         return kExitCouldNotRun;
     }
@@ -789,13 +869,15 @@ static int RunPipeline(int argc, char* argv[]) {
     if (gridSpec.hasFixedTiles) fusion::batch::TileGridManager::SnapToFixedTiles(gridSpec);
 
     fusion::batch::PipelineJobOptions jobOpts;
-    // a raster input holds no point files to split, so the scan finds none
+    // a raster input holds no point files to split, so scannedInputFiles is empty
     jobOpts.inputPointCloudDir = isRasterInput ? rasterInputPath : inputPath;
     jobOpts.reprojection = crsPlan.reprojection;
     jobOpts.outputDir = outputDir;
     jobOpts.numThreads = numThreads;
     jobOpts.generateVRT = false;
     jobOpts.splitDir = processingDir / "_tile_points";
+    jobOpts.hasInputFiles = true;
+    jobOpts.inputFiles = scannedInputFiles;
     fusion::batch::BatchPipeline batch(gridSpec, jobOpts);
     const std::vector<fusion::batch::TileInfo> tiles = batch.GetTiles();
     std::vector<std::string> inputKeys = fusion::batch::BuildInputKeys(tiles, gridSpec, inputFiles);

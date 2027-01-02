@@ -14,6 +14,9 @@ Options:
   /retryfailed	Process only tiles with a recorded failed stage
   /rebuild	Ignore recorded state and redo every tile/stage
   /plan	Write the tile list and run description to the processing folder, say what is left to do, and exit without processing
+  /topocellsize:<value>	Forwarded to whichever stage(s) accept it (default: )
+  /tpiradius:<value>	Forwarded to whichever stage(s) accept it (default: )
+  /angle:<value>	Forwarded to whichever stage(s) accept it (default: )
   /zshift_ground:<value>	Forwarded to whichever stage(s) accept it (default: )
   /zmult_ground:<value>	Forwarded to whichever stage(s) accept it (default: )
   /processingdir:<value>	Interim-product/state subfolder (default: <output>/_processing) (default: )
@@ -31,7 +34,9 @@ Options:
   /tiles:<value>	Comma-separated tile names to process (default: all) (default: )
   /input:<value>	Input directory of LAS/LAZ files, or a single LAS/LAZ file (default: )
   /class:<value>	Forwarded to whichever stage(s) accept it (default: )
+  /metrics:<value>	Forwarded to whichever stage(s) accept it (default: )
   /threads:<value>	Number of parallel worker threads (parallel child processes) (default: 4)
+  /nodata:<value>	Forwarded to whichever stage(s) accept it (default: )
   /incrs:<value>	Coordinate system to assume for every input file (point clouds and rasters) instead of the one each file declares (same forms as /outcrs). Also gives one to files that declare none (default: )
   /minht:<value>	Forwarded to whichever stage(s) accept it (default: )
   /tool:<value>	Shorthand for a single-stage /pipeline:<name> (default: )

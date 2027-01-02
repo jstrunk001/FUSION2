@@ -92,6 +92,38 @@ int RunStagePlanTests() {
     std::string error;
     CHECK(!ValidateStageChain({"filterdata", "canopymodel", "filterdata"}, error), failures);
 
+    //8. canopystats strips zmult/zshift when chained after a raster-producing
+    //   stage, keeps them on a raster input, and ignores threads in settings_key
+    {
+        auto zOpts = options;
+        zOpts["zmult"] = "0.3048";
+        zOpts["threads"] = "4";
+        RunPlan chained = PlanStages({"canopymodel", "canopystats"}, zOpts, clip, "");
+        CHECK(chained.Find("canopystats")->options.count("zmult") == 0, failures);
+        RunPlan rasterStart = PlanStages({"canopystats"}, zOpts, clip, "");
+        CHECK(rasterStart.Find("canopystats")->options.count("zmult") == 1, failures);
+        auto zOpts8 = zOpts;
+        zOpts8["threads"] = "8";
+        RunPlan rasterStart8 = PlanStages({"canopystats"}, zOpts8, clip, "");
+        CHECK(rasterStart.KeyOf("canopystats") == rasterStart8.KeyOf("canopystats"), failures);
+    }
+
+    //9. topometrics tracks metrics, angle, tpiradius, and topocellsize
+    {
+        auto topoBase = options;
+        topoBase["metrics"] = "slope,aspect";
+        RunPlan pBase = PlanStages({"topometrics"}, topoBase, clip, "");
+        auto topoTpi = topoBase;
+        topoTpi["metrics"] = "slope,tpi";
+        CHECK(PlanStages({"topometrics"}, topoTpi, clip, "").KeyOf("topometrics") != pBase.KeyOf("topometrics"), failures);
+        auto topoCell = topoBase;
+        topoCell["topocellsize"] = "10";
+        CHECK(PlanStages({"topometrics"}, topoCell, clip, "").KeyOf("topometrics") != pBase.KeyOf("topometrics"), failures);
+        auto topoPlainCell = topoBase;
+        topoPlainCell["cellsize"] = "1";
+        CHECK(PlanStages({"topometrics"}, topoPlainCell, clip, "").KeyOf("topometrics") == pBase.KeyOf("topometrics"), failures);
+    }
+
     std::cout << (failures == 0 ? "  all passed\n" : ("  " + std::to_string(failures) + " failure(s)\n"));
     return failures;
 }

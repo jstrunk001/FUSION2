@@ -5,6 +5,7 @@
 #include "fusion/acquisition/OutputGrid.h"
 #include "fusion/acquisition/PointFileRun.h"
 #include "fusion/cli/ArgumentParser.h"
+#include "fusion/cli/GridOriginOptions.h"
 #include "fusion/cli/LengthOption.h"
 #include "fusion/cli/ZTransform.h"
 
@@ -33,17 +34,20 @@ int Run(int argc, char* argv[]) {
     fusion::cli::ZTransform::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterGroundOptions(parser);
     RunOptions::Register(parser);
+    fusion::cli::GridOriginOptions::RegisterOptions(parser, false);
     RegisterMaxMemory(parser);
     if (!parser.Parse(argc, argv)) {
         return kExitGood;
     }
     RunOptions options;
+    fusion::cli::GridOriginOptions gridOrigin;
     fusion::cli::LengthOption cell;
     const bool hasCutoff = parser.WasExplicit("minht");
     double cutoff = 0.0;
     double maxMemoryGB = 0.0;
     std::string error;
     if (!RunOptions::FromParser(parser, options, error) ||
+        !fusion::cli::GridOriginOptions::FromParser(parser, gridOrigin, error) ||
         !fusion::cli::LengthOption::Parse("cellsize", *parser.GetOption("cellsize"), cell, error) ||
         !ReadNumberOption(parser, "minht", cutoff, error) ||
         !ReadMaxMemory(parser, maxMemoryGB, error)) {
@@ -78,7 +82,14 @@ int Run(int argc, char* argv[]) {
 
     // 3. grid
     const double cellSize = cell.InCrsUnits(inputs.metersPerUnit);
-    const OutputGrid grid = OutputGrid::ForExtent(inputs.extent, cellSize, inputs.hasFixedExtent);
+    OutputGrid grid;
+    if (gridOrigin.hasOrigin) {
+        const fusion::cli::GridBounds bounds = gridOrigin.ComputeGrid(
+            inputs.extent.minX, inputs.extent.minY, inputs.extent.maxX, inputs.extent.maxY, cellSize);
+        grid = {bounds.minX, bounds.maxY, cellSize, bounds.cols, bounds.rows};
+    } else {
+        grid = OutputGrid::ForExtent(inputs.extent, cellSize, inputs.hasFixedExtent);
+    }
     if (!CheckGridMemory(grid, IntensityImage::kBytesPerCell, maxMemoryGB, error)) {
         return Fail(error);
     }
