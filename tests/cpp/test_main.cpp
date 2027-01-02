@@ -5,6 +5,7 @@ int RunStrataStatBundleTests();
 int RunGetModeTests();
 int RunLASWriterTests();
 int RunChmSmoothingTests();
+int RunTreeDetectionTests();
 int RunTableWriterTests();
 int RunGroundFilterTests();
 int RunRasterSamplingTests();
@@ -38,6 +39,7 @@ int main() {
     failures += RunGetModeTests();
     failures += RunLASWriterTests();
     failures += RunChmSmoothingTests();
+    failures += RunTreeDetectionTests();
     failures += RunTableWriterTests();
     failures += RunGroundFilterTests();
     failures += RunRasterSamplingTests();

@@ -10,6 +10,8 @@ LASWriter/LASReader round-trip tests
   all passed
 ChmSmoothing tests
   all passed
+TreeDetection tests
+  all passed
 TableWriter tests
   all passed
 GroundFilter (Kraus & Pfeifer) tests

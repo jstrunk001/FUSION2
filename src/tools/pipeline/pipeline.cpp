@@ -76,6 +76,7 @@ static std::vector<std::string> SplitCommaList(const std::string& str) {
 static const std::vector<std::string> kForwardableOptions = {
     "cellsize", "minht", "heightcut", "outlier", "class", "strata", "intstrata",
     "ground", "window-a", "window-b", "smooth", "footprint", "fill", "fill-neighbors",
+    "method", "id-method", "mindist", "binsize",
     "minz", "maxz", "return", "zmult", "zshift", "zmult_ground", "zshift_ground",
     "zunits", "dtmcrs", "metrics", "angle", "tpiradius", "topocellsize", "nodata", "threads"
 };
@@ -233,10 +234,10 @@ static ClipOutcome MaterializeTileRasterClip(const std::filesystem::path& raster
     return {StageStatus::Done, ""};
 }
 
-// Rewrites canopymaxima's tree-top CSV (TreeID,X,Y,Height,CrownDiameter) in
-// place: drops rows whose (X,Y) falls in the tile's buffer zone, and
-// prefixes TreeID with the tile name so IDs stay unique once every tile's
-// table is concatenated.
+// Rewrites a tree-top or crown-summary CSV whose first three columns are
+// TreeID,X,Y,... in place: drops rows whose (X,Y) falls outside the tile's
+// half-open core extent [minX, maxX) x (minY, maxY], and prefixes TreeID with
+// the tile name so IDs stay unique once every tile's table is concatenated.
 static void FilterAndPrefixTreeTopTable(const std::filesystem::path& path, const fusion::batch::TileInfo& tile) {
     std::ifstream in(path);
     if (!in.is_open()) return;
@@ -257,7 +258,7 @@ static void FilterAndPrefixTreeTopTable(const std::filesystem::path& path, const
 
         double x = std::stod(xStr);
         double y = std::stod(yStr);
-        if (x < tile.minX || x > tile.maxX || y < tile.minY || y > tile.maxY) continue;
+        if (x < tile.minX || x >= tile.maxX || y <= tile.minY || y > tile.maxY) continue;
 
         keptLines.push_back(tile.name + "_" + idStr + "," + xStr + "," + yStr + "," + rest);
     }
@@ -266,35 +267,6 @@ static void FilterAndPrefixTreeTopTable(const std::filesystem::path& path, const
     std::ofstream out(path, std::ios::trunc);
     out << header << "\n";
     for (const auto& l : keptLines) out << l << "\n";
-}
-
-// Rewrites treeseg's crown-summary CSV (TreeID,MaxHeight,CrownArea_m2,
-// PixelCount) in place: prefixes TreeID with the tile name. treeseg reports
-// no X/Y per crown, so unlike canopymaxima's table this cannot be filtered
-// to the tile's core extent -- rows for crowns centered in the buffer zone
-// may appear in more than one tile's table. The crown-segment *raster* is
-// still cropped to core extent, so the mosaicked raster has no overlap;
-// only this table carries the limitation.
-static void PrefixTreeIdColumn(const std::filesystem::path& path, const std::string& tileName) {
-    std::ifstream in(path);
-    if (!in.is_open()) return;
-
-    std::string header;
-    std::getline(in, header);
-
-    std::vector<std::string> lines;
-    std::string line;
-    while (std::getline(in, line)) {
-        if (line.empty()) continue;
-        size_t comma = line.find(',');
-        if (comma == std::string::npos) continue;
-        lines.push_back(tileName + "_" + line.substr(0, comma) + line.substr(comma));
-    }
-    in.close();
-
-    std::ofstream out(path, std::ios::trunc);
-    out << header << "\n";
-    for (const auto& l : lines) out << l << "\n";
 }
 
 // treeseg's crown-summary table is written next to its (buffered) raster
@@ -1219,7 +1191,7 @@ static int RunPipeline(int argc, char* argv[]) {
                 } else if (stage.spec->outputKind == ArtifactKind::Table) {
                     FilterAndPrefixTreeTopTable(resultPathOf(tile, stage), tile);
                 }
-                if (stage.name == "treeseg") PrefixTreeIdColumn(TreesegTablePath(toolOutputPath), tile.name);
+                if (stage.name == "treeseg") FilterAndPrefixTreeTopTable(TreesegTablePath(toolOutputPath), tile);
                 if (!std::filesystem::exists(resultPathOf(tile, stage))) {
                     return {StageStatus::Failed, 0, stage.spec->exeName + " wrote no output"};
                 }

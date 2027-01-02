@@ -322,6 +322,8 @@ const std::vector<StageSpec>& GetStageRegistry() {
                 args.push_back(primaryInput.string());
                 args.push_back("/output:" + outputPath.string());
                 ForwardOption(args, forwardedOptions, "minht");
+                ForwardOption(args, forwardedOptions, "method");
+                ForwardOption(args, forwardedOptions, "mindist");
                 ForwardOption(args, forwardedOptions, "window-a");
                 ForwardOption(args, forwardedOptions, "window-b");
                 return args;
@@ -444,6 +446,9 @@ const std::vector<StageSpec>& GetStageRegistry() {
                 tablePath.replace_extension(".csv");
                 args.push_back("/output-table:" + tablePath.string());
                 ForwardOption(args, forwardedOptions, "minht");
+                ForwardOption(args, forwardedOptions, "id-method");
+                ForwardOption(args, forwardedOptions, "mindist");
+                ForwardOption(args, forwardedOptions, "binsize");
                 return args;
             };
             s.resolveOutputPath = IdentityOutputPath;
