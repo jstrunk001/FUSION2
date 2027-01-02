@@ -11,19 +11,11 @@
 
 namespace fusion::batch {
 
-// Header facts about one input LAS/LAZ file, read once before tiling.
-struct InputFileInfo {
-    std::filesystem::path path;
-    double minX{0.0};
-    double maxX{0.0};
-    double minY{0.0};
-    double maxY{0.0};
-    bool isCOPC{false};
-};
-
 // Reads the header of every LAS/LAZ file under inputPath (a directory, or
-// one file), in the sorted order ResolveInputFiles gives. Files that cannot
-// be opened are left out, as the tile loops have always skipped them.
+// one file) in parallel, returning results in the sorted order
+// ResolveInputFiles gives. Files that cannot be opened are left out, as the
+// tile loops have always skipped them. When numThreads <= 0, a default worker
+// count derived from hardware concurrency is used.
 //
 // Every function here that opens or reads an input file leaves its status,
 // points expected, and points read in fusion::lidar::InputFileLog.
@@ -32,7 +24,8 @@ struct InputFileInfo {
 // (in the reprojection's target CRS), the same coordinates its points are
 // read in by SplitInputsForTiles and ForEachTilePoint.
 std::vector<InputFileInfo> ScanInputFiles(const std::filesystem::path& inputPath,
-                                          const fusion::lidar::Reprojection& reprojection = fusion::lidar::Reprojection());
+                                          const fusion::lidar::Reprojection& reprojection = fusion::lidar::Reprojection(),
+                                          int numThreads = 0);
 
 // Opens a point file and, when reprojection is active, makes the reader
 // return coordinates in the reprojection's target CRS. message gets what

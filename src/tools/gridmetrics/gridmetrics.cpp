@@ -514,7 +514,9 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
 
     fusion::metrics::SpectralChannelSelection spectralSelection;
     if (!opts.rgb.empty()) {
-        spectralSelection = fusion::metrics::ParseSpectralChannels(opts.rgb, opts.pointFormat);
+        spectralSelection = opts.spectralUnionResolved
+            ? fusion::metrics::ParseSpectralChannelsForFlags(opts.rgb, opts.anyFileHasRGB, opts.anyFileHasNIR)
+            : fusion::metrics::ParseSpectralChannels(opts.rgb, opts.pointFormat);
     }
 
     std::vector<double> strata = !opts.strata.empty() ? ParseFloatList(opts.strata) : std::vector<double>{};
@@ -565,7 +567,9 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
     }
 
     // 2. scan input files, filter to project extent, and compute each file's padded cell box
-    std::vector<fusion::batch::InputFileInfo> allFiles = fusion::batch::ScanInputFiles(inputDir, opts.reprojection);
+    std::vector<fusion::batch::InputFileInfo> allFiles = opts.hasInputFiles
+        ? opts.inputFiles
+        : fusion::batch::ScanInputFiles(inputDir, opts.reprojection, opts.numThreads);
     struct ActiveFile {
         size_t fileIndex{0}; // original ScanInputFiles order, for deterministic overlap merging
         fusion::batch::InputFileInfo info;
@@ -954,6 +958,8 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
                 int localRows = af.r1 - af.r0 + 1;
                 std::vector<CellAccumulator> localGrid(static_cast<size_t>(localCols) * static_cast<size_t>(localRows));
 
+                bool fileHasRGB = fusion::metrics::PointFormatHasRGB(af.info.pointFormat);
+                bool fileHasNIR = fusion::metrics::PointFormatHasNIR(af.info.pointFormat);
                 auto onPoint = [&](const fusion::lidar::PointRecord& pt) {
                     if (!pointFilter.Keep(pt)) return;
                     if (opts.firstOnly && pt.returnNumber != 1) return;
@@ -1000,6 +1006,7 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
                         extras.strataElevations[sIdx].push_back(static_cast<float>(elevation));
                         if (opts.enableRgbStrata) {
                             for (const auto& spec : spectralSelection.channels) {
+                                if (!(spec.token == "N" ? fileHasNIR : fileHasRGB)) continue;
                                 auto& perPrefix = extras.strataSpectralValues[spec.prefix];
                                 if (perPrefix.size() != numStrataBuckets) {
                                     perPrefix.resize(numStrataBuckets);
@@ -1024,6 +1031,7 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
                         if (!spectralSelection.channels.empty()) {
                             auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
                             for (const auto& spec : spectralSelection.channels) {
+                                if (!(spec.token == "N" ? fileHasNIR : fileHasRGB)) continue;
                                 extras.spectralValues[spec.prefix].push_back(static_cast<float>(pt.*(spec.field)));
                             }
                         }
@@ -1033,6 +1041,9 @@ static int RunBatchFileParallelMode(fusion::cli::ArgumentParser& parser,
                 fusion::lidar::LASReader reader;
                 std::string readerMessage;
                 if (fusion::batch::OpenInputFile(reader, af.info.path, opts.reprojection, readerMessage)) {
+                    const uint8_t actualFormat = reader.GetHeader().pointFormat;
+                    fileHasRGB = fusion::metrics::PointFormatHasRGB(actualFormat);
+                    fileHasNIR = fusion::metrics::PointFormatHasNIR(actualFormat);
                     if (reader.IsCOPC()) {
                         reader.ReadPointsInExtent(gridSpec.minX, gridSpec.minY, gridSpec.maxX, gridSpec.maxY, onPoint);
                     } else {
@@ -1722,6 +1733,8 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
 
     gridSpec.resolution = std::stod(parser.GetOption("cellsize").value_or("10.0"));
 
+    int batchThreads = std::stoi(parser.GetOption("threads").value_or("4"));
+    std::vector<fusion::batch::InputFileInfo> scannedBatchFiles;
     std::string extentMessage;
     if (isRasterInput) {
         // pixels go straight to cells, so no buffer is read
@@ -1730,9 +1743,12 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
             std::cerr << "Error: " << extentMessage << "\n";
             return 1;
         }
-    }else if (!fusion::batch::ResolveProjectExtent(inputDir, hasExtent, gridSpec.resolution, gridSpec, extentMessage, batchReprojection)) {
-        std::cerr << "Error: " << extentMessage << "\n";
-        return 1;
+    }else{
+        scannedBatchFiles = fusion::batch::ScanInputFiles(inputDir, batchReprojection, batchThreads);
+        if (!fusion::batch::ResolveProjectExtent(scannedBatchFiles, inputDir, hasExtent, gridSpec.resolution, gridSpec, extentMessage)) {
+            std::cerr << "Error: " << extentMessage << "\n";
+            return 1;
+        }
     }
     if (!extentMessage.empty()) std::cout << "[GridMetrics] " << extentMessage << "\n";
 
@@ -1741,7 +1757,9 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
     jobOpts.reprojection = batchReprojection;
     jobOpts.outputDir = outDir;
     jobOpts.outputMode = parser.GetOption("output-mode").value_or("multiband");
-    jobOpts.numThreads = std::stoi(parser.GetOption("threads").value_or("4"));
+    jobOpts.numThreads = batchThreads;
+    jobOpts.hasInputFiles = true;
+    jobOpts.inputFiles = scannedBatchFiles;
     jobOpts.generateVRT = true;
     jobOpts.mergeGeoTIFF = parser.HasFlag("merge");
 
@@ -1800,29 +1818,31 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
     jobOpts.nodataValue = batchSentinel.nodata.value;
     jobOpts.noheightValue = batchSentinel.noheight.value;
 
-    // Resolve representative point format (for /rgb) and coordinate reference
-    // system (WKT) from the input directory. Every tile uses these single
-    // values so every tile's table schema and raster CRS match.
+    // Resolve the union of spectral channels (for /rgb) across all readable
+    // input files and the coordinate reference system (WKT) so every tile's
+    // table schema and raster CRS match without adding fake zeros from files
+    // whose point format lacks RGB or NIR.
     if (isRasterInput) {
         jobOpts.projectionWKT = rasterInputInfo.projectionWKT;
-    }else if (std::filesystem::exists(inputDir)) {
-        for (const auto& entry : std::filesystem::directory_iterator(inputDir)) {
-            if (!entry.is_regular_file()) continue;
-            std::string ext = entry.path().extension().string();
-            std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-            if (ext != ".las" && ext != ".laz") continue;
+    }else{
+        if (!jobOpts.rgb.empty()) {
+            jobOpts.spectralUnionResolved = true;
+            for (const auto& f : scannedBatchFiles) {
+                if (fusion::metrics::PointFormatHasRGB(f.pointFormat)) jobOpts.anyFileHasRGB = true;
+                if (fusion::metrics::PointFormatHasNIR(f.pointFormat)) jobOpts.anyFileHasNIR = true;
+                if (jobOpts.pointFormat == 0 && f.pointFormat != 0) jobOpts.pointFormat = f.pointFormat;
+            }
+            auto unionSel = fusion::metrics::ParseSpectralChannelsForFlags(jobOpts.rgb, jobOpts.anyFileHasRGB, jobOpts.anyFileHasNIR);
+            for (const auto& token : unionSel.unknownTokens) {
+                std::cerr << "Warning: /rgb channel '" << token << "' is not available in any input file -- skipped.\n";
+            }
+        }
+        for (const auto& f : scannedBatchFiles) {
             fusion::lidar::LASReader probeReader;
-            if (probeReader.Open(entry.path())) {
-                const auto& h = probeReader.GetHeader();
-                if (!jobOpts.rgb.empty() && jobOpts.pointFormat == 0) {
-                    jobOpts.pointFormat = h.pointFormat;
-                }
-                if (jobOpts.projectionWKT.empty()) {
-                    jobOpts.projectionWKT = fusion::crs::OutputWktFromLasHeader(h);
-                }
+            if (probeReader.Open(f.path)) {
+                jobOpts.projectionWKT = fusion::crs::OutputWktFromLasHeader(probeReader.GetHeader());
                 probeReader.Close();
-                bool formatResolved = jobOpts.rgb.empty() || (jobOpts.pointFormat != 0);
-                if (formatResolved && !jobOpts.projectionWKT.empty()) break;
+                if (!jobOpts.projectionWKT.empty()) break;
             }
         }
     }
@@ -1939,7 +1959,9 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
 
         fusion::metrics::SpectralChannelSelection spectralSelection;
         if (!opts.rgb.empty()) {
-            spectralSelection = fusion::metrics::ParseSpectralChannels(opts.rgb, opts.pointFormat);
+            spectralSelection = opts.spectralUnionResolved
+                ? fusion::metrics::ParseSpectralChannelsForFlags(opts.rgb, opts.anyFileHasRGB, opts.anyFileHasNIR)
+                : fusion::metrics::ParseSpectralChannels(opts.rgb, opts.pointFormat);
         }
 
         std::vector<double> strata = !opts.strata.empty() ? ParseFloatList(opts.strata) : std::vector<double>{};
@@ -1958,6 +1980,15 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
         // cells and only allocated lazily, per cell, in the point loop
         // below (see the big comment on CellAccumulator::Extras).
         std::vector<CellAccumulator> grid(cols * rows);
+
+        // Track the current input file's spectral channels so mixed-format
+        // folders never inject fake zeros from files without RGB or NIR.
+        bool curFileHasRGB = false;
+        bool curFileHasNIR = false;
+        auto onInputFile = [&](const fusion::lidar::LASHeaderInfo& h) {
+            curFileHasRGB = fusion::metrics::PointFormatHasRGB(h.pointFormat);
+            curFileHasNIR = fusion::metrics::PointFormatHasNIR(h.pointFormat);
+        };
 
         // Read the tile's points: every input file overlapping its buffered
         // extent, read directly or from the split file BatchPipeline wrote
@@ -2013,6 +2044,7 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
                     extras.strataElevations[sIdx].push_back(static_cast<float>(elevation));
                     if (opts.enableRgbStrata) {
                         for (const auto& spec : spectralSelection.channels) {
+                            if (!(spec.token == "N" ? curFileHasNIR : curFileHasRGB)) continue;
                             auto& perPrefix = extras.strataSpectralValues[spec.prefix];
                             if (perPrefix.size() != numStrataBuckets) {
                                 perPrefix.resize(numStrataBuckets);
@@ -2037,6 +2069,7 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
                     if (!spectralSelection.channels.empty()) {
                         auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
                         for (const auto& spec : spectralSelection.channels) {
+                            if (!(spec.token == "N" ? curFileHasNIR : curFileHasRGB)) continue;
                             extras.spectralValues[spec.prefix].push_back(static_cast<float>(pt.*(spec.field)));
                         }
                     }
@@ -2053,7 +2086,7 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
                 pointsRead = ForEachTilePixel(rasterInputPath, tile, nodataAsZero, onPoint);
             }
         }else{
-            pointsRead = fusion::batch::ForEachTilePoint(tile, opts.inputPointCloudDir, nullptr, onPoint, opts.reprojection);
+            pointsRead = fusion::batch::ForEachTilePoint(tile, opts.inputPointCloudDir, onInputFile, onPoint, opts.reprojection);
         }
         if (!pointsRead) return false;
 
@@ -2724,10 +2757,16 @@ int main(int argc, char* argv[]) {
         gridProjectionWKT = fusion::crs::OutputWktFromLasHeader(header);
 
         if (auto rgbOpt = parser.GetOption("rgb")) {
-            spectralSelection = fusion::metrics::ParseSpectralChannels(*rgbOpt, header.pointFormat);
+            bool anyHasRGB = false;
+            bool anyHasNIR = false;
+            for (uint8_t fmt : lasReader.GetPointFormats()) {
+                if (fusion::metrics::PointFormatHasRGB(fmt)) anyHasRGB = true;
+                if (fusion::metrics::PointFormatHasNIR(fmt)) anyHasNIR = true;
+            }
+            spectralSelection = fusion::metrics::ParseSpectralChannelsForFlags(*rgbOpt, anyHasRGB, anyHasNIR);
             for (const auto& token : spectralSelection.unknownTokens) {
-                std::cerr << "Warning: /rgb channel '" << token << "' is not available for LAS point format "
-                          << static_cast<int>(header.pointFormat) << " -- skipped.\n";
+                std::cerr << "Warning: /rgb channel '" << token << "' is not available in any input file (first point format "
+                          << static_cast<int>(header.pointFormat) << ") -- skipped.\n";
             }
         }
     }
@@ -2823,10 +2862,19 @@ int main(int argc, char* argv[]) {
 
     // Height rounding for the ht_* metrics (see HeightRounding.h): units
     // from /zunits or the CRS (the input's, else the ground raster's), off
-    // with /zexact
-    std::string roundingWKT = !gridProjectionWKT.empty()
-        ? gridProjectionWKT
-        : (hasGround ? groundRaster.GetInfo().projectionWKT : "");
+    // with /zexact. Fall back to CrsFromLasHeader when gridProjectionWKT is
+    // empty so GeoKey VLR 34735 files match WKT files and pipeline clips.
+    std::string roundingWKT = gridProjectionWKT;
+    if (roundingWKT.empty() && !isRasterInput) {
+        std::string crsProblem;
+        fusion::crs::CoordRef headerCrs = fusion::crs::CrsFromLasHeader(lasReader.GetHeader(), crsProblem);
+        if (!headerCrs.IsEmpty()) {
+            roundingWKT = headerCrs.WKT();
+        }
+    }
+    if (roundingWKT.empty() && hasGround) {
+        roundingWKT = groundRaster.GetInfo().projectionWKT;
+    }
     fusion::metrics::HeightRounding heightRounding;
     std::string roundingError;
     if (!fusion::metrics::ResolveHeightRounding(parser.HasFlag("zexact"), parser.GetOption("zunits").value_or(""),
@@ -3287,13 +3335,17 @@ int main(int argc, char* argv[]) {
         if (enableProfile) {
             constexpr size_t kBatchSize = 8192;
             std::vector<fusion::lidar::PointRecord> batch;
+            std::vector<uint8_t> batchFormats;
             batch.reserve(kBatchSize);
+            batchFormats.reserve(kBatchSize);
             while (true) {
                 auto tRead0 = std::chrono::steady_clock::now();
                 batch.clear();
+                batchFormats.clear();
                 fusion::lidar::PointRecord pt;
                 while (batch.size() < kBatchSize && lasReader.ReadNextPoint(pt)) {
                     batch.push_back(pt);
+                    batchFormats.push_back(lasReader.GetCurrentPointFormat());
                 }
                 auto tRead1 = std::chrono::steady_clock::now();
                 secReadDecomp += std::chrono::duration<double>(tRead1 - tRead0).count();
@@ -3301,7 +3353,11 @@ int main(int argc, char* argv[]) {
                 if (batch.empty()) break;
 
                 auto tBin0 = std::chrono::steady_clock::now();
-                for (const auto& p : batch) {
+                for (size_t bi = 0; bi < batch.size(); ++bi) {
+                    const auto& p = batch[bi];
+                    const uint8_t ptFmt = batchFormats[bi];
+                    const bool ptHasRGB = fusion::metrics::PointFormatHasRGB(ptFmt);
+                    const bool ptHasNIR = fusion::metrics::PointFormatHasNIR(ptFmt);
                     if (!pointFilter.Keep(p)) continue;
                     if (firstOnly && p.returnNumber != 1) continue;
 
@@ -3335,6 +3391,7 @@ int main(int argc, char* argv[]) {
                             extras.strataElevations[sIdx].push_back(static_cast<float>(elevation));
                             if (enableRgbStrata) {
                                 for (const auto& spec : spectralSelection.channels) {
+                                    if (!(spec.token == "N" ? ptHasNIR : ptHasRGB)) continue;
                                     auto& perPrefix = extras.strataSpectralValues[spec.prefix];
                                     if (perPrefix.size() != numStrataBuckets) perPrefix.resize(numStrataBuckets);
                                     perPrefix[sIdx].push_back(static_cast<float>(p.*(spec.field)));
@@ -3355,6 +3412,7 @@ int main(int argc, char* argv[]) {
                             if (!spectralSelection.channels.empty()) {
                                 auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
                                 for (const auto& spec : spectralSelection.channels) {
+                                    if (!(spec.token == "N" ? ptHasNIR : ptHasRGB)) continue;
                                     extras.spectralValues[spec.prefix].push_back(static_cast<float>(p.*(spec.field)));
                                 }
                             }
@@ -3367,6 +3425,9 @@ int main(int argc, char* argv[]) {
         } else {
             fusion::lidar::PointRecord pt;
             while (lasReader.ReadNextPoint(pt)) {
+                const uint8_t ptFmt = lasReader.GetCurrentPointFormat();
+                const bool ptHasRGB = fusion::metrics::PointFormatHasRGB(ptFmt);
+                const bool ptHasNIR = fusion::metrics::PointFormatHasNIR(ptFmt);
                 if (!pointFilter.Keep(pt)) {
                     continue;
                 }
@@ -3418,6 +3479,7 @@ int main(int argc, char* argv[]) {
                         extras.strataElevations[sIdx].push_back(static_cast<float>(elevation));
                         if (enableRgbStrata) {
                             for (const auto& spec : spectralSelection.channels) {
+                                if (!(spec.token == "N" ? ptHasNIR : ptHasRGB)) continue;
                                 auto& perPrefix = extras.strataSpectralValues[spec.prefix];
                                 if (perPrefix.size() != numStrataBuckets) {
                                     perPrefix.resize(numStrataBuckets);
@@ -3442,6 +3504,7 @@ int main(int argc, char* argv[]) {
                         if (!spectralSelection.channels.empty()) {
                             auto& extras = cell.EnsureExtras(numStrataBuckets, numIntStrataBuckets);
                             for (const auto& spec : spectralSelection.channels) {
+                                if (!(spec.token == "N" ? ptHasNIR : ptHasRGB)) continue;
                                 extras.spectralValues[spec.prefix].push_back(static_cast<float>(pt.*(spec.field)));
                             }
                         }

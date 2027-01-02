@@ -179,6 +179,42 @@ int RunTilePointSourceTests() {
         CHECK(!ok, failures);
     }
 
+    //5b. when one tile's split file cannot be created (here a directory sits
+    //    at its path), only that tile is marked inputsFailed; healthy sibling
+    //    tiles sharing the same input file still receive their full points
+    {
+        std::vector<fusion::batch::TileInfo> block = tiles;
+        std::vector<bool> needs(block.size(), true);
+        std::filesystem::path badSplitDir = dir / "split_partial_fail";
+        std::filesystem::create_directories(badSplitDir / (block[0].name + "_0.pts"));
+        std::string error;
+        bool allOk = fusion::batch::SplitInputsForTiles(block, files, needs, badSplitDir, 2, error);
+        CHECK(!allOk, failures);
+        CHECK(!error.empty(), failures);
+        CHECK(block[0].inputsFailed, failures);
+        bool badTileReadOk = true;
+        TilePoints(block[0], dir / "input", badTileReadOk);
+        CHECK(!badTileReadOk, failures);
+        for (size_t t = 1; t < block.size(); ++t) {
+            CHECK(!block[t].inputsFailed, failures);
+            bool ok = false;
+            std::vector<fusion::lidar::PointRecord> fromSplit = TilePoints(block[t], dir / "input", ok);
+            CHECK(ok, failures);
+            CHECK(SamePoints(fromSplit, direct[t]), failures);
+        }
+    }
+
+    //5c. parallel ScanInputFiles preserves sorted order and records pointFormat
+    {
+        std::vector<fusion::batch::InputFileInfo> parallelFiles =
+            fusion::batch::ScanInputFiles(dir / "input", fusion::lidar::Reprojection(), 4);
+        CHECK(parallelFiles.size() == files.size(), failures);
+        for (size_t i = 0; i < parallelFiles.size() && i < files.size(); ++i) {
+            CHECK(parallelFiles[i].path == files[i].path, failures);
+            CHECK(parallelFiles[i].pointFormat == 1, failures);
+        }
+    }
+
     //6. blocks hold every tile once, at most the requested number per block,
     //   in tile-ID order
     {

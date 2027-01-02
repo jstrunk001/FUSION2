@@ -22,16 +22,14 @@ bool PointFormatHasNIR(uint8_t pointFormat) {
     return pointFormat == 8 || pointFormat == 10;
 }
 
-namespace {
-bool ChannelCarriedByFormat(const std::string& token, uint8_t pointFormat) {
+bool SpectralChannelCarriedByFormat(const std::string& token, uint8_t pointFormat) {
     if (token == "N") {
         return PointFormatHasNIR(pointFormat);
     }
     return PointFormatHasRGB(pointFormat);
 }
-} // namespace
 
-SpectralChannelSelection ParseSpectralChannels(const std::string& raw, uint8_t pointFormat) {
+SpectralChannelSelection ParseSpectralChannelsForFlags(const std::string& raw, bool hasRGB, bool hasNIR) {
     SpectralChannelSelection result;
 
     std::string upper = raw;
@@ -56,7 +54,8 @@ SpectralChannelSelection ParseSpectralChannels(const std::string& raw, uint8_t p
     for (const auto& token : tokens) {
         auto it = std::find_if(kKnownSpectralChannels.begin(), kKnownSpectralChannels.end(),
                                 [&](const SpectralChannelSpec& spec) { return spec.token == token; });
-        if (it == kKnownSpectralChannels.end() || !ChannelCarriedByFormat(token, pointFormat)) {
+        bool supported = (it != kKnownSpectralChannels.end()) && (token == "N" ? hasNIR : hasRGB);
+        if (!supported) {
             result.unknownTokens.push_back(token);
             continue;
         }
@@ -64,6 +63,10 @@ SpectralChannelSelection ParseSpectralChannels(const std::string& raw, uint8_t p
     }
 
     return result;
+}
+
+SpectralChannelSelection ParseSpectralChannels(const std::string& raw, uint8_t pointFormat) {
+    return ParseSpectralChannelsForFlags(raw, PointFormatHasRGB(pointFormat), PointFormatHasNIR(pointFormat));
 }
 
 } // namespace fusion::metrics

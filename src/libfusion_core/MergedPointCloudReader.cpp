@@ -49,6 +49,7 @@ bool MergedPointCloudReader::Open(const std::vector<std::filesystem::path>& file
     // A file that cannot be opened is left out, and InputFileLog names it;
     // the set opens as long as one file can be read.
     std::vector<std::filesystem::path> readableFiles;
+    std::vector<uint8_t> pointFormats;
     for (const auto& file : files) {
         LASReader peek;
         if (!peek.Open(file)) {
@@ -64,6 +65,7 @@ bool MergedPointCloudReader::Open(const std::vector<std::filesystem::path>& file
             ++fileCountByMessage[fileMessage];
         }
         const LASHeaderInfo& h = peek.GetHeader();
+        pointFormats.push_back(h.pointFormat);
 
         if (first) {
             merged.xScaleFactor = h.xScaleFactor;
@@ -135,6 +137,7 @@ bool MergedPointCloudReader::Open(const std::vector<std::filesystem::path>& file
     merged.isCompressed = anyCompressed;
     m_header = merged;
     m_files = readableFiles;
+    m_pointFormats = std::move(pointFormats);
     m_currentFileIndex = 0;
     m_failuresInClosedFiles = 0;
 
@@ -173,6 +176,7 @@ bool MergedPointCloudReader::OpenNextReadableFile() {
 void MergedPointCloudReader::Close() {
     m_currentReader.Close();
     m_files.clear();
+    m_pointFormats.clear();
     m_currentFileIndex = 0;
     m_header = {};
     m_isOpen = false;
