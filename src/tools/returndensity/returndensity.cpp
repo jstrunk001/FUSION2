@@ -3,6 +3,7 @@
 #include "fusion/cli/ArgumentParser.h"
 #include "fusion/cli/GridOriginOptions.h"
 #include "fusion/cli/InputCheckOptions.h"
+#include "fusion/crs/LasCrs.h"
 #include "fusion/raster/GDALRaster.h"
 #include "fusion/lidar/InputResolver.h"
 #include "fusion/lidar/MergedPointCloudReader.h"
@@ -114,7 +115,7 @@ int main(int argc, char* argv[]) {
 
     if (!noRaster) {
         fusion::raster::GDALRaster outRaster;
-        if (outRaster.Create(outputPath, cols, rows, 2, "Float32", "GTiff", header.projectionWKT, geotransform, -9999.0)) {
+        if (outRaster.Create(outputPath, cols, rows, 2, "Float32", "GTiff", fusion::crs::OutputWktFromLasHeader(header), geotransform, -9999.0)) {
             outRaster.SetBandDescription(1, "point_density");
             outRaster.WriteBandData(1, densityData);
 

@@ -4,6 +4,7 @@
 #include "fusion/cli/GridOriginOptions.h"
 #include "fusion/cli/InputCheckOptions.h"
 #include "fusion/cli/ZTransform.h"
+#include "fusion/crs/LasCrs.h"
 #include "fusion/raster/GDALRaster.h"
 #include "fusion/raster/ChmSmoothing.h"
 #include "fusion/lidar/InputResolver.h"
@@ -179,7 +180,7 @@ int main(int argc, char* argv[]) {
     double geotransform[6] = { grid.minX, cellSize, 0.0, grid.maxY, 0.0, -cellSize };
     if (!noRaster) {
         fusion::raster::GDALRaster chmRaster;
-        if (chmRaster.Create(*optOutput, cols, rows, 1, "Float32", "GTiff", header.projectionWKT, geotransform, -9999.0)) {
+        if (chmRaster.Create(*optOutput, cols, rows, 1, "Float32", "GTiff", fusion::crs::OutputWktFromLasHeader(header), geotransform, -9999.0)) {
             chmRaster.SetBandDescription(1, "canopy_height");
             chmRaster.WriteBandData(1, maxElevGrid);
             if (!chmRaster.Close()) {

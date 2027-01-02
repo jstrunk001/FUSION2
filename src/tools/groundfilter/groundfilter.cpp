@@ -4,6 +4,7 @@
 #include "fusion/cli/GridOriginOptions.h"
 #include "fusion/cli/InputCheckOptions.h"
 #include "fusion/cli/ZTransform.h"
+#include "fusion/crs/LasCrs.h"
 #include "fusion/raster/GDALRaster.h"
 #include "fusion/lidar/InputResolver.h"
 #include "fusion/lidar/MergedPointCloudReader.h"
@@ -192,7 +193,7 @@ int main(int argc, char* argv[]) {
     if (!noRaster) {
         if (auto outDem = parser.GetOption("output-raster")) {
             fusion::raster::GDALRaster demRaster;
-            if (demRaster.Create(*outDem, cols, rows, 1, "Float32", "GTiff", header.projectionWKT, geotransform, -9999.0)) {
+            if (demRaster.Create(*outDem, cols, rows, 1, "Float32", "GTiff", fusion::crs::OutputWktFromLasHeader(header), geotransform, -9999.0)) {
                 demRaster.SetBandDescription(1, "ground_elevation");
                 demRaster.WriteBandData(1, minElevGrid);
                 if (!demRaster.Close()) {

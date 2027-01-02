@@ -75,12 +75,12 @@ boundaries. The stitched map shows no seam along them, the difference
 maps are mostly near zero, and trees near a boundary appear once, not
 twice.
 
-When the tile size is not a whole multiple of the cell size, as with
-100 ft tiles and 3 ft cells, a tile's grid can sit a fraction of a cell
-away from the single-run grid. Cells then sample slightly different
-spots, and the canopy difference map shows scattered differences at
-crown edges in the shifted tiles. Choosing a tile size that is a multiple
-of the cell size avoids this.
+Every tile uses the same cell grid. When the tile size is not a whole
+multiple of the cell size, as with 100 ft tiles and 3 ft cells, a tile
+edge cuts through a row of cells, and both tiles hold that row. The
+buffer must then reach at least as far as the cut cells do, so that each
+copy is complete. `pipeline` checks this first and stops with a message
+when the buffer is too small.
 
 {{< include ../examples/fragments/pipeline_figures.md >}}
 

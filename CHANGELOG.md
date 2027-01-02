@@ -8,6 +8,18 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+- Rasters made from a LAS file that states its coordinate system only as
+  GeoTIFF keys now carry that system. `canopymodel`, `groundfilter`,
+  `densitymetrics`, `returndensity`, and `gridmetrics` left it empty. With the
+  system known, `gridmetrics` also rounds heights for these files as it does
+  for all others, which moves `ht_*` values by up to 1 cm (1/32 ft in feet).
+- `pipeline` stops before it starts when cells would reach past a tile further
+  than `/buffer` does. Those cells were missing points, and replaced the
+  neighboring tile's complete cells in the mosaic without any message. It
+  happened when the tile size or `/extent` was not a whole multiple of the
+  cell size and the buffer was small.
+- An unexpected error while `pipeline` or `gridmetrics` splits an input file
+  among tiles now fails the tiles that need the file, not the whole run.
 - Added `/gridorigin:X,Y` and `/extent:LLX,LLY,URX,URY` to `canopymodel`,
   `groundfilter`, `densitymetrics`, `returndensity`, and `gridmetrics`
   (single-file mode, which already accepted `/extent` in folder mode).

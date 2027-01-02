@@ -1,4 +1,5 @@
 #include "fusion/lidar/PointDensity.h"
+#include "fusion/crs/LasCrs.h"
 
 #include "fusion/lidar/MergedPointCloudReader.h"
 #include "fusion/raster/GDALRaster.h"
@@ -44,7 +45,7 @@ bool WritePointCountRaster(const std::vector<std::filesystem::path>& files,
 
     double geotransform[6] = { header.minX, cellSize, 0.0, header.maxY, 0.0, -cellSize };
     fusion::raster::GDALRaster raster;
-    if (!raster.Create(outputPath, cols, rows, 1, "Float32", "GTiff", header.projectionWKT, geotransform, -9999.0)) {
+    if (!raster.Create(outputPath, cols, rows, 1, "Float32", "GTiff", fusion::crs::OutputWktFromLasHeader(header), geotransform, -9999.0)) {
         return false;
     }
     raster.SetBandDescription(1, "point_density");

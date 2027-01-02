@@ -162,6 +162,15 @@ CoordRef CrsFromLasHeader(const fusion::lidar::LASHeaderInfo& header, std::strin
     return CoordRef();
 }
 
+std::string OutputWktFromLasHeader(const fusion::lidar::LASHeaderInfo& header) {
+    if (!header.projectionWKT.empty()) {
+        return header.projectionWKT;
+    }
+    std::string ignoredProblem;
+    CoordRef crs = CrsFromLasHeader(header, ignoredProblem);
+    return crs.IsEmpty() ? std::string() : crs.WKT();
+}
+
 CoordRef CrsFromLasFile(const std::filesystem::path& path, std::string& problem) {
     problem.clear();
     fusion::lidar::LASReader reader;

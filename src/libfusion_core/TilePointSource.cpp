@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <exception>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -271,6 +272,7 @@ bool SplitInputsForTiles(std::vector<TileInfo>& blockTiles, const std::vector<In
     std::error_code ec;
     std::filesystem::create_directories(splitDir, ec);
     std::vector<char> jobOk(jobs.size(), 0);
+    std::vector<std::string> jobProblem(jobs.size());
     std::atomic<size_t> nextJob{0};
     int workerCount = (std::max)(1, (std::min)(numThreads, static_cast<int>(jobs.size())));
     std::vector<std::thread> workers;
@@ -279,7 +281,15 @@ bool SplitInputsForTiles(std::vector<TileInfo>& blockTiles, const std::vector<In
             while (true) {
                 size_t j = nextJob.fetch_add(1);
                 if (j >= jobs.size()) break;
-                jobOk[j] = RunSplitJob(jobs[j], files, blockTiles, reprojection) ? 1 : 0;
+                // an error that escaped this thread would end the whole run;
+                // here it fails only the tiles that share this file
+                try {
+                    jobOk[j] = RunSplitJob(jobs[j], files, blockTiles, reprojection) ? 1 : 0;
+                } catch (const std::exception& problem) {
+                    jobProblem[j] = problem.what();
+                } catch (...) {
+                    jobProblem[j] = "unknown error";
+                }
             }
         });
     }
@@ -292,7 +302,8 @@ bool SplitInputsForTiles(std::vector<TileInfo>& blockTiles, const std::vector<In
         if (jobOk[j]) continue;
         allOk = false;
         if (!error.empty()) error += "; ";
-        error += "could not write split point files for " + files[jobs[j].fileIndex].path.string() + " in " + splitDir.string();
+        error += "could not write split point files for " + files[jobs[j].fileIndex].path.u8string() + " in " + splitDir.u8string();
+        if (!jobProblem[j].empty()) error += " (" + jobProblem[j] + ")";
         for (size_t t : jobs[j].tileIndexes) blockTiles[t].inputsFailed = true;
     }
     return allOk;

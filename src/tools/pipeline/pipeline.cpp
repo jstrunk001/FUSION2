@@ -831,6 +831,21 @@ static int RunPipeline(int argc, char* argv[]) {
         double gridOriginX = gridSpec.hasFixedTiles ? gridSpec.originX : gridSpec.minX;
         double gridOriginY = gridSpec.hasFixedTiles ? gridSpec.originY : gridSpec.maxY;
         forwardedOptions["gridorigin"] = joinNumbers({gridOriginX, gridOriginY});
+
+        // A cell that reaches past its tile further than the buffer does would
+        // be missing points, and would replace the neighbor's complete cell
+        for (const auto& stageName : stageNames) {
+            const auto* stage = fusion::batch::FindStage(stageName);
+            if (!stage || stage->defaultCellSize <= 0.0) continue;
+            double cellSize = parser.WasExplicit("cellsize") ? extentSnap : stage->defaultCellSize;
+            double overhang = fusion::batch::LargestCellOverhang(tiles, gridOriginX, gridOriginY, cellSize);
+            if (overhang <= gridSpec.bufferDistance + 1e-6 * cellSize) continue;
+            std::cerr << "Error: " << stageName << " cells of " << cellSize << " reach up to " << overhang
+                      << " past the tile edges, but each tile reads points only " << gridSpec.bufferDistance
+                      << " past its edges (/buffer), so those cells would be missing points. Use a /tilesize and /extent "
+                         "that are whole multiples of the cell size, or a /buffer of at least " << std::ceil(overhang) << ".\n";
+            return kExitCouldNotRun;
+        }
     }
     fusion::batch::RunPlan plan = fusion::batch::PlanStages(stageNames, forwardedOptions, clipSettings, groundDescription);
 

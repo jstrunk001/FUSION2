@@ -1817,8 +1817,8 @@ static int RunBatchTiledMode(fusion::cli::ArgumentParser& parser, const std::fil
                 if (!jobOpts.rgb.empty() && jobOpts.pointFormat == 0) {
                     jobOpts.pointFormat = h.pointFormat;
                 }
-                if (jobOpts.projectionWKT.empty() && !h.projectionWKT.empty()) {
-                    jobOpts.projectionWKT = h.projectionWKT;
+                if (jobOpts.projectionWKT.empty()) {
+                    jobOpts.projectionWKT = fusion::crs::OutputWktFromLasHeader(h);
                 }
                 probeReader.Close();
                 bool formatResolved = jobOpts.rgb.empty() || (jobOpts.pointFormat != 0);
@@ -2721,7 +2721,7 @@ int main(int argc, char* argv[]) {
         gridMinY = header.minY;
         gridMaxX = header.maxX;
         gridMaxY = header.maxY;
-        gridProjectionWKT = header.projectionWKT;
+        gridProjectionWKT = fusion::crs::OutputWktFromLasHeader(header);
 
         if (auto rgbOpt = parser.GetOption("rgb")) {
             spectralSelection = fusion::metrics::ParseSpectralChannels(*rgbOpt, header.pointFormat);

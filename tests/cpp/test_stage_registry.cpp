@@ -44,6 +44,13 @@ int RunStageRegistryTests() {
         CHECK(fusion::batch::FindStage(s.name) != nullptr, failures);
     }
     CHECK(names.size() == stages.size(), failures);
+
+    //  - every stage that is passed the shared grid states its cell size, so
+    //    pipeline can check that its edge cells are complete
+    for (const auto& s : stages) {
+        auto stageArgs = s.buildArgs("in", std::nullopt, "out", {{"gridorigin", "0,0"}});
+        CHECK(HasArg(stageArgs, "/gridorigin:0,0") == (s.defaultCellSize > 0.0), failures);
+    }
     CHECK(fusion::batch::FindStage("not_a_tool") == nullptr, failures);
 
     //2. densitymetrics is registered as a point-cloud-to-raster stage that

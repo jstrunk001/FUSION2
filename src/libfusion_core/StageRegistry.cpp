@@ -84,6 +84,7 @@ const std::vector<StageSpec>& GetStageRegistry() {
         {
             StageSpec s;
             s.name = "gridmetrics";
+            s.defaultCellSize = 10.0;
             s.exeName = "gridmetrics.exe";
             s.inputKind = ArtifactKind::PointCloud;
             s.outputKind = ArtifactKind::Raster;
@@ -134,6 +135,7 @@ const std::vector<StageSpec>& GetStageRegistry() {
         {
             StageSpec s;
             s.name = "densitymetrics";
+            s.defaultCellSize = 10.0;
             s.exeName = "densitymetrics.exe";
             s.inputKind = ArtifactKind::PointCloud;
             s.outputKind = ArtifactKind::Raster;
@@ -167,6 +169,7 @@ const std::vector<StageSpec>& GetStageRegistry() {
         {
             StageSpec s;
             s.name = "canopymodel";
+            s.defaultCellSize = 1.0;
             s.exeName = "canopymodel.exe";
             s.inputKind = ArtifactKind::PointCloud;
             s.outputKind = ArtifactKind::Raster;
@@ -198,6 +201,7 @@ const std::vector<StageSpec>& GetStageRegistry() {
         {
             StageSpec s;
             s.name = "groundfilter";
+            s.defaultCellSize = 1.0;
             s.exeName = "groundfilter.exe";
             s.inputKind = ArtifactKind::PointCloud;
             s.outputKind = ArtifactKind::Raster;
@@ -226,6 +230,7 @@ const std::vector<StageSpec>& GetStageRegistry() {
         {
             StageSpec s;
             s.name = "returndensity";
+            s.defaultCellSize = 5.0;
             s.exeName = "returndensity.exe";
             s.inputKind = ArtifactKind::PointCloud;
             s.outputKind = ArtifactKind::Raster;

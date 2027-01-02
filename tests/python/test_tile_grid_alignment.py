@@ -111,6 +111,9 @@ def check_tiles_aligned(processing_dir, stage, origin_x, origin_y, cell_size, ti
 
 def compare_vrt_with_single(vrt_path, single_path, cell_size, label, exact_bands=True):
     with rasterio.open(vrt_path) as v, rasterio.open(single_path) as s:
+        # the input states its system only as GeoTIFF keys, the clips as WKT
+        for name, src in (("VRT", v), ("single-file raster", s)):
+            assert src.crs is not None and src.crs.to_epsg() == UTM, f"{label}: {name} has CRS {src.crs}"
         assert abs(v.transform.a - s.transform.a) <= 1e-9
         assert abs(v.transform.e - s.transform.e) <= 1e-9
         assert lattice_offset(v.transform.c, s.transform.c, cell_size) <= 1e-9
@@ -135,6 +138,41 @@ def compare_vrt_with_single(vrt_path, single_path, cell_size, label, exact_bands
                 print(f"PASS  {label}: VRT matches single-file /gridorigin (max diff {max_diff:.2e})")
             else:
                 print(f"PASS  {label}: VRT aligned with single-file /gridorigin")
+
+
+def check_cells_past_tile_edges(pipeline, work):
+    """Cells cut by a tile edge are complete, or the run is refused.
+
+    One point per square unit, so the density of every interior cell is 1.
+    """
+    xs, ys = np.meshgrid(np.arange(0.5, 240.0), np.arange(0.5, 240.0))
+    in_dir = work / "even_points"
+    write_las(in_dir / "even.las", np.column_stack([X0 + xs.ravel(), Y0 + ys.ravel(), np.full(xs.size, 10.0)]))
+    off_grid = f"/extent:{X0:.0f},{Y0:.0f},{X0 + 240:.0f},{Y0 + 230:.0f}"
+    cases = [
+        ("cells30_buffer0", ["/cellsize:30", "/buffer:0"], False),
+        ("cells30_buffer5", ["/cellsize:30", "/buffer:5"], False),
+        ("cells30_buffer30", ["/cellsize:30", "/buffer:30"], True),
+        ("cells20_buffer0", ["/cellsize:20", "/buffer:0"], True),
+        ("offgrid_extent_buffer0", ["/cellsize:20", "/buffer:0", off_grid], False),
+        ("default_cells_buffer0", ["/tilesize:102,102", "/buffer:0"], False),
+    ]
+    for name, options, is_allowed in cases:
+        out_dir = work / f"edge_{name}"
+        if not any(o.startswith("/tilesize") for o in options):
+            options = [*options, "/tilesize:100,100"]
+        output = run_cmd([pipeline, "/tool:returndensity", f"/input:{in_dir}", f"/output:{out_dir}", *options],
+                         expect=0 if is_allowed else 1)
+        if not is_allowed:
+            assert "would be missing points" in output, f"{name}: refused for another reason:\n{output[-800:]}"
+            print(f"PASS  edge cells, {name}: refused, since edge cells would be incomplete")
+            continue
+        with rasterio.open(out_dir / "returndensity.vrt") as src:
+            interior = src.read(1, masked=True)[1:-1, 1:-1]
+        assert interior.count() == interior.size, f"{name}: empty interior cells"
+        worst = float(np.abs(interior - 1.0).max())
+        assert worst <= 1e-4, f"{name}: density is off by up to {worst:.3f}"
+        print(f"PASS  edge cells, {name}: every interior cell has density 1 (largest error {worst:.1e})")
 
 
 def main():
@@ -172,9 +210,7 @@ def main():
         out_dir = work / f"pipe_{stage}"
         extra = ["/strata:2,5,10"] if stage == "densitymetrics" else []
         if stage == "gridmetrics":
-            # Pass /zexact so single-file GeoKey VLR input and pipeline WKT clip
-            # use identical height handling when comparing pixel values.
-            extra = ["/minht:2", "/zexact"]
+            extra = ["/minht:2"]
         run_cmd([pipeline, f"/tool:{stage}", f"/input:{in_dir}", f"/output:{out_dir}", *tile_opts, *extra])
         check_tiles_aligned(out_dir / "_processing", stage, origin_x, origin_y, 2.0, 60.0, 60.0, f"fixed_{stage}")
 
@@ -194,7 +230,7 @@ def main():
                          f"/gridorigin:{origin_x},{origin_y}", f"/outdir:{single_dir}", "/output:out"])
                 s_out = single_dir / "out_densitymetrics.tif"
             else:
-                run_cmd([exe, combined_las, "/cellsize:2", "/minht:2", "/zexact",
+                run_cmd([exe, combined_las, "/cellsize:2", "/minht:2",
                          f"/gridorigin:{origin_x},{origin_y}", f"/outdir:{single_dir}"])
                 s_out = single_dir / "combined_gridmetrics.tif"
             compare_vrt_with_single(out_dir / f"{stage}.vrt", s_out, 2.0, f"compare_{stage}")
@@ -255,10 +291,13 @@ def main():
         with rasterio.open(out_file) as src:
             assert abs(src.transform.c - X0) <= 1e-9 and abs(src.transform.f - (Y0 + 120.0)) <= 1e-9
             assert src.width == 60 and src.height == 60
+            assert src.crs is not None and src.crs.to_epsg() == UTM, f"{stage}: output CRS is {src.crs}"
         # Error cases: bad /gridorigin and both /gridorigin + /extent
         run_cmd([exe, combined_las, "/cellsize:2", "/gridorigin:notanumber", *out_opt], expect=1)
         run_cmd([exe, combined_las, "/cellsize:2", "/gridorigin:0,0", ext_arg, *out_opt], expect=1)
     print("PASS  standalone: /extent, /gridorigin, and invalid-argument checks passed for all 5 tools")
+
+    check_cells_past_tile_edges(pipeline, work)
 
     print("ALL TILE GRID ALIGNMENT CHECKS PASSED")
     return 0

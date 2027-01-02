@@ -52,6 +52,23 @@ int RunTileCellTests() {
     auto tiles = fusion::batch::TileGridManager::GenerateTiles(spec);
     CHECK(tiles.size() == 4, failures);
 
+    //1b. how far cells reach past the tile edges, which the buffer must cover
+    {
+        auto overhang = [&](double originX, double originY, double cellSize) {
+            return fusion::batch::LargestCellOverhang(tiles, originX, originY, cellSize);
+        };
+        auto isNear = [](double a, double b) { return std::fabs(a - b) <= 1e-6; };
+        // whole cells in every tile, with the grid starting at a tile corner
+        CHECK(overhang(1000.0, 2200.0, 20.0) == 0.0, failures);
+        // a cell size that is not a binary fraction still counts as whole
+        CHECK(overhang(1000.0, 2200.0, 0.1) == 0.0, failures);
+        // 30 m cells from x = 1000: the edge at 1100 cuts the cell 1090-1120
+        CHECK(isNear(overhang(1000.0, 2000.0, 30.0), 20.0), failures);
+        // whole cells, but the grid starts 5 m from the tile edges
+        CHECK(isNear(overhang(1005.0, 2200.0, 20.0), 15.0), failures);
+        CHECK(isNear(overhang(1000.0, 2195.0, 20.0), 15.0), failures);
+    }
+
     //2. the lower-left tile, and the cell lookup for points inside it
     const fusion::batch::TileInfo* lowerLeft = nullptr;
     for (const auto& tile : tiles) {

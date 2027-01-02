@@ -76,6 +76,13 @@ public:
     static void SnapToFixedTiles(TileGridSpec& spec);
 };
 
+// How far cells reach past the edges of the tiles they belong to. Cells lie on
+// a grid of cellSize that passes through (originX, originY). When a tile edge
+// is not on that grid, the cell it cuts through reaches past the tile, and is
+// complete only when the tile's buffer is at least that wide. Returns the
+// largest such distance over all tiles, 0 when every edge is on the grid.
+double LargestCellOverhang(const std::vector<TileInfo>& tiles, double originX, double originY, double cellSize);
+
 // Finds the grid cell (col, row) that a point falls in within one batch
 // tile, counting columns right from the tile's left edge and rows down
 // from its top edge, with cells spec.resolution wide. A tile reads points

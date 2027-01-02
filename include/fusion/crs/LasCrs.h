@@ -24,6 +24,13 @@ namespace fusion::crs {
 // as already being in the output system and says so once.
 CoordRef CrsFromLasHeader(const fusion::lidar::LASHeaderInfo& header, std::string& problem);
 
+// The WKT to write into rasters and tables made from a LAS/LAZ file, and to
+// take its units from: the file's own WKT when it has one, otherwise the WKT of
+// the system its GeoTIFF keys name. Empty when the file declares no readable
+// system. Use this, not header.projectionWKT, for anything but copying a LAS
+// header: projectionWKT is empty for files that hold only GeoTIFF keys.
+std::string OutputWktFromLasHeader(const fusion::lidar::LASHeaderInfo& header);
+
 // Opens a LAS/LAZ file only to read its header's CRS (see above).
 CoordRef CrsFromLasFile(const std::filesystem::path& path, std::string& problem);
 

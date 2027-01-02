@@ -23,6 +23,9 @@ CELL_SIZE_M = 20
 PIXEL_SIZE_M = 1.0
 TILE_PIXELS = 100
 MIN_HEIGHT_M = 2.0
+# gridmetrics sets each height to the middle of its 2 cm step unless /zexact is
+# given, which moves a height by up to 1 cm (plus the last digit of a float)
+ROUNDING_M = 0.01001
 ORIGIN_X = 500000.0
 ORIGIN_Y = 5000200.0
 
@@ -141,9 +144,9 @@ def expected_cover_and_max(heights, nodata_as_zero):
     return cover, maximum
 
 
-def assert_same(label, first, second):
+def assert_same(label, first, second, tolerance=1e-4):
     both_nan = np.isnan(first) & np.isnan(second)
-    close = np.isclose(first, second, rtol=1e-4, atol=1e-4)
+    close = np.isclose(first, second, rtol=1e-4 if tolerance == 1e-4 else 0.0, atol=tolerance)
     if not np.all(both_nan | close):
         n_bad = int(np.sum(~(both_nan | close)))
         raise AssertionError(f"{label}: {n_bad} of {first.size} values differ")
@@ -198,7 +201,12 @@ def main():
     cover_name = next(n for n in names_single if n and "cover" in n.lower())
     max_name = next(n for n in names_single if n and n.lower() in ("ht_max", "ht_maximum"))
     assert_same(f"cover vs numpy ({cover_name})", bands_single[band_index(names_single, cover_name)], expected_cover)
-    assert_same(f"max height vs numpy ({max_name})", bands_single[band_index(names_single, max_name)], expected_max)
+    assert_same(f"max height vs numpy ({max_name})", bands_single[band_index(names_single, max_name)], expected_max,
+                tolerance=ROUNDING_M)
+    out_exact = work / "out_exact"
+    run_gridmetrics(exe, [full_path, *common, "/zexact", f"/outdir:{out_exact}"])
+    names_exact, bands_exact = read_bands(out_exact / "chm_full_gridmetrics.tif")
+    assert_same(f"max height vs numpy, /zexact ({max_name})", bands_exact[band_index(names_exact, max_name)], expected_max)
 
     # 6. /nodata-as-zero: single file and folder runs agree with numpy
     out_zero_single = work / "out_zero_single"

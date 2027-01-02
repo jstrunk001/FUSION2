@@ -5,6 +5,7 @@
 #include "fusion/cli/InputCheckOptions.h"
 #include "fusion/cli/ParseUtil.h"
 #include "fusion/cli/ZTransform.h"
+#include "fusion/crs/LasCrs.h"
 #include "fusion/raster/GDALRaster.h"
 #include "fusion/lidar/InputResolver.h"
 #include "fusion/lidar/MergedPointCloudReader.h"
@@ -272,9 +273,8 @@ int main(int argc, char* argv[]) {
 
     double geotransform[6] = { gridBounds.minX, cellSize, 0.0, gridBounds.maxY, 0.0, -cellSize };
 
-    std::string projWKT = !header.projectionWKT.empty()
-        ? header.projectionWKT
-        : (hasGround ? groundRaster.GetInfo().projectionWKT : "");
+    std::string projWKT = fusion::crs::OutputWktFromLasHeader(header);
+    if (projWKT.empty() && hasGround) projWKT = groundRaster.GetInfo().projectionWKT;
 
 
     if (!noRaster) {

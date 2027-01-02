@@ -30,6 +30,11 @@ struct StageSpec {
     // rule where an earlier groundfilter stage's DEM feeds later stages.
     bool acceptsGround{false};
 
+    // The cell size this stage's tool uses when /cellsize is not given, for
+    // stages that turn points into a raster; 0 for every other stage. Keep it
+    // equal to the default the tool registers for /cellsize.
+    double defaultCellSize{0.0};
+
     // Builds the full argument list for running this stage once on one tile.
     //   primaryInput     -- the point cloud or raster file this stage reads
     //   groundDemPath    -- an earlier groundfilter stage's DEM output, if

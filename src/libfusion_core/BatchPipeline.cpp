@@ -95,6 +95,24 @@ std::vector<TileInfo> TileGridManager::GenerateTiles(const TileGridSpec& spec) {
     return tiles;
 }
 
+double LargestCellOverhang(const std::vector<TileInfo>& tiles, double originX, double originY, double cellSize) {
+    // an edge within a millionth of a cell of a grid line counts as on it
+    constexpr double kOnGridLine = 1e-6;
+    auto distancePastEdge = [&](double edge, double origin, bool isLowEdge) {
+        double cells = (edge - origin) / cellSize;
+        if (std::fabs(cells - std::round(cells)) <= kOnGridLine) return 0.0;
+        return (isLowEdge ? cells - std::floor(cells) : std::ceil(cells) - cells) * cellSize;
+    };
+    double largest = 0.0;
+    for (const auto& tile : tiles) {
+        largest = (std::max)(largest, distancePastEdge(tile.minX, originX, true));
+        largest = (std::max)(largest, distancePastEdge(tile.maxX, originX, false));
+        largest = (std::max)(largest, distancePastEdge(tile.minY, originY, true));
+        largest = (std::max)(largest, distancePastEdge(tile.maxY, originY, false));
+    }
+    return largest;
+}
+
 bool TileCellForPoint(double x, double y, const TileInfo& tile, const TileGridSpec& spec,
                       int cols, int rows, int& col, int& row) {
     //1. keep only points inside the tile's own area, not its buffer

@@ -192,6 +192,13 @@ int RunLasReprojectionTests() {
     {
         LASHeaderInfo header;
         header.geoKeyVLRs.push_back(MakeGeoKeys({ { 1024, 1 }, { 3072, 2927 } }));
+        // rasters made from the file get the system its keys name, in the
+        // file's own WKT when it has one
+        CHECK(MakeCrs(fusion::crs::OutputWktFromLasHeader(header)).Codes() == MakeCrs("EPSG:2927").Codes(), failures);
+        LASHeaderInfo wktHeader = header;
+        wktHeader.projectionWKT = MakeCrs("EPSG:26910").WKT();
+        CHECK(fusion::crs::OutputWktFromLasHeader(wktHeader) == wktHeader.projectionWKT, failures);
+        CHECK(fusion::crs::OutputWktFromLasHeader(LASHeaderInfo()).empty(), failures);
         std::string problem;
         CoordRef crs = fusion::crs::CrsFromLasHeader(header, problem);
         CHECK(!crs.IsEmpty(), failures);
