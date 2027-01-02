@@ -2,6 +2,23 @@
 
 Written 2026-12-31, about 21:45. For the next agent working on this, with no memory of the earlier work.
 
+## Status on 2027-01-02
+
+Steps 1 to 7 of Section 7 are done and pushed on `feature/unified-lazuli`. Sections 3 to 5 describe the state on 2026-12-31. The next work is step 8.
+
+**Settled from Section 6:** item 1 (rumple, in this repository's `lazuli/`), item 2 (tile grids), item 3 (rasters are created with large-file support), item 5 (the test expected unrounded heights; the tool was right), and item 6 (an error while splitting a file fails only the tiles that need it).
+
+**Still open from Section 6:** items 4, 7, 8, and 9.
+
+**Also open:**
+
+1. Lazuli block runs (`--block-size`) refuse trees, the quality report, flightlines, and every intensity, color, and near-infrared band metric.
+2. Lazuli block runs process one block at a time. Each block of a 900 x 900 ft test took about 8 seconds, for very few points. Find out where that time goes before planning a national run.
+3. `lazuli/src/run/BlockRunner.cpp` has its own reader and writer for the run-folder files, besides the ones in `RunFolder.cpp` and in Lazuli's pipeline tab. U14 keeps one.
+4. The 36-file region behind the December timings is not on this computer, so U14 needs a benchmark region.
+
+**Tests:** run every script in `tests/python/`, not only those named in Section 8. `RealPipelineIntegrationTest` is skipped unless `FUSION2_REAL_TOOLS_DIR` and `FUSION2_REAL_LIDAR_DIR` are set.
+
 ## 1. Goal
 
 Jacob wants FUSION2 (C++ lidar command-line tools) and Lazuli (a lidar program with a graphical interface) joined into one program that can process the whole country and recover from failures.
