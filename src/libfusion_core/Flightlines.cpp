@@ -118,19 +118,58 @@ Flightline BuildFlightline(uint16_t sourceId, FlightlineCollector::Line& line, d
                           {minX - margin, maxY + margin}, {minX - margin, minY - margin}};
     }
 
-    // 2. the center line: sort by time, smooth, and thin
+    // 2. the center line: sort by time, split on time gaps, smooth each
+    //    continuous segment independently, split on implausible spatial jumps
+    //    between smoothed samples, and thin each surviving part
     if (!line.timed.empty()) {
         std::sort(line.timed.begin(), line.timed.end(), [](const LineSample& a, const LineSample& b) {
             return std::tie(a.time, a.x, a.y) < std::tie(b.time, b.x, b.y);
         });
-        std::vector<LineSample> smoothed = MovingMedian(line.timed, 0.5 * FlightlineCollector::kSmoothingWindowSeconds);
-        line.timed = std::vector<LineSample>();
-        std::vector<LineSample> center = ThinByDistance(smoothed, FlightlineCollector::kVertexSpacingMeters / metersPerUnit);
-        for (size_t vertex_i = 1; vertex_i < center.size(); ++vertex_i) {
-            result.lengthMeters += std::hypot(center[vertex_i].x - center[vertex_i - 1].x,
-                                              center[vertex_i].y - center[vertex_i - 1].y) * metersPerUnit;
+        const double maxTimeGap = FlightlineCollector::kMaxTimeGapSeconds;
+        const double maxSpatialGap = FlightlineCollector::kMaxSpatialGapMeters / metersPerUnit;
+        const double vertexSpacing = FlightlineCollector::kVertexSpacingMeters / metersPerUnit;
+
+        size_t segStart = 0;
+        while (segStart < line.timed.size()) {
+            size_t segEnd = segStart + 1;
+            while (segEnd < line.timed.size() &&
+                   line.timed[segEnd].time - line.timed[segEnd - 1].time <= maxTimeGap) {
+                ++segEnd;
+            }
+            if (segEnd - segStart >= 2) {
+                std::vector<LineSample> rawSegment(line.timed.begin() + static_cast<ptrdiff_t>(segStart),
+                                                   line.timed.begin() + static_cast<ptrdiff_t>(segEnd));
+                std::vector<LineSample> smoothed = MovingMedian(rawSegment, 0.5 * FlightlineCollector::kSmoothingWindowSeconds);
+
+                // Split smoothed samples on large spatial jumps so disjoint
+                // passes with close timestamps never bridge empty space.
+                size_t partStart = 0;
+                while (partStart < smoothed.size()) {
+                    size_t partEnd = partStart + 1;
+                    while (partEnd < smoothed.size()) {
+                        double dist = std::hypot(smoothed[partEnd].x - smoothed[partEnd - 1].x,
+                                                 smoothed[partEnd].y - smoothed[partEnd - 1].y);
+                        if (dist > maxSpatialGap) break;
+                        ++partEnd;
+                    }
+                    if (partEnd - partStart >= 2) {
+                        std::vector<LineSample> part(smoothed.begin() + static_cast<ptrdiff_t>(partStart),
+                                                     smoothed.begin() + static_cast<ptrdiff_t>(partEnd));
+                        std::vector<LineSample> thinned = ThinByDistance(part, vertexSpacing);
+                        if (thinned.size() >= 2) {
+                            for (size_t vertex_i = 1; vertex_i < thinned.size(); ++vertex_i) {
+                                result.lengthMeters += std::hypot(thinned[vertex_i].x - thinned[vertex_i - 1].x,
+                                                                  thinned[vertex_i].y - thinned[vertex_i - 1].y) * metersPerUnit;
+                            }
+                            result.centerlines.push_back(ToVertices(thinned));
+                        }
+                    }
+                    partStart = partEnd;
+                }
+            }
+            segStart = segEnd;
         }
-        result.centerline = ToVertices(center);
+        line.timed = std::vector<LineSample>();
     }
     return result;
 }
@@ -334,7 +373,7 @@ bool WriteFlightlines(const std::filesystem::path& path, const std::vector<Fligh
     for (const Flightline& line : lines) {
         std::vector<FieldValue> values = {line.sourceId, static_cast<int64_t>(line.numPoints), line.startTime, line.endTime,
                                           line.lengthMeters, line.areaSquareMeters};
-        writer.AddMultiLine(centerLayer, {line.centerline}, values);
+        writer.AddMultiLine(centerLayer, line.centerlines, values);
         writer.AddPolygon(extentLayer, {line.outline, {}}, values);
     }
     return writer.Close(error);   // reports any feature that failed

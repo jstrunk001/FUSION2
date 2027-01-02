@@ -276,11 +276,82 @@ int TestFlightlineCollector() {
         CHECK(std::abs(lines[0].areaSquareMeters - 20000.0) < 400.0, failures);
         // the smoothed line wanders across the swath, and more so with few samples
         CHECK(lines[0].lengthMeters > 1900.0 && lines[0].lengthMeters < (maxSamples > 500 ? 2010.0 : 2100.0), failures);
-        CHECK(lines[0].centerline.size() > 15 && lines[0].centerline.size() < 45, failures);
+        CHECK(lines[0].centerlines.size() == 1 && lines[0].centerlines[0].size() > 15 && lines[0].centerlines[0].size() < 45, failures);
         CHECK(lines[1].sourceId == 9 && !lines[1].hasGpsTime && lines[1].startTime == 0.0, failures);
-        CHECK(lines[1].centerline.empty() && lines[1].areaSquareMeters > 18000.0, failures);
+        CHECK(lines[1].centerlines.empty() && lines[1].areaSquareMeters > 18000.0, failures);
         CHECK(lines[2].numPoints == 1 && lines[2].areaSquareMeters == 0.0 && lines[2].outline.size() == 5, failures);
     }
+    return failures;
+}
+
+int TestSparseFlightlineCenterlines() {
+    int failures = 0;
+
+    // 1. two passes separated by a large time gap (5 s, 1000 m apart) must
+    //    produce two separate centerline parts instead of one false bridge
+    {
+        FlightlineCollector collector;
+        FlightlineCollector::FileLines lines;
+        for (int pulse_i = 0; pulse_i < 2000; ++pulse_i) {
+            double x = 0.05 * pulse_i; // 0 to 100 m
+            collector.AddPoint(lines, MakePoint(x, 0.0, 1, 1, 7, 100.0 + 0.001 * pulse_i));
+        }
+        for (int pulse_i = 0; pulse_i < 2000; ++pulse_i) {
+            double x = 1100.0 + 0.05 * pulse_i; // 1100 to 1200 m
+            collector.AddPoint(lines, MakePoint(x, 0.0, 1, 1, 7, 107.0 + 0.001 * pulse_i));
+        }
+        collector.Merge(std::move(lines));
+        std::vector<Flightline> result = collector.Finish(1.0, 1);
+        CHECK(result.size() == 1, failures);
+        if (result.size() == 1) {
+            CHECK(result[0].centerlines.size() == 2, failures);
+            // Without splitting, the 1000 m gap would push total length past 1100 m.
+            CHECK(result[0].lengthMeters > 140.0 && result[0].lengthMeters < 210.0, failures);
+        }
+    }
+
+    // 2. two passes with close timestamps (< kSmoothingWindowSeconds) but a
+    //    large spatial jump (1000 m) must also split into separate parts
+    {
+        FlightlineCollector collector;
+        FlightlineCollector::FileLines lines;
+        for (int pulse_i = 0; pulse_i < 2000; ++pulse_i) {
+            double x = 0.05 * pulse_i; // 0 to 100 m over 1.0 s
+            collector.AddPoint(lines, MakePoint(x, 0.0, 1, 1, 8, 200.0 + 0.0005 * pulse_i));
+        }
+        for (int pulse_i = 0; pulse_i < 2000; ++pulse_i) {
+            double x = 1100.0 + 0.05 * pulse_i; // 1100 to 1200 m, only 0.1 s later
+            collector.AddPoint(lines, MakePoint(x, 0.0, 1, 1, 8, 201.1 + 0.0005 * pulse_i));
+        }
+        collector.Merge(std::move(lines));
+        std::vector<Flightline> result = collector.Finish(1.0, 1);
+        CHECK(result.size() == 1, failures);
+        if (result.size() == 1) {
+            CHECK(result[0].centerlines.size() == 2, failures);
+            // Without splitting, the 1000 m jump would push total length past 1100 m.
+            CHECK(result[0].lengthMeters > 140.0 && result[0].lengthMeters < 210.0, failures);
+        }
+    }
+
+    // 3. isolated sparse samples all past kSmoothingWindowSeconds produce
+    //    no centerline segments while keeping the flightline extent
+    {
+        FlightlineCollector collector;
+        FlightlineCollector::FileLines lines;
+        for (int i = 0; i < 400; ++i) {
+            collector.AddPoint(lines, MakePoint(100.0 * i, 0.0, 1, 1, 9, 500.0 + 10.0 * i));
+        }
+        collector.Merge(std::move(lines));
+        std::vector<Flightline> result = collector.Finish(1.0, 1);
+        CHECK(result.size() == 1, failures);
+        if (result.size() == 1) {
+            CHECK(result[0].hasGpsTime, failures);
+            CHECK(result[0].centerlines.empty(), failures);
+            CHECK(result[0].lengthMeters == 0.0, failures);
+            CHECK(!result[0].outline.empty(), failures);
+        }
+    }
+
     return failures;
 }
 
@@ -296,6 +367,7 @@ int RunAcquisitionTests() {
     failures += TestIntensityImage();
     failures += TestFlightlineGeometry();
     failures += TestFlightlineCollector();
+    failures += TestSparseFlightlineCenterlines();
     if (failures == 0) std::cout << "  all passed\n";
     return failures;
 }
