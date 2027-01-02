@@ -8,6 +8,9 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+- U14 removal 2: removed Lazuli's duplicate `BlockRunner` and its
+  `--block-size` / `--block-window` hooks; use FUSION2 `pipeline` (Lazuli's
+  Pipeline tab and `RunFolder` reader stay intact).
 - U14 removal 1: removed Lazuli's duplicate terrain handler (`TopoHandler`)
   and canopy surface summary bands (`MaxCSM`, `MeanCSM`, `StdDevCSM`,
   `RumpleCSM` in `CsmHandler`); use FUSION2 `topometrics` and `canopystats`.

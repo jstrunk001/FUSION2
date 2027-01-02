@@ -139,23 +139,9 @@ namespace lazuli {
 			}
 		}
 
-		// Set the grid window for this run: the full metric grid, or one block
-		// of a block run. When running one block with CSM on, keep each tile's
-		// project-wide data extent so hole filling matches a whole run.
+		// Always process the whole metric grid; block runs are handled by FUSION2 pipeline.
 		_tileDataExtents.clear();
-		if (_blockWindowSpec.has_value()) {
-			const auto& spec = *_blockWindowSpec;
-			_metricWindow = GridWindow::part(*metricAlign(), spec[0], spec[1], spec[2], spec[3]);
-			if (doCsm()) {
-				CsmHandler* csmHandler = HandlerRegistrar::get().getHandler<CsmHandler>();
-				if (csmHandler != nullptr) {
-					_tileDataExtents = csmHandler->findTileCoverage(lasExtents()).dataExtents;
-				}
-			}
-		}
-		else {
-			_metricWindow = GridWindow::whole(*metricAlign());
-		}
+		_metricWindow = GridWindow::whole(*metricAlign());
 
 		// Project DEM extents to output CRS for map display
 		_demExtents.clear();
@@ -186,8 +172,6 @@ namespace lazuli {
 		_cellMuts.reset();
 		_metricWindow = GridWindow();
 		_tileDataExtents.clear();
-		_blockSize = 0;
-		_blockWindowSpec.reset();
 		for (Parameter* p : ParameterRegistrar::get()) {
 			p->reset();
             p->importFromBoost();
@@ -631,8 +615,6 @@ namespace lazuli {
 #endif
 					("version", "Print build version and exit")
 				("check-units", "Run vertical units diagnostic only, then exit")
-				("block-size", po::value<coord_t>(), "Process the project in square blocks of this width (in output horizontal units), each in its own process, with resume and VRT outputs. 0 processes the whole project at once.")
-				("block-window", po::value<std::string>(), "Internal: firstRow,firstCol,nRow,nCol of one block of the metric grid.")
 				;
 			// Debug-run options round-trip through ini so the GUI's debug checkbox
 			// and tile counts persist across restarts. Listed separately so they
@@ -749,27 +731,6 @@ namespace lazuli {
 			}
 			if (vmFull.count("check-units")) {
 				_checkUnitsMode = true;
-			}
-			if (vmFull.count("block-size")) {
-				coord_t size = vmFull.at("block-size").as<coord_t>();
-				if (!std::isfinite(size) || size < 0) {
-					LazuliLogger::getLogger().logError("--block-size must be a number of at least 0");
-					return ParseResults::invalidOpts;
-				}
-				_blockSize = size;
-			}
-			if (vmFull.count("block-window")) {
-				const std::string text = vmFull.at("block-window").as<std::string>();
-				std::array<rowcol_t, 4> values{};
-				std::stringstream ss(text);
-				char c1 = 0, c2 = 0, c3 = 0;
-				ss >> values[0] >> c1 >> values[1] >> c2 >> values[2] >> c3 >> values[3];
-				if (ss.fail() || !ss.eof() || c1 != ',' || c2 != ',' || c3 != ',' ||
-					values[0] < 0 || values[1] < 0 || values[2] <= 0 || values[3] <= 0) {
-					LazuliLogger::getLogger().logError("Invalid --block-window '" + text + "': expected firstRow,firstCol,nRow,nCol");
-					return ParseResults::invalidOpts;
-				}
-				_blockWindowSpec = values;
 			}
 		}
 		catch (const po::error& e) {

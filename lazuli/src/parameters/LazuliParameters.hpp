@@ -152,9 +152,6 @@ namespace lazuli {
 
 		bool verboseLogging() override;
 
-		coord_t blockSize() override { return _blockSize; }
-		bool isBlockChild() override { return _blockWindowSpec.has_value(); }
-
 	private:
 
 		bool _debugRun = false;
@@ -162,8 +159,6 @@ namespace lazuli {
 		int _debugW = 5;
 		bool _checkUnitsMode = false;
 		bool _mapPreviewMode = false;
-		coord_t _blockSize = 0;
-		std::optional<std::array<rowcol_t, 4>> _blockWindowSpec;
 		GridWindow _metricWindow;
 		std::unordered_map<cell_t, Extent> _tileDataExtents;
 		LinearUnit _prevUnits;

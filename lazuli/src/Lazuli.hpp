@@ -5,7 +5,6 @@
 #include"utils/LazuliOSSpecific.hpp"
 #include"utils/EmbeddedRuntimeData.hpp"
 #include"run/LazuliController.hpp"
-#include"run/BlockRunner.hpp"
 #include"parameters/LazuliGui.hpp"
 #include"parameters/LazuliParameters.hpp"
 #include"run/AllHandlers.hpp"
@@ -91,10 +90,6 @@ namespace lazuli {
 		else if (parsed == pr::guiRequested) {
 			LazuliGui<LazuliController>::singleton().renderFullGui();
 			return 0;
-		}
-
-		if (pm.blockSize() > 0 && !pm.isBlockChild()) {
-			return runInBlocks(args);
 		}
 
 		LazuliController lc;

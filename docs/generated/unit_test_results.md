@@ -24,7 +24,6 @@ StageRegistry tests
   all passed
 ArgumentParser tests
   all passed
-Warning: input file C:\Users\Jacob\AppData\Local\Temp\fusion_tests_reproj_no_crs.las declares no usable coordinate system, so its coordinates are taken as already in the output CRS
 Point-count raster (catalog /density) tests
   all passed
 TileCellForPoint tests
@@ -44,6 +43,7 @@ Height rounding and BilinearSampler tests
 CRS layer tests
   all CRS layer tests passed
 LAS CRS reading and reprojection tests
+Warning: input file C:\Users\Jacob\AppData\Local\Temp\fusion_tests_reproj_no_crs.las declares no usable coordinate system, so its coordinates are taken as already in the output CRS
 Warning: input file C:\Users\Jacob\AppData\Local\Temp\fusion_tests_reproj_evlr_past_end.las: damaged (extended record 1 of 2, which may hold the coordinate system, lies outside the file (byte 1000300375 of 302039))
 Warning: input file C:\Users\Jacob\AppData\Local\Temp\fusion_tests_reproj_evlr_long.las: damaged (extended record 2 of 2, which may hold the coordinate system, runs past the end of the file)
 Warning: input file C:\Users\Jacob\AppData\Local\Temp\fusion_tests_reproj_evlr_huge_start.las: damaged (extended record 1 of 2, which may hold the coordinate system, lies outside the file (byte 13835058055282464087 of 302039))

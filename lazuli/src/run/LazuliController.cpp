@@ -1,7 +1,6 @@
 #include"run_pch.hpp"
 #include"LazuliController.hpp"
 #include"AllHandlers.hpp"
-#include"BlockRunner.hpp"
 #include"..\parameters\LazuliParameters.hpp"
 #include"..\parameters\AoIParameter.hpp"
 #include"..\parameters\LasFileParameter.hpp"
@@ -160,8 +159,8 @@ namespace lazuli {
 			log.setNThread(pm.nThread());
 			_initInputFiles();
 
-			const bool isBlockChild = !pm.metricWindow().isWhole;
-			const Extent blockReadExtent = isBlockChild ? blockReadExtentForWindow(pm, pm.metricWindow()) : Extent();
+			const bool isBlockChild = false;
+			const Extent blockReadExtent;
 			std::vector<size_t> activeLasIndices;
 			if (isBlockChild) {
 				for (size_t i = 0; i < pm.lasExtents().size(); ++i) {

@@ -256,10 +256,6 @@ namespace lazuli {
 		// (at least 1 for the 3x3 focal window, plus the largest TPI radius).
 		virtual rowcol_t topoReach() { return 1; }
 
-		// Block-run options (--block-size for the coordinator, --block-window for each child process).
-		virtual coord_t blockSize() { return 0; }
-		virtual bool isBlockChild() { return false; }
-
 		const int maxLazuliFileName = 75;
 #ifdef _WIN32
 		const int maxTotalFilePath = 250;
