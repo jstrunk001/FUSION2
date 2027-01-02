@@ -188,6 +188,9 @@ const std::vector<StageSpec>& GetStageRegistry() {
                 ForwardOption(args, forwardedOptions, "gridorigin");
                 ForwardFlag(args, forwardedOptions, "slope");
                 ForwardOption(args, forwardedOptions, "smooth");
+                ForwardOption(args, forwardedOptions, "footprint");
+                ForwardOption(args, forwardedOptions, "fill");
+                ForwardOption(args, forwardedOptions, "fill-neighbors");
                 ForwardOption(args, forwardedOptions, "class");
                 ForwardOption(args, forwardedOptions, "return");
                 ForwardZOptionsWithGround(args, forwardedOptions, groundDemPath.has_value());

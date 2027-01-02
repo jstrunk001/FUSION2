@@ -28,6 +28,9 @@ int main(int argc, char* argv[]) {
     parser.AddOption("output", "Output GeoTIFF CHM file path");
     parser.AddFlag("slope", "Normalize heights perpendicular to local terrain slope plane");
     parser.AddOption("smooth", "Spatial smoothing window size (e.g. 3 for 3x3 filter)", "");
+    parser.AddOption("footprint", "Pulse footprint diameter in horizontal units (9-point disk per return, 0 disables)", "0.0");
+    parser.AddOption("fill", "Fill small canopy surface holes using 8-direction IDW; optional max search distance in horizontal units (default 5.0 when /fill is passed with no value; 0 disables)", "");
+    parser.AddOption("fill-neighbors", "Minimum directions (1-8) with data or grid edge needed to fill a hole", "6");
     fusion::lidar::PointFilter::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterOptions(parser);
     fusion::cli::ZTransform::RegisterGroundOptions(parser);
@@ -90,6 +93,34 @@ int main(int argc, char* argv[]) {
         smoothWidth = 3;
     }
 
+    double footprintDiameter = 0.0;
+    double fillDistance = 0.0;
+    int fillNeighbors = 6;
+    try {
+        footprintDiameter = std::stod(parser.GetOption("footprint").value_or("0.0"));
+        if (auto fillOpt = parser.GetOption("fill")) {
+            fillDistance = fillOpt->empty() ? 5.0 : std::stod(*fillOpt);
+        } else if (parser.HasFlag("fill")) {
+            fillDistance = 5.0;
+        }
+        fillNeighbors = std::stoi(parser.GetOption("fill-neighbors").value_or("6"));
+    } catch (const std::exception&) {
+        std::cerr << "Error: /footprint, /fill, and /fill-neighbors must be valid numbers.\n";
+        return 1;
+    }
+    if (!(footprintDiameter >= 0.0) || !std::isfinite(footprintDiameter)) {
+        std::cerr << "Error: /footprint must be a non-negative finite number.\n";
+        return 1;
+    }
+    if (!(fillDistance >= 0.0) || !std::isfinite(fillDistance)) {
+        std::cerr << "Error: /fill must be a non-negative finite number.\n";
+        return 1;
+    }
+    if (fillNeighbors < 1 || fillNeighbors > 8) {
+        std::cerr << "Error: /fill-neighbors must be an integer between 1 and 8.\n";
+        return 1;
+    }
+
     fusion::raster::GDALRaster groundRaster;
     bool hasGround = false;
     if (auto groundPath = parser.GetOption("ground")) {
@@ -118,16 +149,9 @@ int main(int argc, char* argv[]) {
     fusion::cli::ZTransform zTransform = fusion::cli::ZTransform::FromParser(parser);
     fusion::cli::ZTransform groundTransform = fusion::cli::ZTransform::FromGroundParser(parser);
 
-    // Computes one point's grid cell and canopy height (ground lookup at the
-    // point, /slope, /zmult, /zshift). Returns false when the point falls
-    // outside the grid or has no ground value under it.
-    auto computePointCell = [&](const fusion::lidar::PointRecord& pt, size_t& cellIdx, float& cellHeight) -> bool {
-        int col = 0;
-        int row = 0;
-        if (!fusion::cli::PointToGridCell(pt.x, pt.y, grid, cellSize, col, row)) {
-            return false;
-        }
-
+    // Computes one point's canopy height (ground lookup at the point, /slope,
+    // /zmult, /zshift). Returns false when the point has no ground value.
+    auto computePointHeight = [&](const fusion::lidar::PointRecord& pt, float& cellHeight) -> bool {
         double chmZ = pt.z;
         if (hasGround) {
             auto gz = groundRaster.GetElevation(pt.x, pt.y);
@@ -149,32 +173,83 @@ int main(int argc, char* argv[]) {
             chmZ = normHt;
         }
         chmZ = zTransform.Apply(chmZ);
-
-        cellIdx = static_cast<size_t>(row) * cols + col;
         cellHeight = static_cast<float>(chmZ);
         return true;
     };
 
+    // 9-point pulse footprint offsets (adapted from Lazuli/Lapis MaxPoint).
+    // Small negative epsilon biases break exact height ties at the return center
+    // so downstream local-maxima tree detection stays deterministic.
+    struct FootprintOffset {
+        double dx;
+        double dy;
+        float dz;
+    };
+    const double fpRadius = footprintDiameter * 0.5;
+    const double fpDiag = fpRadius / std::sqrt(2.0);
+    constexpr float kFpEps = -1e-6f;
+    const FootprintOffset footprintOffsets[9] = {
+        {0.0, 0.0, 0.0f},
+        {fpRadius, 0.0, kFpEps},
+        {-fpRadius, 0.0, kFpEps},
+        {0.0, fpRadius, kFpEps},
+        {0.0, -fpRadius, kFpEps},
+        {fpDiag, fpDiag, 2.0f * kFpEps},
+        {fpDiag, -fpDiag, 2.0f * kFpEps},
+        {-fpDiag, fpDiag, 2.0f * kFpEps},
+        {-fpDiag, -fpDiag, 2.0f * kFpEps},
+    };
+
     constexpr float kChmNodata = -9999.0f;
-    // per-cell maximum height, then smoothing
+    // Per-cell maximum height, optionally stamped over a 9-point pulse footprint.
     fusion::lidar::PointRecord pt;
     while (reader.ReadNextPoint(pt)) {
         if (!pointFilter.Keep(pt)) continue;
-        size_t cellIdx = 0;
-        float cellHeight = 0.0f;
-        if (!computePointCell(pt, cellIdx, cellHeight)) continue;
-        if (cellHeight > maxElevGrid[cellIdx]) {
-            maxElevGrid[cellIdx] = cellHeight;
+        if (footprintDiameter == 0.0) {
+            int col = 0;
+            int row = 0;
+            if (!fusion::cli::PointToGridCell(pt.x, pt.y, grid, cellSize, col, row)) continue;
+            float cellHeight = 0.0f;
+            if (!computePointHeight(pt, cellHeight)) continue;
+            const size_t cellIdx = static_cast<size_t>(row) * cols + col;
+            if (cellHeight > maxElevGrid[cellIdx]) {
+                maxElevGrid[cellIdx] = cellHeight;
+            }
+        } else {
+            float cellHeight = 0.0f;
+            if (!computePointHeight(pt, cellHeight)) continue;
+            for (const auto& off : footprintOffsets) {
+                int col = 0;
+                int row = 0;
+                if (!fusion::cli::PointToGridCell(pt.x + off.dx, pt.y + off.dy, grid, cellSize, col, row)) continue;
+                const size_t cellIdx = static_cast<size_t>(row) * cols + col;
+                const float stamped = cellHeight + off.dz;
+                if (stamped > maxElevGrid[cellIdx]) {
+                    maxElevGrid[cellIdx] = stamped;
+                }
+            }
         }
     }
     reader.Close();
 
-    // Apply spatial smoothing filter if requested -- see ChmSmoothing.cpp for
-    // why the separable two-pass box sum matches the brute-force WxW average.
-    if (smoothWidth >= 3) {
-        if (smoothWidth % 2 == 0) smoothWidth += 1; // Ensure odd window size
+    // Post-process: smoothing and/or 8-direction IDW hole filling.
+    const bool doSmooth = smoothWidth >= 3;
+    const bool doFill = fillDistance > 0.0;
+    if (doSmooth && smoothWidth % 2 == 0) smoothWidth += 1;
+    const double fillCells = fillDistance / cellSize;
+
+    if (doSmooth && doFill) {
+        std::cout << "[CanopyModel] Applying " << smoothWidth << "x" << smoothWidth
+                  << " spatial smoothing and hole filling (distance " << fillDistance
+                  << ", min directions " << fillNeighbors << ")...\n";
+        maxElevGrid = fusion::raster::SmoothAndFillCanopy(maxElevGrid, cols, rows, smoothWidth, fillNeighbors, fillCells, kChmNodata);
+    } else if (doSmooth) {
         std::cout << "[CanopyModel] Applying " << smoothWidth << "x" << smoothWidth << " spatial smoothing filter...\n";
         maxElevGrid = fusion::raster::SmoothNodataAwareBox(maxElevGrid, cols, rows, smoothWidth, kChmNodata);
+    } else if (doFill) {
+        std::cout << "[CanopyModel] Filling canopy holes (distance " << fillDistance
+                  << ", min directions " << fillNeighbors << ")...\n";
+        maxElevGrid = fusion::raster::FillCanopyHoles(maxElevGrid, cols, rows, fillNeighbors, fillCells, kChmNodata);
     }
 
     double geotransform[6] = { grid.minX, cellSize, 0.0, grid.maxY, 0.0, -cellSize };

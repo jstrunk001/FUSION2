@@ -75,9 +75,9 @@ static std::vector<std::string> SplitCommaList(const std::string& str) {
 // BuildArgs for which subset each tool actually reads.
 static const std::vector<std::string> kForwardableOptions = {
     "cellsize", "minht", "heightcut", "outlier", "class", "strata", "intstrata",
-    "ground", "window-a", "window-b", "smooth", "minz", "maxz", "return",
-    "zmult", "zshift", "zmult_ground", "zshift_ground", "zunits", "dtmcrs",
-    "metrics", "angle", "tpiradius", "topocellsize", "nodata", "threads"
+    "ground", "window-a", "window-b", "smooth", "footprint", "fill", "fill-neighbors",
+    "minz", "maxz", "return", "zmult", "zshift", "zmult_ground", "zshift_ground",
+    "zunits", "dtmcrs", "metrics", "angle", "tpiradius", "topocellsize", "nodata", "threads"
 };
 static const std::vector<std::string> kForwardableFlags = {
     "first", "nointensity", "slope", "zexact", "noautoz"
@@ -94,6 +94,13 @@ static std::unordered_map<std::string, std::string> BuildForwardedOptions(const 
         if (parser.HasFlag(name)) {
             forwarded[name] = "true";
         }
+    }
+    // ArgumentParser stores bare /fill or /smooth (with no :value) as flags.
+    if (parser.HasFlag("fill") && forwarded.count("fill") == 0) {
+        forwarded["fill"] = "5.0";
+    }
+    if (parser.HasFlag("smooth") && forwarded.count("smooth") == 0) {
+        forwarded["smooth"] = "3";
     }
     return forwarded;
 }
