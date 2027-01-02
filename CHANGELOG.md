@@ -8,6 +8,22 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+- Fixed remaining open Section 6 items:
+  - `gridmetrics` now takes the union of RGB/NIR channels across all readable
+    input files in mixed-format folders and records each channel only from
+    files whose point format carries it (no zero-fill from non-spectral files).
+  - `TilePointSource` isolates split-file errors per tile (with unit test
+    coverage) so healthy sibling tiles complete and `pipeline` exits with 2.
+  - Header scanning is parallelized in `ScanInputFiles`, `ResolveProjectExtent`,
+    and `SurveyPointFiles`, and `pipeline` / `gridmetrics` reuse scanned
+    headers instead of re-opening every input file.
+  - `flightlines` splits sparse centerlines on time gaps (> 0.5 s) and spatial
+    jumps (> 500 m) into separate `MultiLineString` parts.
+  - `pipeline` registers `canopystats` and `intensityimage` (with
+    `/gridorigin`), and forwards `topometrics` options (`/metrics`, `/angle`,
+    `/tpiradius`, and `/topocellsize` -> `/cellsize`).
+- Added U14 shared-feature benchmarks (`tests/python/u14_benchmark.py`) and
+  decision report (`docs/feature_choices.md`, `docs/feature_choices_v2.docx`).
 - Rasters made from a LAS file that states its coordinate system only as
   GeoTIFF keys now carry that system. `canopymodel`, `groundfilter`,
   `densitymetrics`, `returndensity`, and `gridmetrics` left it empty. With the
