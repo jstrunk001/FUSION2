@@ -7,6 +7,10 @@ README's "Distributing built tools" section.
 
 ## [Unreleased]
 
+- U14 removal 3: removed Lazuli's duplicate point-metric engine
+  (`PointMetricHandler`, `PointMetricCalculator`, `FusionPointStats`,
+  `FileCellAccumulator`, and their two test files); use FUSION2
+  `gridmetrics` and `pipeline`.
 - U14 removal 2: removed Lazuli's duplicate `BlockRunner` and its
   `--block-size` / `--block-window` hooks; use FUSION2 `pipeline` (Lazuli's
   Pipeline tab and `RunFolder` reader stay intact).

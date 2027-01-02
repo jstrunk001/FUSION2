@@ -146,6 +146,9 @@ namespace lazuli {
 			if (pm.doCsmMetrics()) {
 				log.logMessage("Note: canopy surface summary metrics are now computed by FUSION2 canopystats.");
 			}
+			if (pm.doPointMetrics()) {
+				log.logMessage("Note: point metrics are now computed by FUSION2 gridmetrics and pipeline.");
+			}
 
 			for (ProductHandler* handler : HandlerRegistrar::get()) {
 				if (handler->doThisProduct()) {

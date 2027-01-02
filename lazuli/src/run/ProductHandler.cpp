@@ -1,6 +1,5 @@
 #include"run_pch.hpp"
 #include"ProductHandler.hpp"
-#include"PointMetricCalculator.hpp"
 #include<cpl_error.h>
 #include<numeric>
 

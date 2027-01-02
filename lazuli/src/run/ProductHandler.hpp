@@ -104,7 +104,6 @@ namespace lazuli {
 		float _nodata = std::numeric_limits<float>::lowest();
 	};
 
-	class PointMetricCalculator;
 	class MetricFunc;
 	class MetadataPdf;
 
